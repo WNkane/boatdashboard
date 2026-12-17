@@ -311,7 +311,12 @@ final class RunningSessionController: ObservableObject {
         }
         // 仍為 active 時刷新，使 elapsed / moving 等 Published 值停在最終時間
         refreshPublished(now: now)
+        // 最後一次 checkpoint 以「自結束時刻起暫停」寫入：若 SwiftData 儲存失敗、下次啟動選「繼續記錄」，
+        // 結束到復原之間的停機時間計為暫停，不會被當成移動時間灌入配速，也不會以跑步中狀態強制補中斷
+        phase                 = .paused
+        currentPauseStartedAt = now
         writeCheckpoint(now: now)
+        currentPauseStartedAt = nil
         let elapsed = max(0, now.timeIntervalSince(startedAt))
         let summary = RunningSessionSummary(
             activityUUID:              activityUUID,
@@ -441,11 +446,45 @@ final class RunningSessionController: ObservableObject {
 
     // MARK: - Calibration
 
+    /// 使用者「經過里程牌」當下的距離快照。確認對話框 / 自訂 km 表單開著時使用者仍在前進，
+    /// 若以按下確認時的距離計算修正量，會把這段期間跑的距離（常見 10–40 m）吃掉。
+    struct CalibrationReference: Equatable {
+        var activityUUID: UUID
+        var effectiveDistanceMeters: Double
+        /// 擷取當下的校正 offset；之後若又校正 / Undo，快照即失效
+        var calibrationOffsetMeters: Double
+        var capturedAt: Date
+    }
+
+    /// 擷取里程牌快照（點校正按鈕 / 開啟自訂 km 時呼叫）。未進行中時為 nil。
+    func calibrationReference(now: Date) -> CalibrationReference? {
+        guard isActive else { return nil }
+        return CalibrationReference(activityUUID: activityUUID,
+                                    effectiveDistanceMeters: currentEffectiveDistance,
+                                    calibrationOffsetMeters: calibrator.offsetMeters,
+                                    capturedAt: now)
+    }
+
+    /// 快照仍屬於本場次、offset 未變、時間未倒退且距離有限時才採用；否則退回目前距離
+    private func usableReference(_ ref: CalibrationReference?, now: Date) -> CalibrationReference? {
+        guard let ref,
+              ref.activityUUID == activityUUID,
+              ref.calibrationOffsetMeters == calibrator.offsetMeters,
+              ref.capturedAt <= now,
+              ref.effectiveDistanceMeters.isFinite,
+              ref.effectiveDistanceMeters <= currentEffectiveDistance + 0.001 else { return nil }
+        return ref
+    }
+
     /// 里程牌校正。`.applied` 後已完成水站狀態重導與 checkpoint 寫入。
+    /// - Parameter reference: 經過里程牌當下的快照（`calibrationReference(now:)`）；
+    ///   修正量以快照距離計算，快照後已前進的距離保留在有效距離中
     @discardableResult
-    func calibrate(targetKm: Int, entry: CalibrationEntry, confirmed: Bool, now: Date) -> CalibrationResult {
+    func calibrate(targetKm: Int, entry: CalibrationEntry, confirmed: Bool, now: Date,
+                   reference: CalibrationReference? = nil) -> CalibrationResult {
         guard isActive else { return .invalidDistance }
-        let before = currentEffectiveDistance
+        let ref = usableReference(reference, now: now)
+        let before = ref?.effectiveDistanceMeters ?? currentEffectiveDistance
         let splitBefore = split
         let result = calibrator.apply(targetKm: targetKm,
                                       effectiveDistance: before,
@@ -459,11 +498,13 @@ final class RunningSessionController: ObservableObject {
                 aidEngine = engine
                 handle(events)
             }
-            // 校正 = 使用者此刻位於實體里程牌（整數公里），單圈起點即為現在
+            // 校正 = 使用者經過實體里程牌（整數公里）的時刻為單圈起點（有快照時取快照時間）
             splitBeforeCalibration = splitBefore
+            // 快照後已跑過下一個整公里：單圈起點不明，標記不可靠並以現在為起點，避免把 >1km 時間當 1km 配速
+            let crossedNextKm = Self.wholeKm(currentEffectiveDistance) > targetKm
             split = KmSplitState(lastAnnouncedKm: Self.wholeKm(currentEffectiveDistance),
-                                 lastSplitMovingSec: movingDuration(at: now),
-                                 isReliable: true)
+                                 lastSplitMovingSec: movingDuration(at: crossedNextKm ? now : (ref?.capturedAt ?? now)),
+                                 isReliable: !crossedNextKm)
             refreshPublished(now: now)
             writeCheckpoint(now: now)
         }
@@ -502,8 +543,10 @@ final class RunningSessionController: ObservableObject {
     }
 
     /// 自訂 km 的修正量與風險（供 UI 顯示與二次確認判斷）
-    func calibrationPreview(targetKm: Int) -> (delta: Double, risk: CalibrationRisk)? {
-        let d = DistanceCalibrator.delta(targetKm: targetKm, effectiveDistance: currentEffectiveDistance)
+    func calibrationPreview(targetKm: Int, reference: CalibrationReference? = nil,
+                            now: Date = Date()) -> (delta: Double, risk: CalibrationRisk)? {
+        let base = usableReference(reference, now: now)?.effectiveDistanceMeters ?? currentEffectiveDistance
+        let d = DistanceCalibrator.delta(targetKm: targetKm, effectiveDistance: base)
         guard d.isFinite else { return nil }
         return (d, DistanceCalibrator.risk(forDelta: d))
     }
@@ -689,7 +732,9 @@ final class RunningSessionController: ObservableObject {
         averagePaceSecPerKm = (eff > 50 && movingDurationSec > 0) ? movingDurationSec / (eff / 1000) : nil
 
         refreshStations(now: now)
-        let newUndo = calibrator.pendingUndo.flatMap { $0.expiresAt > now ? $0.expiresAt : nil }
+        let newUndo = calibrator.pendingUndo.flatMap {
+            DistanceCalibrator.isUndoWindowOpen($0, now: now) ? $0.expiresAt : nil
+        }
         if newUndo != undoExpiresAt { undoExpiresAt = newUndo }
     }
 

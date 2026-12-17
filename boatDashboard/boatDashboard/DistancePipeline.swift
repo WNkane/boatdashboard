@@ -85,6 +85,9 @@ struct DistancePipelineConfig: Equatable {
     /// 短中斷判定：相鄰有效定位 Δt 超過此值（1Hz 下至少漏一點）即屬「短中斷」，
     /// 需前後點皆為高精度（≤ maxAccuracyMeters）才允許直線插補（距離管線規格「前後點精度良好」）
     var shortGapThresholdSec: Double     = 2
+    /// 時鐘大幅回撥：新點時間早於最後有效定位超過此秒數時，視為系統時鐘重設而非亂序點，
+    /// 重設參考點（不累加距離）；否則之後所有定位都會被判為時間戳倒序，直到時鐘追回原時間點
+    var clockRollbackResetSec: Double    = 60
 
     init(sportMode: SportMode) {
         self.maxReasonableSpeedMps = sportMode.maxReasonableSpeedMps
@@ -192,6 +195,14 @@ struct DistancePipeline {
     mutating func process(_ fix: DistanceFix) -> DistanceFixOutcome {
         // 0. 座標 / 時間戳有效性
         guard fix.hasValidCoordinate else { return .rejectedInvalidCoordinate }
+        // 僅高精度定位可觸發回撥重設：單筆過舊的低精度快取點不可洗掉有效參考點
+        if let last = lastFix,
+           fix.horizontalAccuracy.isFinite,
+           fix.horizontalAccuracy >= 0,
+           fix.horizontalAccuracy <= config.maxAccuracyMeters,
+           fix.timestamp.timeIntervalSince(last.timestamp) < -config.clockRollbackResetSec {
+            resetReference()
+        }
         if let last = lastFix, fix.timestamp <= last.timestamp { return .rejectedTimestamp }
         if firstSampleAt == nil { firstSampleAt = fix.timestamp }
 

@@ -24,6 +24,9 @@ struct HighHeartRateAlertConfig: Equatable {
     var minSampleIntervalSec: Double  = 0.8
     /// 連續超標計數的最大取樣間隔：兩個超標樣本間隔超過此值（例如由 checkpoint 復原、時鐘跳動）即重新計數
     var consecutiveMaxGapSec: Double  = 2
+    /// 系統時鐘大幅回撥：樣本時間早於上一個樣本超過此秒數時，視為時鐘重設而非亂序樣本——
+    /// 清空視窗後重新開始累計，否則之後所有樣本都會被當成「倒序」忽略，直到時鐘追回原時間點
+    var clockRollbackResetSec: Double = 60
 
     init(thresholdBpm: Int) {
         self.thresholdBpm = thresholdBpm
@@ -123,6 +126,13 @@ struct HighHeartRateAlertEngine {
 
     mutating func ingest(_ sample: HeartRateAlertSample) -> HighHeartRateAlertDecision {
         let now = sample.timestamp
+
+        // 時鐘大幅回撥：重設視窗與連續計數（冷卻時間戳落在未來的情況由下方 since < 0 分支處理）
+        if let last = lastSampleAt, now.timeIntervalSince(last) < -config.clockRollbackResetSec {
+            resetWindow()
+            lastSampleAt     = nil
+            lastHighExceedAt = nil
+        }
 
         // 時間倒序 / 重複 / >1Hz 灌水：忽略，不進視窗、不改計數
         if let last = lastSampleAt, now.timeIntervalSince(last) < config.minSampleIntervalSec {
@@ -228,6 +238,8 @@ struct CadenceLockDetector {
     static let matchToleranceBpm: Int = 3
     /// 取與 jumpWindowSec 相同：突升證據會在 recentHR 保留 10 秒，期間解除再進入屬同一事件
     static let reentryDebounceSec: Double = 10
+    /// 時鐘大幅回撥（早於上一樣本超過此秒數）：清空近期心率後重新開始，而非永久當成倒序樣本忽略
+    static let clockRollbackResetSec: Double = 60
 
     private(set) var isSuspected: Bool = false
     private(set) var suspectedCount: Int
@@ -242,6 +254,13 @@ struct CadenceLockDetector {
 
     /// - Parameter cadenceSpm: 步頻（步/分），nil、非有限值或 ≤ 0 代表步頻無效
     mutating func ingest(timestamp: Date, heartRateBpm: Int?, cadenceSpm: Double?) -> Bool {
+        // 時鐘大幅回撥：舊時間軸的突升證據與解除時間不再有意義
+        if let last = lastTimestamp, timestamp.timeIntervalSince(last) < -Self.clockRollbackResetSec {
+            release(at: timestamp)
+            recentHR.removeAll()
+            lastReleasedAt = nil
+            lastTimestamp  = nil
+        }
         // 時間倒序 / 重複樣本：忽略，維持現狀
         if let last = lastTimestamp, timestamp <= last { return isSuspected }
         lastTimestamp = timestamp
@@ -280,4 +299,40 @@ struct CadenceLockDetector {
         if isSuspected { lastReleasedAt = timestamp }
         isSuspected = false
     }
+}
+
+// MARK: - Heart Rate Freshness
+
+/// 跑步警報 / 統計用的心率有效性判斷（純函式）。
+/// 感測器斷線或停止送值時，上層保存的心率數字不會歸零（BLE 斷線不回呼、HealthKit 停止後保留最後一筆），
+/// 若直接沿用會讓高心率警報對著過期數值持續判定。因此以「最後一次收到 > 0 心率的時間」判斷新鮮度。
+enum HeartRateFreshness {
+    /// BLE 心率帶：1Hz 推送，超過 5 秒未收到封包視為無效
+    static let bleMaxAgeSec: TimeInterval = 5
+    /// Apple Watch（HealthKit）：取樣間隔不固定，沿用 HealthKit 查詢視窗 60 秒（TBD：實測後再調整）
+    static let appleWatchMaxAgeSec: TimeInterval = 60
+
+    static func maxAge(for source: HeartRateSourceKind) -> TimeInterval? {
+        switch source {
+        case .ble:        return bleMaxAgeSec
+        case .appleWatch: return appleWatchMaxAgeSec
+        case .none:       return nil
+        }
+    }
+
+    /// - Returns: 有效心率；無來源、≤ 0、從未收到、時間戳在未來超過 1 秒（時鐘回撥）或過期時為 nil
+    static func validBpm(_ bpm: Int,
+                         source: HeartRateSourceKind,
+                         lastReceivedAt: Date?,
+                         now: Date) -> Int? {
+        guard bpm > 0, let maxAge = maxAge(for: source), let at = lastReceivedAt else { return nil }
+        let age = now.timeIntervalSince(at)
+        guard age.isFinite, age >= -1, age <= maxAge else { return nil }
+        return bpm
+    }
+}
+
+/// 心率來源種類（`LocationManager.HeartRateSource` 為其別名；獨立宣告以便純邏輯測試不依賴 CoreLocation）
+enum HeartRateSourceKind: Equatable {
+    case ble, appleWatch, none
 }

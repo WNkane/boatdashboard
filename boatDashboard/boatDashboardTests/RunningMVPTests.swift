@@ -1114,3 +1114,51 @@ final class RunningBackgroundModesTests: XCTestCase {
         XCTAssertTrue(modes.contains("audio"))
     }
 }
+
+// MARK: - Clock Rollback / HR Freshness（深度 review 修正）
+
+final class ClockRollbackAndFreshnessTests: XCTestCase {
+
+    private func fix(_ sec: Double, north meters: Double, acc: Double = 5) -> DistanceFix {
+        DistanceFix(timestamp: at(sec), latitude: 25.0 + meters / 111_195.08,
+                    longitude: 121.5, horizontalAccuracy: acc, speedMps: 3)
+    }
+
+    func test_pipeline_staleLowAccuracyFix_doesNotResetReference() {
+        var p = DistancePipeline(config: DistancePipelineConfig(sportMode: .running))
+        _ = p.process(fix(1000, north: 0))
+        _ = p.process(fix(1001, north: 3))
+        // 單筆過舊低精度快取點（Δt = -120s）：不可洗掉參考點
+        XCTAssertEqual(p.process(fix(881, north: 0, acc: 65)), .rejectedTimestamp)
+        XCTAssertNotNil(p.lastValidFix)
+        // 後續正常定位仍可累加
+        _ = p.process(fix(1002, north: 6))
+        XCTAssertGreaterThan(p.rawDistanceMeters, 3)
+    }
+
+    func test_pipeline_highAccuracyClockRollback_resetsReference() {
+        var p = DistancePipeline(config: DistancePipelineConfig(sportMode: .running))
+        _ = p.process(fix(1000, north: 0))
+        _ = p.process(fix(1001, north: 3))
+        // 高精度且時間大幅回撥：視為系統時鐘重設，成為新參考點、不灌距離
+        XCTAssertEqual(p.process(fix(800, north: 500)), .referenceSet)
+        XCTAssertEqual(p.rawDistanceMeters, 3, accuracy: 0.05)
+    }
+
+    func test_highHR_clockRollback_windowRestarts() {
+        var e = HighHeartRateAlertEngine(config: HighHeartRateAlertConfig(thresholdBpm: 175))
+        _ = e.ingest(HeartRateAlertSample(timestamp: at(1000), heartRateBpm: 180))
+        // 時鐘回撥 200 秒後的新樣本不可被當倒序忽略
+        let d = e.ingest(HeartRateAlertSample(timestamp: at(800), heartRateBpm: 180))
+        XCTAssertFalse(d.sampleIgnored, "回撥後樣本不可被當倒序忽略")
+    }
+
+    func test_hrFreshness_bleExpiresAfter5Sec_appleWatchAfter60() {
+        XCTAssertEqual(HeartRateFreshness.validBpm(150, source: .ble, lastReceivedAt: at(0), now: at(5)), 150)
+        XCTAssertNil(HeartRateFreshness.validBpm(150, source: .ble, lastReceivedAt: at(0), now: at(6)))
+        XCTAssertEqual(HeartRateFreshness.validBpm(150, source: .appleWatch, lastReceivedAt: at(0), now: at(60)), 150)
+        XCTAssertNil(HeartRateFreshness.validBpm(150, source: .appleWatch, lastReceivedAt: at(0), now: at(61)))
+        XCTAssertNil(HeartRateFreshness.validBpm(0, source: .ble, lastReceivedAt: at(0), now: at(1)))
+        XCTAssertNil(HeartRateFreshness.validBpm(150, source: .none, lastReceivedAt: at(0), now: at(1)))
+    }
+}

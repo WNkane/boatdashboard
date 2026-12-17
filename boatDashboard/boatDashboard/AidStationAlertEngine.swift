@@ -240,9 +240,12 @@ struct AidStationAlertEngine {
         return .passed
     }
 
+    /// 30 秒語音去抖。上次播報時間落在未來（時鐘回撥、或由回撥前的 checkpoint 復原）時視為無有效去抖，
+    /// 否則回撥多久水站語音就會被壓住多久
     private func canAnnounce(_ st: AidStationRuntimeState, now: Date) -> Bool {
         guard let last = st.lastPreAlertedAt else { return true }
-        return now.timeIntervalSince(last) >= Self.ttsDebounceSec
+        let since = now.timeIntervalSince(last)
+        return since < 0 || since >= Self.ttsDebounceSec
     }
 
     private func latest(_ a: Date?, _ b: Date?) -> Date? {

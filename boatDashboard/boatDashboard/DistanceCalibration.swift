@@ -138,6 +138,16 @@ struct DistanceCalibrator: Codable, Equatable {
                                   otherKm: floorKm, otherDeltaMeters: dFloor)
     }
 
+    /// 自訂 km 表單的預設公里數：四捨五入到最近整數公里並夾在 1…maxTargetKm。
+    /// 非有限距離回傳 1（避免 `Int(NaN)` / 溢位 crash）。
+    static func suggestedCustomKm(effectiveDistance: Double) -> Int {
+        guard effectiveDistance.isFinite else { return 1 }
+        let km = (effectiveDistance / 1000).rounded()
+        guard km >= 1 else { return 1 }
+        guard km <= Double(maxTargetKm) else { return maxTargetKm }
+        return Int(km)
+    }
+
     static func delta(targetKm: Int, effectiveDistance: Double) -> Double {
         Double(targetKm) * 1000 - effectiveDistance
     }
@@ -203,22 +213,29 @@ struct DistanceCalibrator: Codable, Equatable {
 
     // MARK: Undo
 
+    /// Undo 是否仍在 8 秒視窗內。剩餘時間大於視窗本身代表時鐘回撥（或快照來自回撥前的 checkpoint），
+    /// 視為失效——否則回撥多久 Undo 就會開放多久
+    static func isUndoWindowOpen(_ u: UndoableCalibration, now: Date) -> Bool {
+        let remain = u.expiresAt.timeIntervalSince(now)
+        return remain > 0 && remain <= undoWindowSec
+    }
+
     func canUndo(now: Date) -> Bool {
         guard let u = pendingUndo else { return false }
-        return now < u.expiresAt
+        return Self.isUndoWindowOpen(u, now: now)
     }
 
     /// Undo 剩餘秒數（供浮動條倒數），無可復原時為 0
     func undoRemainingSec(now: Date) -> Double {
-        guard let u = pendingUndo else { return 0 }
-        return max(0, u.expiresAt.timeIntervalSince(now))
+        guard let u = pendingUndo, Self.isUndoWindowOpen(u, now: now) else { return 0 }
+        return u.expiresAt.timeIntervalSince(now)
     }
 
     /// 8 秒內復原上一次校正：還原 offset、寫入 undo 事件，並回傳需還原的水站狀態快照。
     /// 逾時或無可復原時回傳 nil（並清除過期快照）。
     mutating func undo(effectiveDistance: Double, now: Date) -> UndoableCalibration? {
         guard let u = pendingUndo else { return nil }
-        guard now < u.expiresAt else {
+        guard Self.isUndoWindowOpen(u, now: now) else {
             pendingUndo = nil
             return nil
         }
@@ -240,7 +257,7 @@ struct DistanceCalibrator: Codable, Equatable {
 
     /// 清除已過期的 Undo 快照（呼叫端可於每秒 tick 呼叫）
     mutating func expireUndoIfNeeded(now: Date) {
-        if let u = pendingUndo, now >= u.expiresAt { pendingUndo = nil }
+        if let u = pendingUndo, !Self.isUndoWindowOpen(u, now: now) { pendingUndo = nil }
     }
 
     /// 起跑線歸零時一併清空校正 offset（事件紀錄保留）

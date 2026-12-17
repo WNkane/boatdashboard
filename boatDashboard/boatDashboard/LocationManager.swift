@@ -27,7 +27,11 @@ class LocationManager: NSObject, ObservableObject, CLLocationManagerDelegate {
     let healthKitManager = HealthKitHeartRateManager()
 
     // MARK: - Heart rate source
-    enum HeartRateSource: Equatable { case ble, appleWatch, none }
+    typealias HeartRateSource = HeartRateSourceKind
+    /// 最後一次收到 > 0 心率的時間（BLE 或 HealthKit）。感測器斷線時 `heartRate` 不會歸零，
+    /// 跑步警報 / 統計以此判斷新鮮度（`HeartRateFreshness`），不沿用過期數值。
+    private var lastBleHeartRate: (bpm: Int, receivedAt: Date)?
+    private var lastHealthKitHeartRate: (bpm: Int, receivedAt: Date)?
     var heartRateSource: HeartRateSource {
         if hrManager.connectionState.isConnected { return .ble }
         if healthKitManager.heartRate > 0 { return .appleWatch }
@@ -80,7 +84,9 @@ class LocationManager: NSObject, ObservableObject, CLLocationManagerDelegate {
 
         // Forward BLE sensors to published properties
         hrManager.onHeartRateUpdate = { [weak self] bpm in
-            self?.heartRate = bpm
+            guard let self else { return }
+            self.heartRate = bpm
+            self.lastBleHeartRate = bpm > 0 ? (bpm, Date()) : nil
         }
         cadenceManager.onCadenceUpdate = { [weak self] spm in
             self?.cadence = spm
@@ -92,6 +98,7 @@ class LocationManager: NSObject, ObservableObject, CLLocationManagerDelegate {
             .sink { [weak self] bpm in
                 guard let self, !self.hrManager.connectionState.isConnected else { return }
                 self.heartRate = bpm
+                if bpm > 0 { self.lastHealthKitHeartRate = (bpm, Date()) }
             }
             .store(in: &cancellables)
 
@@ -127,6 +134,8 @@ class LocationManager: NSObject, ObservableObject, CLLocationManagerDelegate {
         pendingDataPoints = []
         isRiding = true
         startDataPointTimer()
+        // stopRide() 會 stop() 掉 HealthKit observer；未重新啟動時第二場起 Apple Watch 心率不再更新
+        if healthKitManager.isAuthorized { healthKitManager.startObserving() }
         healthKitManager.enableBackgroundDelivery()
     }
 
@@ -211,9 +220,15 @@ class LocationManager: NSObject, ObservableObject, CLLocationManagerDelegate {
         averageSpeed = moving > 0 ? runningSession.effectiveDistanceMeters / moving * 3.6 : 0
     }
 
-    /// 跑步警報用的有效心率：無來源或 0 視為無效（不可沿用最後值）
-    private var validHeartRateForRun: Int? {
-        heartRateSource != .none && heartRate > 0 ? heartRate : nil
+    /// 跑步警報 / 統計 / UI 用的有效心率：無來源、0 或超過新鮮度上限（斷線後殘留值）視為無效
+    func validHeartRate(now: Date = Date()) -> Int? {
+        // 值與時間戳依來源成對讀取：BLE 斷線切回 Apple Watch 時，
+        // 不可把 BLE 殘留值套用 Apple Watch 的 60 秒新鮮度
+        let source = heartRateSource
+        let sample = source == .ble ? lastBleHeartRate : lastHealthKitHeartRate
+        guard let sample else { return nil }
+        return HeartRateFreshness.validBpm(sample.bpm, source: source,
+                                           lastReceivedAt: sample.receivedAt, now: now)
     }
 
     // MARK: - DataPoint Timer
@@ -232,14 +247,18 @@ class LocationManager: NSObject, ObservableObject, CLLocationManagerDelegate {
 
     /// - Parameter now: 同一個 tick 內所有時間戳（模擬定位、控制器 tick、資料點）共用此值
     private func appendDataPoint(now: Date) {
+        // 龍舟沿用既有行為（原始 heartRate）；跑步只寫入有效心率，斷線殘留值記為 0
+        var pointHeartRate = heartRate
         if runningSession.isActive {
             #if targetEnvironment(simulator)
             if !runningSession.isPaused { injectSimulatedRunFix(now: now) }
             #endif
             let cadenceValue: Double? = cadenceManager.connectionState.isConnected && cadence > 0
                 ? Double(cadence) : nil
+            let runHeartRate = validHeartRate(now: now)
+            pointHeartRate = runHeartRate ?? 0
             // 心率統計只在控制器「移動中」累計；暫停期間不累計
-            runningSession.tick(now: now, heartRateBpm: validHeartRateForRun, cadenceSpm: cadenceValue)
+            runningSession.tick(now: now, heartRateBpm: runHeartRate, cadenceSpm: cadenceValue)
             mirrorRunningStats()
             // 暫停期間不寫入資料點
             if runningSession.isPaused { return }
@@ -250,7 +269,7 @@ class LocationManager: NSObject, ObservableObject, CLLocationManagerDelegate {
             timestamp:      now,
             speedKmh:       speed,   // already 0.0 when GPS speed < 0 (see processLocation)
             cadenceSpm:     cadence,
-            heartRateBpm:   heartRate,
+            heartRateBpm:   pointHeartRate,
             latitude:       loc?.coordinate.latitude  ?? 0,
             longitude:      loc?.coordinate.longitude ?? 0,
             altitudeMeters: loc?.altitude             ?? 0
@@ -263,9 +282,18 @@ class LocationManager: NSObject, ObservableObject, CLLocationManagerDelegate {
     func locationManager(_ manager: CLLocationManager,
                          didUpdateLocations locations: [CLLocation]) {
         #if !targetEnvironment(simulator)
-        guard let location = locations.last else { return }
-        processLocation(location)
+        // 跑步：iOS 於背景 / 喚醒時可能一次送達多筆定位，需依序全部輸入距離管線，
+        // 只取最後一筆會漏掉中間轉彎的距離並被誤判為短中斷。龍舟維持既有「只取最後一筆」行為。
+        let batch = Self.locationsToProcess(locations, isRunning: isRiding && runningSession.isActive)
+        let now = Date()
+        for location in batch { processLocation(location, now: now) }
         #endif
+    }
+
+    /// 一次送達多筆定位時要處理哪些（純函式，可單元測試）：跑步依序全部；龍舟只取最後一筆（既有行為）
+    static func locationsToProcess<T>(_ locations: [T], isRunning: Bool) -> [T] {
+        if isRunning { return locations }
+        return locations.last.map { [$0] } ?? []
     }
 
     func locationManagerDidChangeAuthorization(_ manager: CLLocationManager) {

@@ -239,9 +239,11 @@ struct CheckpointWriteSchedule {
         self.lastWrittenAt = lastWrittenAt
     }
 
+    /// 時鐘回撥（now 早於上次寫入）視為到期：否則回撥多久就會停止週期落盤多久
     func isDue(now: Date) -> Bool {
         guard let last = lastWrittenAt else { return true }
-        return now.timeIntervalSince(last) >= interval
+        let since = now.timeIntervalSince(last)
+        return since < 0 || since >= interval
     }
 
     mutating func markWritten(at now: Date) {

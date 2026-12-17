@@ -29,6 +29,8 @@ struct RunningDashboardView: View {
         let deltaMeters: Double
         let entry: CalibrationEntry
         let distanceBefore: Double
+        /// 經過里程牌當下的快照：確認時以此計算修正量，對話框開著期間前進的距離不會被吃掉
+        let reference: RunningSessionController.CalibrationReference?
     }
 
     private var selectedPlan: FuelingPlan? {
@@ -60,8 +62,8 @@ struct RunningDashboardView: View {
             HeartRateDevicePickerView(hrManager: locationManager.hrManager)
         }
         .sheet(isPresented: $showCustomKm) {
-            CustomKmCalibrationSheet(session: session) { result, km in
-                handleCalibrationResult(result, entry: .customKm, targetKm: km)
+            CustomKmCalibrationSheet(session: session) { result, km, reference in
+                handleCalibrationResult(result, entry: .customKm, targetKm: km, reference: reference)
             }
         }
         .sheet(isPresented: $showSavedSheet) {
@@ -79,8 +81,9 @@ struct RunningDashboardView: View {
                 primaryButton: .cancel(Text("取消")),
                 secondaryButton: .destructive(Text("確認大幅校正")) {
                     let r = session.calibrate(targetKm: pending.targetKm, entry: pending.entry,
-                                              confirmed: true, now: Date())
-                    handleCalibrationResult(r, entry: pending.entry, targetKm: pending.targetKm)
+                                              confirmed: true, now: Date(), reference: pending.reference)
+                    handleCalibrationResult(r, entry: pending.entry, targetKm: pending.targetKm,
+                                            reference: pending.reference)
                 }
             )
         }
@@ -304,7 +307,8 @@ struct RunningDashboardView: View {
     }
 
     private var heartRateCell: some View {
-        let bpm = locationManager.heartRateSource == .none ? 0 : locationManager.heartRate
+        // 與警報同一判斷：斷線後殘留的舊值顯示為 "--"（控制器每秒 Published 更新會帶動重算）
+        let bpm = locationManager.validHeartRate() ?? 0
         let over = bpm > session.highHRThresholdBpm
         return VStack(spacing: 2) {
             HStack(spacing: 4) {
@@ -408,8 +412,11 @@ struct RunningDashboardView: View {
 
     private func calibrationButton(km: Int, delta: Double, primary: Bool) -> some View {
         Button {
-            let r = session.calibrate(targetKm: km, entry: .quickButton, confirmed: false, now: Date())
-            handleCalibrationResult(r, entry: .quickButton, targetKm: km)
+            let now = Date()
+            let reference = session.calibrationReference(now: now)
+            let r = session.calibrate(targetKm: km, entry: .quickButton, confirmed: false, now: now,
+                                      reference: reference)
+            handleCalibrationResult(r, entry: .quickButton, targetKm: km, reference: reference)
         } label: {
             VStack(spacing: 2) {
                 Text("對齊 \(km) km").font(primary ? .headline : .subheadline.bold())
@@ -475,13 +482,16 @@ struct RunningDashboardView: View {
         }
     }
 
-    private func handleCalibrationResult(_ result: CalibrationResult, entry: CalibrationEntry, targetKm: Int) {
+    private func handleCalibrationResult(_ result: CalibrationResult, entry: CalibrationEntry, targetKm: Int,
+                                         reference: RunningSessionController.CalibrationReference?) {
         switch result {
         case .applied, .invalidTarget, .invalidDistance:
             break
         case let .requiresConfirmation(delta, _):
             pendingConfirmation = PendingCalibration(targetKm: targetKm, deltaMeters: delta, entry: entry,
-                                                     distanceBefore: session.effectiveDistanceMeters)
+                                                     distanceBefore: reference?.effectiveDistanceMeters
+                                                         ?? session.effectiveDistanceMeters,
+                                                     reference: reference)
         case let .rejected(delta):
             rejectedDelta = delta
         }
@@ -527,14 +537,16 @@ struct CalibrationUndoBar: View {
 /// [自訂 km]：任選整數公里。350–1500m 需確認對話框；> 1500m 需二次輸入相同公里數才可套用。
 struct CustomKmCalibrationSheet: View {
     @ObservedObject var session: RunningSessionController
-    let onResult: (CalibrationResult, Int) -> Void
+    let onResult: (CalibrationResult, Int, RunningSessionController.CalibrationReference?) -> Void
 
     @Environment(\.dismiss) private var dismiss
     @State private var targetKm: Int = 1
     @State private var confirmText = ""
+    /// 開啟表單（= 經過里程牌）當下的距離快照；選公里數期間前進的距離不計入修正量
+    @State private var reference: RunningSessionController.CalibrationReference?
 
     private var preview: (delta: Double, risk: CalibrationRisk)? {
-        session.calibrationPreview(targetKm: targetKm)
+        session.calibrationPreview(targetKm: targetKm, reference: reference, now: Date())
     }
 
     private var isBlocked: Bool { preview?.risk == .blocked }
@@ -594,18 +606,22 @@ struct CustomKmCalibrationSheet: View {
                 ToolbarItem(placement: .confirmationAction) {
                     Button("套用") {
                         // > 1500m：二次輸入即為確認；350–1500m：交由確認對話框
+                        let ref = reference
                         let r = session.calibrate(targetKm: targetKm, entry: .customKm,
-                                                  confirmed: isBlocked, now: Date())
+                                                  confirmed: isBlocked, now: Date(), reference: ref)
                         dismiss()
                         // 等 sheet 收起後再彈確認對話框
                         let km = targetKm
-                        DispatchQueue.main.asyncAfter(deadline: .now() + 0.4) { onResult(r, km) }
+                        DispatchQueue.main.asyncAfter(deadline: .now() + 0.4) { onResult(r, km, ref) }
                     }
                     .disabled(!canApply)
                 }
             }
             .onAppear {
-                targetKm = max(1, Int((session.effectiveDistanceMeters / 1000).rounded()))
+                let now = Date()
+                reference = session.calibrationReference(now: now)
+                targetKm = DistanceCalibrator.suggestedCustomKm(
+                    effectiveDistance: reference?.effectiveDistanceMeters ?? session.effectiveDistanceMeters)
             }
         }
         .preferredColorScheme(.dark)

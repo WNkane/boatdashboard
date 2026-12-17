@@ -291,13 +291,35 @@ class TrainingAudioManager: NSObject, ObservableObject, AVSpeechSynthesizerDeleg
         isDuckingActive = true
     }
 
-    /// 佇列清空：停用並通知其他 App 恢復音量，再切回不壓低的混音設定
-    private func endDucking() {
+    /// 停用失敗時的重試次數與間隔
+    private static let deactivateRetryLimit = 3
+    private static let deactivateRetryDelaySec: TimeInterval = 0.3
+
+    /// 佇列清空：停用並通知其他 App 恢復音量，再切回不壓低的混音設定。
+    /// `stopSpeaking(at: .immediate)` 後 synthesizer 可能仍佔用音訊 I/O，此時 `setActive(false)` 會失敗（busy），
+    /// 若直接當作已解除，他人音樂會一直維持壓低（例如靜音後不再有播報可觸發解除）。失敗時短暫延遲重試；
+    /// 重試期間若已開始新播報則放棄（由該播報結束時再解除）。重試用盡仍失敗時至少移除 `.duckOthers`。
+    private func endDucking(attempt: Int = 0) {
         guard isDuckingActive else { return }
         let session = AVAudioSession.sharedInstance()
-        try? session.setActive(false, options: .notifyOthersOnDeactivation)
+        do {
+            try session.setActive(false, options: .notifyOthersOnDeactivation)
+        } catch {
+            if attempt < Self.deactivateRetryLimit {
+                DispatchQueue.main.asyncAfter(deadline: .now() + Self.deactivateRetryDelaySec) { [weak self] in
+                    guard let self, self.isIdle else { return }
+                    self.endDucking(attempt: attempt + 1)
+                }
+                return
+            }
+        }
         try? session.setCategory(.playback, mode: .default, options: [.mixWithOthers])
         isDuckingActive = false
+    }
+
+    /// 沒有目前播報也沒有待播項目
+    private var isIdle: Bool {
+        currentUtterance == nil && announcementQueue.current == nil && announcementQueue.pending.isEmpty
     }
 
     private func speak(_ text: String) {
