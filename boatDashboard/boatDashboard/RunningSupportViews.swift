@@ -1,0 +1,300 @@
+import SwiftUI
+
+// MARK: - Sport Mode Style
+
+extension SportMode {
+    var iconName: String {
+        switch self {
+        case .dragonBoat:  return "oar.2.crossed"
+        case .running:     return "figure.run"
+        case .roadCycling: return "bicycle"
+        }
+    }
+
+    var tint: Color {
+        switch self {
+        case .dragonBoat:  return .cyan
+        case .running:     return .orange
+        case .roadCycling: return .green
+        }
+    }
+}
+
+// MARK: - Sport Mode Picker（SideMenu 頂端膠囊）
+
+struct SportModePicker: View {
+    @EnvironmentObject var sportSettings: SportSettingsStore
+    @EnvironmentObject var locationManager: LocationManager
+
+    private var locked: Bool { locationManager.isRiding }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 6) {
+            HStack(spacing: 4) {
+                ForEach(SportMode.allCases) { mode in
+                    modeButton(mode)
+                }
+            }
+            .padding(3)
+            .background(Capsule().fill(Color(white: 0.14)))
+
+            if locked {
+                Label("運動進行中，無法切換模式", systemImage: "lock.fill")
+                    .font(.caption2).foregroundStyle(.gray)
+            }
+        }
+    }
+
+    @ViewBuilder
+    private func modeButton(_ mode: SportMode) -> some View {
+        let selected   = sportSettings.sportMode == mode
+        let selectable = SportSettingsStore.isSelectable(mode)
+        Button {
+            sportSettings.select(mode, isSessionActive: locked)
+        } label: {
+            VStack(spacing: 1) {
+                HStack(spacing: 3) {
+                    Image(systemName: mode.iconName).font(.caption)
+                    Text(mode.displayName).font(.caption.bold())
+                }
+                if !selectable {
+                    Text("開發中").font(.system(size: 8, weight: .bold))
+                }
+            }
+            .foregroundStyle(selected ? Color.black : (selectable ? Color.white : Color.gray))
+            .frame(maxWidth: .infinity, minHeight: 32)
+            .padding(.horizontal, 2)
+            .background(Capsule().fill(selected ? mode.tint : Color.clear))
+        }
+        .buttonStyle(.plain)
+        .disabled(!selectable || (locked && !selected))
+        .accessibilityLabel(selectable ? mode.displayName : "\(mode.displayName)（開發中）")
+    }
+}
+
+// MARK: - Sport Mode Badge（紀錄列表）
+
+struct SportModeBadge: View {
+    let mode: SportMode
+
+    var body: some View {
+        Label(mode.displayName, systemImage: mode.iconName)
+            .font(.system(size: 10, weight: .bold))
+            .foregroundStyle(.black)
+            .padding(.horizontal, 6).padding(.vertical, 2)
+            .background(Capsule().fill(mode.tint))
+    }
+}
+
+// MARK: - Running Settings (.settings)
+
+struct RunningSettingsView: View {
+    @EnvironmentObject var sportSettings: SportSettingsStore
+
+    var body: some View {
+        Form {
+            Section {
+                Stepper(value: $sportSettings.running.highHRThresholdBpm,
+                        in: RunningPreferences.highHRThresholdRange) {
+                    HStack {
+                        Text("高心率警報門檻")
+                        Spacer()
+                        Text("\(sportSettings.running.highHRThresholdBpm) bpm")
+                            .foregroundStyle(.red).monospacedDigit()
+                    }
+                }
+            } header: {
+                Text("心率警報")
+            } footer: {
+                Text("建議設為 LTHR + 3 bpm。預設 \(RunningPreferences.defaultHighHRThresholdBpm) bpm 為暫定值（TBD），請依實測乳酸閾值心率調整。持續超標 30 秒（上坡 45 秒）才播報，冷卻 3 分鐘。")
+            }
+
+            Section {
+                Toggle("每公里報時", isOn: $sportSettings.running.kmSplitAnnouncementEnabled)
+            } header: {
+                Text("語音")
+            } footer: {
+                Text("水站預告與高心率警報為高優先，不會被每公里報時打斷。播報時才壓低音樂，播畢立即恢復。")
+            }
+
+            Section {
+                HStack {
+                    Text("目標配速")
+                    Spacer()
+                    Text("\(RunFormat.pace(Double(sportSettings.running.targetPaceSecPerKm))) /km")
+                        .foregroundStyle(.gray).monospacedDigit()
+                }
+            } footer: {
+                Text("僅用於心率漂移紀錄（不播報）。")
+            }
+        }
+        .scrollContentBackground(.hidden)
+        .background(Color.black.ignoresSafeArea())
+        .navigationTitle("跑步設定")
+        .toolbarColorScheme(.dark, for: .navigationBar)
+    }
+}
+
+// MARK: - Running Standby Card（首頁，跑步模式）
+
+struct RunningStandbyCard: View {
+    @EnvironmentObject var sportSettings: SportSettingsStore
+    @EnvironmentObject var fuelingStore: FuelingPlanStore
+    @EnvironmentObject var locationManager: LocationManager
+    let onOpen: () -> Void
+
+    private var plan: FuelingPlan? {
+        sportSettings.running.selectedFuelingPlanID.flatMap { fuelingStore.plan(id: $0) }
+    }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            HStack {
+                Label("跑步模式", systemImage: "figure.run")
+                    .font(.caption.bold()).foregroundStyle(.orange)
+                Spacer()
+                HStack(spacing: 4) {
+                    Circle()
+                        .fill(locationManager.hrManager.connectionState.isConnected ? Color.green : Color.gray)
+                        .frame(width: 6, height: 6)
+                    Text(locationManager.hrManager.connectionState.isConnected ? "心率帶已連線" : "心率帶未連線")
+                        .font(.caption2).foregroundStyle(.gray)
+                }
+            }
+            Divider().background(Color.gray.opacity(0.3))
+
+            if let plan {
+                Text(plan.name).font(.subheadline.bold()).foregroundStyle(.white)
+                ForEach(plan.sortedStations.prefix(5)) { station in
+                    HStack {
+                        Text("\(RunFormat.kmLabel(station.distanceMeters)) km")
+                            .font(.caption.monospacedDigit()).foregroundStyle(.orange)
+                            .frame(width: 60, alignment: .leading)
+                        Text(station.name).font(.caption).foregroundStyle(.gray)
+                        Spacer()
+                        FuelingActionIcons(actions: station.actions, size: 11)
+                    }
+                }
+                if plan.stations.count > 5 {
+                    Text("另有 \(plan.stations.count - 5) 站…").font(.caption2).foregroundStyle(.gray)
+                }
+            } else {
+                Text("未選擇補給計畫（可於跑步儀表板選擇）")
+                    .font(.caption).foregroundStyle(.gray)
+            }
+
+            Button(action: onOpen) {
+                Label("前往跑步儀表板", systemImage: "play.fill")
+                    .font(.headline).foregroundStyle(.black)
+                    .frame(maxWidth: .infinity)
+                    .padding(.vertical, 12)
+                    .background(Capsule().fill(Color.orange))
+            }
+        }
+        .padding()
+        .background(RoundedRectangle(cornerRadius: 16).fill(Color(white: 0.1)))
+    }
+}
+
+// MARK: - Checkpoint Recovery Prompt
+
+/// 未完成跑步紀錄的復原提示。App 啟動與開始新場次前都會檢查。
+struct CheckpointRecoveryPrompt: ViewModifier {
+    @EnvironmentObject var dataStore: DataStore
+    @EnvironmentObject var locationManager: LocationManager
+    @EnvironmentObject var sportSettings: SportSettingsStore
+
+    @Binding var decision: CheckpointRecoveryDecision
+    /// 「繼續記錄」後的導頁（例如切到跑步儀表板）
+    var onResume: () -> Void = {}
+
+    @State private var saveFailed = false
+
+    private var isPresented: Binding<Bool> {
+        Binding(get: { decision != .none },
+                set: { if !$0 { decision = .none } })
+    }
+
+    func body(content: Content) -> some View {
+        content
+            .alert(title, isPresented: isPresented) {
+                switch decision {
+                case .resumable(let cp):
+                    Button("繼續記錄") { resume(cp) }
+                    Button("結束並儲存目前進度") { saveAndClear(cp) }
+                    Button("放棄此未完成紀錄", role: .destructive) { clear() }
+                case .stale(let cp):
+                    Button("補結案封存") { saveAndClear(cp) }
+                    Button("刪除清理", role: .destructive) { clear() }
+                case .unreadable:
+                    Button("清除", role: .destructive) { clear() }
+                case .none:
+                    EmptyView()
+                }
+            } message: {
+                Text(message)
+            }
+            .alert("儲存失敗", isPresented: $saveFailed) {
+                Button("好", role: .cancel) {}
+            } message: {
+                Text("未完成紀錄已保留，下次啟動時可再次處理。")
+            }
+    }
+
+    private var title: String {
+        switch decision {
+        case .resumable: return "發現未完成的跑步紀錄"
+        case .stale:     return "發現過期的未完成紀錄"
+        case .unreadable: return "無法讀取未完成紀錄"
+        case .none:      return ""
+        }
+    }
+
+    private var message: String {
+        switch decision {
+        case .resumable(let cp), .stale(let cp):
+            let fmt = DateFormatter()
+            fmt.dateStyle = .short
+            fmt.timeStyle = .short
+            fmt.locale = Locale(identifier: "zh_TW")
+            return "開始於 \(fmt.string(from: cp.startedAt))，已記錄 \(RunFormat.km(max(0, cp.effectiveDistanceMeters))) km。中斷期間的定位不會補算距離。"
+        case .unreadable:
+            return "資料格式無法辨識，只能清除。"
+        case .none:
+            return ""
+        }
+    }
+
+    /// 「繼續記錄」：復原成功後才同步運動模式為跑步並導頁；失敗（已有進行中場次等）不切換
+    private func resume(_ cp: ActiveSessionCheckpoint) {
+        decision = .none
+        guard cp.sportMode == .running,
+              locationManager.resumeRun(from: cp, preferences: sportSettings.running) else { return }
+        sportSettings.forceSelectForRecovery(.running)
+        onResume()
+    }
+
+    private func saveAndClear(_ cp: ActiveSessionCheckpoint) {
+        decision = .none
+        // 摘要含 checkpoint 內的累計極速 / 心率統計（舊版 checkpoint 無此欄位時為 0）
+        let summary = RunningSessionSummary.fromCheckpoint(cp, now: Date())
+        let ok = dataStore.saveRunningActivity(points: [], summary: summary)
+        if ok {
+            SessionCheckpointStore().clear()
+        } else {
+            saveFailed = true
+        }
+    }
+
+    private func clear() {
+        decision = .none
+        SessionCheckpointStore().clear()
+    }
+}
+
+extension View {
+    func checkpointRecoveryPrompt(_ decision: Binding<CheckpointRecoveryDecision>,
+                                  onResume: @escaping () -> Void = {}) -> some View {
+        modifier(CheckpointRecoveryPrompt(decision: decision, onResume: onResume))
+    }
+}

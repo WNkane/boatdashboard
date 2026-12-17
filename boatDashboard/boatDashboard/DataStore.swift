@@ -76,6 +76,98 @@ class DataStore: ObservableObject {
         try? context.save()
     }
 
+    // MARK: - SwiftData Running Activity
+
+    /// 儲存跑步活動。成功（或同一 activityUUID 已存在）回傳 true；
+    /// 呼叫端僅在回傳 true 後才清除 checkpoint（先持久化再清檔）。
+    /// 極速 / 心率統計取自 `summary`（控制器過濾後累計、跨崩潰復原延續），不讀 LocationManager 的龍舟累計器。
+    @discardableResult
+    func saveRunningActivity(points: [PendingDataPoint],
+                             summary: RunningSessionSummary) -> Bool {
+        guard let context = modelContext else { return false }
+        return Self.insertRunningActivity(points: points, summary: summary, into: context)
+    }
+
+    /// 寫入邏輯（可用 in-memory ModelContainer 單元測試）。
+    /// - 先 insert 活動，再逐筆 insert 資料點並只設定單邊關聯 `dp.activity`（反向由 SwiftData 維護，避免重複加入）。
+    /// - 失敗時只刪除本次插入的物件，不 `rollback()`，以免連帶丟棄 context 中其他未保存變更。
+    @discardableResult
+    static func insertRunningActivity(points: [PendingDataPoint],
+                                      summary: RunningSessionSummary,
+                                      into context: ModelContext) -> Bool {
+
+        // 冪等：同一場次若已寫入（例如上次 save 成功但清除 checkpoint 前被終止），不重複建立
+        let uuid = summary.activityUUID
+        let existing = FetchDescriptor<DragonBoatActivity>(
+            predicate: #Predicate<DragonBoatActivity> { $0.id == uuid })
+        if let count = try? context.fetchCount(existing), count > 0 { return true }
+
+        let cadenceValues = points.map { $0.cadenceSpm }.filter { $0 > 0 }
+        let avgCadence = cadenceValues.isEmpty ? 0.0 : Double(cadenceValues.reduce(0, +)) / Double(cadenceValues.count)
+        let maxCadence = cadenceValues.max() ?? 0
+
+        let fmt = DateFormatter()
+        fmt.dateStyle = .medium
+        fmt.timeStyle = .short
+        fmt.locale = Locale(identifier: "zh_TW")
+        let name = "跑步 " + fmt.string(from: summary.startedAt)
+
+        let distance = summary.effectiveDistanceMeters.isFinite ? max(0, summary.effectiveDistanceMeters) : 0
+        let avgSpeed = summary.movingDurationSec > 0 ? distance / summary.movingDurationSec * 3.6 : 0
+
+        let activity = DragonBoatActivity(
+            id:                  summary.activityUUID,
+            name:                name,
+            startTime:           summary.startedAt,
+            endTime:             summary.endedAt,
+            totalDistanceMeters: distance,
+            averageSpeedKmh:     avgSpeed,
+            maxSpeedKmh:         summary.maxSpeedKmh,
+            averageCadence:      avgCadence,
+            maxCadence:          maxCadence,
+            averageHeartRate:    summary.averageHeartRate,
+            maxHeartRate:        summary.maxHeartRate,
+            workoutName:         summary.fuelingPlanName
+        )
+        activity.sportModeRaw              = SportMode.running.rawValue
+        activity.movingDurationSec         = summary.movingDurationSec
+        activity.gpsGapTotalSec            = summary.gpsGapTotalSec
+        activity.calibrationEventsJSON     = summary.calibrationEventsJSON
+        activity.fuelingPlanSnapshotJSON   = summary.fuelingPlanSnapshotJSON
+        activity.cardiacDriftPercent       = summary.cardiacDriftPercent
+        activity.cadenceLockSuspectedCount = summary.cadenceLockSuspectedCount
+        activity.isRecoveredFromCrash      = summary.isRecoveredFromCrash
+
+        context.insert(activity)
+        var inserted: [ActivityDataPoint] = []
+        inserted.reserveCapacity(points.count)
+        for p in points {
+            let dp = ActivityDataPoint(
+                timestamp:      p.timestamp,
+                speedKmh:       p.speedKmh,
+                cadenceSpm:     p.cadenceSpm,
+                heartRateBpm:   p.heartRateBpm,
+                latitude:       p.latitude,
+                longitude:      p.longitude,
+                altitudeMeters: p.altitudeMeters
+            )
+            context.insert(dp)
+            dp.activity = activity
+            inserted.append(dp)
+        }
+
+        do {
+            try context.save()
+            return true
+        } catch {
+            // 只撤銷本次插入（CASCADE 亦會帶走資料點；逐筆刪除以防關聯尚未建立）
+            for dp in inserted { context.delete(dp) }
+            context.delete(activity)
+            print("saveRunningActivity failed: \(error.localizedDescription)")
+            return false
+        }
+    }
+
     // MARK: - Workouts
 
     func saveWorkout(_ plan: WorkoutPlan) {

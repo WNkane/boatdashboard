@@ -48,6 +48,18 @@ class DragonBoatActivity {
     @Relationship(deleteRule: .cascade, inverse: \ActivityDataPoint.activity)
     var dataPoints: [ActivityDataPoint] = []
 
+    // ── 多運動欄位（全部 Optional，既有紀錄讀出為 nil，走 SwiftData 自動輕量遷移）──
+    // nil 一律視為龍舟（既有紀錄）。不使用非 Optional + 預設值，避免舊 store 新增欄位時遷移失敗。
+    var sportModeRaw: String? = nil
+    var movingDurationSec: Double? = nil
+    var gpsGapTotalSec: Double? = nil
+    var calibrationEventsJSON: Data? = nil
+    var fuelingPlanSnapshotJSON: Data? = nil
+    /// 心率漂移 Shadow Mode（只記錄不播報）
+    var cardiacDriftPercent: Double? = nil
+    var cadenceLockSuspectedCount: Int? = nil
+    var isRecoveredFromCrash: Bool? = nil
+
     init(id: UUID = UUID(), name: String, startTime: Date,
          endTime: Date? = nil, totalDistanceMeters: Double,
          averageSpeedKmh: Double, maxSpeedKmh: Double,
@@ -69,6 +81,19 @@ class DragonBoatActivity {
     }
 
     var distanceKm: Double { totalDistanceMeters / 1000 }
+
+    /// 運動模式：既有紀錄（sportModeRaw == nil）視為龍舟
+    var sportMode: SportMode {
+        sportModeRaw.flatMap(SportMode.init(rawValue:)) ?? .dragonBoat
+    }
+
+    /// 平均配速（秒/公里），優先使用移動時間；距離不足 50m 時為 nil
+    var averagePaceSecPerKm: Double? {
+        guard totalDistanceMeters > 50 else { return nil }
+        let sec = movingDurationSec ?? Double(durationSeconds)
+        guard sec > 0 else { return nil }
+        return sec / (totalDistanceMeters / 1000)
+    }
 
     var durationSeconds: Int {
         guard let end = endTime else { return 0 }

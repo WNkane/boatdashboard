@@ -2,6 +2,10 @@ import Foundation
 import CoreLocation
 import Combine
 
+/// 執行緒策略（全專案一致）：專案為 Swift 5 語言模式、未開啟嚴格並行檢查、未設定預設 actor 隔離，
+/// 且本類別與 BLE / TTS 管理器皆為 ObjC delegate（回呼於主 RunLoop），因此不在型別上標註 `@MainActor`，
+/// 採「主執行緒限定」約定：所有狀態只在主執行緒讀寫，可能於背景執行緒送達的回呼（HealthKit、
+/// AVAudioSession 通知、天氣 API）一律先切回主執行緒。
 class LocationManager: NSObject, ObservableObject, CLLocationManagerDelegate {
     private let manager = CLLocationManager()
 
@@ -32,6 +36,17 @@ class LocationManager: NSObject, ObservableObject, CLLocationManagerDelegate {
 
     // MARK: - Session state
     @Published var isRiding: Bool = false
+
+    // MARK: - Running session（跑步模式專用；龍舟模式不啟動，isActive 恆為 false）
+    let runningSession = RunningSessionController()
+
+    /// 跑步開始 / 復原的時間點：早於此時間的定位（CLLocationManager 快取）不採用
+    private var runFixNotBefore: Date?
+
+    #if targetEnvironment(simulator)
+    /// 模擬器跑步：以約 4:55/km 向北移動產生定位
+    private var simulatedRunCoordinate: CLLocationCoordinate2D?
+    #endif
 
     // MARK: - Session accumulators (reset on startRide)
     @Published var routeCoordinates: [CLLocationCoordinate2D] = []
@@ -89,7 +104,16 @@ class LocationManager: NSObject, ObservableObject, CLLocationManagerDelegate {
 
     // MARK: - Session control
 
-    func startRide() {
+    /// 龍舟開始記錄。已有進行中的龍舟或跑步場次時回傳 false（兩者互斥）。
+    @discardableResult
+    func startRide() -> Bool {
+        guard !isRiding, !runningSession.isActive else { return false }
+        beginRecording()
+        return true
+    }
+
+    /// 重置累計器並啟動 1Hz DataPoint timer 與 HealthKit 背景傳遞（龍舟 / 跑步共用）
+    private func beginRecording() {
         routeCoordinates = []
         speedHistory = []
         heartRateHistory = []
@@ -116,12 +140,88 @@ class LocationManager: NSObject, ObservableObject, CLLocationManagerDelegate {
         return points
     }
 
+    // MARK: - Running session control
+    // 跑步沿用龍舟的 1Hz DataPoint timer、軌跡與 HealthKit 背景傳遞；
+    // 距離 / 極速 / 心率統計以 RunningSessionController 為準（DistancePipeline 過濾後），
+    // 龍舟用的未過濾累計器（totalDistance / maxSpeed / heartRateHistory）在跑步中只鏡像控制器的值。
+
+    /// 開始跑步。下列情況回傳 false 且不啟動：已有進行中的龍舟 / 跑步場次（互斥），
+    /// 或存在未處理的 checkpoint（避免覆寫未保存紀錄，呼叫端應改顯示復原提示）。
+    @discardableResult
+    func startRun(plan: FuelingPlan?, preferences: RunningPreferences) -> Bool {
+        guard !isRiding, !runningSession.isActive, !runningSession.hasPendingCheckpoint else { return false }
+        let now = Date()
+        guard runningSession.start(plan: plan, preferences: preferences, now: now) else { return false }
+        beginRunRecording(now: now)
+        return true
+    }
+
+    /// 崩潰復原「繼續記錄」。已有進行中場次或 checkpoint 非跑步模式時回傳 false。
+    @discardableResult
+    func resumeRun(from checkpoint: ActiveSessionCheckpoint, preferences: RunningPreferences) -> Bool {
+        guard !isRiding, !runningSession.isActive else { return false }
+        let now = Date()
+        guard runningSession.restore(from: checkpoint, preferences: preferences, now: now) else { return false }
+        beginRunRecording(now: now)
+        return true
+    }
+
+    private func beginRunRecording(now: Date) {
+        beginRecording()
+        runFixNotBefore = now
+        mirrorRunningStats()
+        #if targetEnvironment(simulator)
+        simulatedRunCoordinate = Self.bitanCoordinate
+        #endif
+    }
+
+    func pauseRun() {
+        runningSession.pause(now: Date())
+    }
+
+    func resumeRunAfterPause() {
+        previousLocation = nil   // 爬升累計同樣不跨暫停
+        runningSession.resume(now: Date())
+    }
+
+    /// 結束跑步：回傳資料點與摘要；checkpoint 由呼叫端於 SwiftData 儲存成功後清除。
+    /// 重複呼叫（控制器已非進行中）回傳 nil。
+    func finishRun() -> (points: [PendingDataPoint], summary: RunningSessionSummary)? {
+        guard let summary = runningSession.finish(now: Date()) else { return nil }
+        let points = stopRide()
+        runFixNotBefore = nil
+        return (points, summary)
+    }
+
+    func discardRun() {
+        guard runningSession.isActive else { return }
+        runningSession.discard()
+        _ = stopRide()
+        runFixNotBefore = nil
+    }
+
+    /// 跑步中把控制器的過濾後統計鏡像到既有 Published 欄位（供共用 UI 讀取），不使用未過濾的龍舟累計
+    private func mirrorRunningStats() {
+        let stats = runningSession.stats
+        totalDistance    = runningSession.effectiveDistanceMeters
+        maxSpeed         = stats.maxSpeedKmh
+        maxHeartRate     = stats.maxHeartRate
+        averageHeartRate = stats.averageHeartRate
+        let moving = runningSession.movingDurationSec
+        averageSpeed = moving > 0 ? runningSession.effectiveDistanceMeters / moving * 3.6 : 0
+    }
+
+    /// 跑步警報用的有效心率：無來源或 0 視為無效（不可沿用最後值）
+    private var validHeartRateForRun: Int? {
+        heartRateSource != .none && heartRate > 0 ? heartRate : nil
+    }
+
     // MARK: - DataPoint Timer
 
     private func startDataPointTimer() {
         dataPointTimer?.invalidate()
         dataPointTimer = Timer.scheduledTimer(withTimeInterval: 1.0, repeats: true) { [weak self] _ in
-            self?.appendDataPoint()
+            self?.appendDataPoint(now: Date())
         }
     }
 
@@ -130,10 +230,24 @@ class LocationManager: NSObject, ObservableObject, CLLocationManagerDelegate {
         dataPointTimer = nil
     }
 
-    private func appendDataPoint() {
+    /// - Parameter now: 同一個 tick 內所有時間戳（模擬定位、控制器 tick、資料點）共用此值
+    private func appendDataPoint(now: Date) {
+        if runningSession.isActive {
+            #if targetEnvironment(simulator)
+            if !runningSession.isPaused { injectSimulatedRunFix(now: now) }
+            #endif
+            let cadenceValue: Double? = cadenceManager.connectionState.isConnected && cadence > 0
+                ? Double(cadence) : nil
+            // 心率統計只在控制器「移動中」累計；暫停期間不累計
+            runningSession.tick(now: now, heartRateBpm: validHeartRateForRun, cadenceSpm: cadenceValue)
+            mirrorRunningStats()
+            // 暫停期間不寫入資料點
+            if runningSession.isPaused { return }
+        }
+
         let loc = lastKnownLocation
         let point = PendingDataPoint(
-            timestamp:      Date(),
+            timestamp:      now,
             speedKmh:       speed,   // already 0.0 when GPS speed < 0 (see processLocation)
             cadenceSpm:     cadence,
             heartRateBpm:   heartRate,
@@ -171,7 +285,15 @@ class LocationManager: NSObject, ObservableObject, CLLocationManagerDelegate {
 
     // MARK: - Core location processing (shared by real GPS and simulator mock)
 
-    private func processLocation(_ location: CLLocation) {
+    /// - Parameter now: 呼叫端時間（模擬器跑步由 1Hz tick 傳入，與資料點 / tick 共用同一時間戳）
+    private func processLocation(_ location: CLLocation, now: Date = Date()) {
+        // 跑步中：開跑前的快取定位或過舊定位一律不採用（含即時速度與資料點座標）
+        if isRiding && runningSession.isActive {
+            guard RunFixFreshness.isFresh(fixTimestamp: location.timestamp,
+                                          now: now,
+                                          notBefore: runFixNotBefore) else { return }
+        }
+
         lastKnownLocation = location
         let rawSpeed = location.speed
         let kmh = rawSpeed >= 0 ? rawSpeed * 3.6 : 0   // Task 2.4: speed < 0 → 0.0
@@ -181,7 +303,6 @@ class LocationManager: NSObject, ObservableObject, CLLocationManagerDelegate {
         // (功率計算已移除，改以心率為訓練指標)
 
         // Refresh CWA weather at most once every 10 minutes
-        let now = Date()
         if lastWeatherFetch == nil || now.timeIntervalSince(lastWeatherFetch!) > 600 {
             lastWeatherFetch = now
             fetchWeather(location)
@@ -189,6 +310,12 @@ class LocationManager: NSObject, ObservableObject, CLLocationManagerDelegate {
 
         guard isRiding else { return }
 
+        if runningSession.isActive {
+            processRunningLocation(location, now: now)
+            return
+        }
+
+        // ── 以下為龍舟路徑（維持既有行為）──
         routeCoordinates.append(location.coordinate)
 
         if let prev = previousLocation {
@@ -209,6 +336,36 @@ class LocationManager: NSObject, ObservableObject, CLLocationManagerDelegate {
             if heartRate > maxHeartRate { maxHeartRate = heartRate }
             averageHeartRate = heartRateHistory.reduce(0, +) / heartRateHistory.count
         }
+    }
+
+    /// 跑步定位：只依 DistancePipeline 的判定記錄軌跡與爬升；距離 / 極速由控制器累計。
+    /// 暫停中不輸入（控制器亦會拒收）。
+    private func processRunningLocation(_ location: CLLocation, now: Date) {
+        guard !runningSession.isPaused else { return }
+        let fix = DistanceFix(timestamp:          location.timestamp,
+                              latitude:           location.coordinate.latitude,
+                              longitude:          location.coordinate.longitude,
+                              horizontalAccuracy: location.horizontalAccuracy,
+                              speedMps:           location.speed)
+        guard let outcome = runningSession.ingest(fix: fix, now: now) else { return }
+
+        switch outcome {
+        case .accepted:
+            if let prev = previousLocation {
+                let gain = location.altitude - prev.altitude
+                if gain > 0 { totalElevationGain += gain }
+            }
+            previousLocation = location
+            routeCoordinates.append(location.coordinate)
+        case .referenceSet, .gpsGap, .shortGapNotInterpolated:
+            // 新參考點：記入軌跡，但爬升不跨缺口累計
+            previousLocation = location
+            routeCoordinates.append(location.coordinate)
+        case .rejectedInvalidCoordinate, .rejectedAccuracy, .rejectedTimestamp,
+             .rejectedOutlier, .rejectedStationary:
+            break
+        }
+        mirrorRunningStats()
     }
 
     // MARK: - Simulator: inject 碧潭 mock location
@@ -246,6 +403,24 @@ class LocationManager: NSObject, ObservableObject, CLLocationManagerDelegate {
             timestamp:          Date()
         )
         processLocation(mock)
+    }
+
+    /// 模擬器跑步：每秒向北前進約 3.39 m（≈ 4:55/km）
+    private func injectSimulatedRunFix(now: Date) {
+        guard var coord = simulatedRunCoordinate else { return }
+        let stepMeters = 3.39
+        coord.latitude += stepMeters / 111_195.0
+        simulatedRunCoordinate = coord
+        let mock = CLLocation(
+            coordinate:         coord,
+            altitude:           12,
+            horizontalAccuracy: 5,
+            verticalAccuracy:   5,
+            course:             0,
+            speed:              stepMeters,
+            timestamp:          now
+        )
+        processLocation(mock, now: now)
     }
     #endif
 

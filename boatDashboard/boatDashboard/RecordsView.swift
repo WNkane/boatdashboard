@@ -63,8 +63,14 @@ struct ActivityRow: View {
         HStack(spacing: 12) {
             VStack(alignment: .leading, spacing: 6) {
                 HStack(spacing: 8) {
+                    SportModeBadge(mode: activity.sportMode)
                     Text(activity.dateFormatted)
                         .font(.subheadline.bold()).foregroundStyle(.white)
+                    if activity.isRecoveredFromCrash == true {
+                        Image(systemName: "arrow.clockwise.circle")
+                            .font(.caption).foregroundStyle(.yellow)
+                            .accessibilityLabel("由未完成紀錄復原")
+                    }
                     if let name = activity.workoutName {
                         Text(name)
                             .font(.caption).foregroundStyle(.orange)
@@ -77,9 +83,15 @@ struct ActivityRow: View {
                     Label(String(format: "%.2f km", activity.distanceKm),
                           systemImage: "arrow.triangle.swap")
                         .font(.caption).foregroundStyle(.gray)
-                    Label(String(format: "%.1f km/h", activity.averageSpeedKmh),
-                          systemImage: "speedometer")
-                        .font(.caption).foregroundStyle(.gray)
+                    if activity.sportMode == .running {
+                        Label("\(RunFormat.pace(activity.averagePaceSecPerKm)) /km",
+                              systemImage: "speedometer")
+                            .font(.caption).foregroundStyle(.gray)
+                    } else {
+                        Label(String(format: "%.1f km/h", activity.averageSpeedKmh),
+                              systemImage: "speedometer")
+                            .font(.caption).foregroundStyle(.gray)
+                    }
                     Label(activity.durationFormatted, systemImage: "timer")
                         .font(.caption).foregroundStyle(.gray)
                 }

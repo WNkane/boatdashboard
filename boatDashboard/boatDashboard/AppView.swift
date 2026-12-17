@@ -8,14 +8,24 @@ enum AppRoute: Equatable {
     case workout
     case records
     case live(WorkoutPlan?)
+    /// 跑步儀表板（待機 + 運動中）。獨立 route 不與龍舟 `.live` / `.dashboard` 共用，確保龍舟畫面零回歸。
+    case runningLive
+    /// 賽事補給與水站
+    case fuelingPlans
+    /// 跑步設定（高心率門檻、每公里報時）
+    case settings
 }
 
 // MARK: - App Root
 
 struct AppView: View {
     @StateObject private var dataStore = DataStore()
+    @StateObject private var sportSettings = SportSettingsStore()
+    @StateObject private var fuelingStore = FuelingPlanStore()
     @State private var currentRoute: AppRoute = .dashboard
     @State private var menuOpen = false
+    @State private var recoveryDecision: CheckpointRecoveryDecision = .none
+    @State private var didCheckRecovery = false
     @Environment(\.modelContext) private var modelContext
 
     var body: some View {
@@ -34,15 +44,37 @@ struct AppView: View {
 
             SideMenuView(currentRoute: $currentRoute, menuOpen: $menuOpen)
         }
+        .checkpointRecoveryPrompt($recoveryDecision) {
+            // 復原成功：運動模式已由提示同步為跑步，再切到跑步儀表板
+            currentRoute = .runningLive
+        }
         .environmentObject(dataStore)
         .environmentObject(dataStore.locationManager)
+        .environmentObject(dataStore.locationManager.runningSession)
+        .environmentObject(sportSettings)
+        .environmentObject(fuelingStore)
         .preferredColorScheme(.dark)
-        .onAppear { dataStore.modelContext = modelContext }
+        .onAppear {
+            // ModelContext 必須先注入，提示中的「結束並儲存」才寫得進 SwiftData
+            dataStore.modelContext = modelContext
+        }
+        .task {
+            // App 啟動後檢查未完成的跑步 checkpoint（僅一次）。用 .task 於畫面掛上後才觸發 alert；
+            // 已有進行中場次時，現存 checkpoint 屬於本場次，不得提示。
+            guard !didCheckRecovery else { return }
+            didCheckRecovery = true
+            if dataStore.modelContext == nil { dataStore.modelContext = modelContext }
+            let lm = dataStore.locationManager
+            guard !lm.isRiding, !lm.runningSession.isActive else { return }
+            recoveryDecision = SessionCheckpointStore().recoveryDecision()
+        }
     }
 
     private var isLive: Bool {
-        if case .live = currentRoute { return true }
-        return false
+        switch currentRoute {
+        case .live, .runningLive: return true
+        default:                  return false
+        }
     }
 
     private var mainContent: some View {
@@ -73,7 +105,7 @@ struct AppView: View {
     private var routeView: some View {
         switch currentRoute {
         case .dashboard:
-            DashboardHomeView()
+            DashboardHomeView(onOpenRunning: { currentRoute = .runningLive })
         case .workout:
             WorkoutListView(currentRoute: $currentRoute)
         case .records:
@@ -81,6 +113,13 @@ struct AppView: View {
         case .live(let plan):
             LiveDashboardView(currentRoute: $currentRoute, workoutPlan: plan)
                 .toolbar(.hidden, for: .navigationBar)
+        case .runningLive:
+            RunningDashboardView(currentRoute: $currentRoute)
+                .toolbar(.hidden, for: .navigationBar)
+        case .fuelingPlans:
+            FuelingPlanListView()
+        case .settings:
+            RunningSettingsView()
         }
     }
 }
@@ -88,21 +127,32 @@ struct AppView: View {
 // MARK: - Side Menu
 
 struct SideMenuView: View {
+    @EnvironmentObject var sportSettings: SportSettingsStore
     @Binding var currentRoute: AppRoute
     @Binding var menuOpen: Bool
 
-    private struct MenuItem {
+    /// `id` 為穩定識別（不隨顯示文字 / 運動模式變動），切換模式時「開始」項目原地更新而非重建
+    private struct MenuItem: Identifiable {
+        let id: String
         let route: AppRoute
         let title: String
         let icon: String
     }
 
-    private let items: [MenuItem] = [
-        MenuItem(route: .dashboard, title: "首頁",     icon: "house.fill"),
-        MenuItem(route: .workout,   title: "課表",     icon: "list.bullet.clipboard"),
-        MenuItem(route: .records,   title: "訓練紀錄", icon: "chart.bar.fill"),
-        MenuItem(route: .live(nil), title: "開始划槳", icon: "oar.2.crossed"),
-    ]
+    /// 「開始」項目依運動模式切換：龍舟 → `.live(nil)`（既有）；跑步 → `.runningLive`
+    private var items: [MenuItem] {
+        let start = sportSettings.sportMode == .running
+            ? MenuItem(id: "start", route: .runningLive, title: "開始跑步", icon: "figure.run")
+            : MenuItem(id: "start", route: .live(nil),   title: "開始划槳", icon: "oar.2.crossed")
+        return [
+            MenuItem(id: "dashboard",    route: .dashboard,    title: "首頁",         icon: "house.fill"),
+            MenuItem(id: "workout",      route: .workout,      title: "課表",         icon: "list.bullet.clipboard"),
+            MenuItem(id: "fuelingPlans", route: .fuelingPlans, title: "賽事補給與水站", icon: "drop.fill"),
+            MenuItem(id: "records",      route: .records,      title: "訓練紀錄",     icon: "chart.bar.fill"),
+            MenuItem(id: "settings",     route: .settings,     title: "跑步設定",     icon: "gearshape.fill"),
+            start,
+        ]
+    }
 
     var body: some View {
         HStack(spacing: 0) {
@@ -120,13 +170,18 @@ struct SideMenuView: View {
                 }
                 .padding(.top, 64)
                 .padding(.horizontal, 24)
-                .padding(.bottom, 36)
+                .padding(.bottom, 16)
+
+                // 運動模式切換膠囊（運動進行中鎖定）
+                SportModePicker()
+                    .padding(.horizontal, 16)
+                    .padding(.bottom, 16)
 
                 Divider().background(Color.gray.opacity(0.2)).padding(.horizontal, 24)
                     .padding(.bottom, 8)
 
                 // Menu items
-                ForEach(items, id: \.title) { item in
+                ForEach(items) { item in
                     Button(action: {
                         withAnimation(.spring(response: 0.3, dampingFraction: 0.85)) { menuOpen = false }
                         DispatchQueue.main.asyncAfter(deadline: .now() + 0.28) {
@@ -185,6 +240,9 @@ struct SideMenuView: View {
         case (.workout, .workout):     return true
         case (.records, .records):     return true
         case (.live, .live):           return true
+        case (.runningLive, .runningLive):   return true
+        case (.fuelingPlans, .fuelingPlans): return true
+        case (.settings, .settings):         return true
         default:                       return false
         }
     }

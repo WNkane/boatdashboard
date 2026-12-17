@@ -32,6 +32,21 @@
 		5A0EC4F42F670002004803AC /* BluetoothCadenceManager.swift in Sources */ = {isa = PBXBuildFile; fileRef = 5A0EC4F52F670002004803AC /* BluetoothCadenceManager.swift */; };
 		AA0001002F670002004803AC /* ActivityDetailView.swift in Sources */ = {isa = PBXBuildFile; fileRef = AA0001012F670002004803AC /* ActivityDetailView.swift */; };
 		AA0002002F670002004803AC /* HealthKitHeartRateManager.swift in Sources */ = {isa = PBXBuildFile; fileRef = AA0002012F670002004803AC /* HealthKitHeartRateManager.swift */; };
+		AA0004002F670002004803AC /* SportMode.swift in Sources */ = {isa = PBXBuildFile; fileRef = AA0004012F670002004803AC /* SportMode.swift */; };
+		AA0005002F670002004803AC /* FuelingPlan.swift in Sources */ = {isa = PBXBuildFile; fileRef = AA0005012F670002004803AC /* FuelingPlan.swift */; };
+		AA0006002F670002004803AC /* AidStationAlertEngine.swift in Sources */ = {isa = PBXBuildFile; fileRef = AA0006012F670002004803AC /* AidStationAlertEngine.swift */; };
+		AA0007002F670002004803AC /* DistanceCalibration.swift in Sources */ = {isa = PBXBuildFile; fileRef = AA0007012F670002004803AC /* DistanceCalibration.swift */; };
+		AA0008002F670002004803AC /* SessionCheckpoint.swift in Sources */ = {isa = PBXBuildFile; fileRef = AA0008012F670002004803AC /* SessionCheckpoint.swift */; };
+		AA0009002F670002004803AC /* HighHeartRateAlert.swift in Sources */ = {isa = PBXBuildFile; fileRef = AA0009012F670002004803AC /* HighHeartRateAlert.swift */; };
+		AA000A002F670002004803AC /* CardiacDriftTracker.swift in Sources */ = {isa = PBXBuildFile; fileRef = AA000A012F670002004803AC /* CardiacDriftTracker.swift */; };
+		AA000B002F670002004803AC /* DistancePipeline.swift in Sources */ = {isa = PBXBuildFile; fileRef = AA000B012F670002004803AC /* DistancePipeline.swift */; };
+		AA000C002F670002004803AC /* RunningMVPTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = AA000C012F670002004803AC /* RunningMVPTests.swift */; };
+		AA000D002F670002004803AC /* RunningSettings.swift in Sources */ = {isa = PBXBuildFile; fileRef = AA000D012F670002004803AC /* RunningSettings.swift */; };
+		AA000E002F670002004803AC /* RunningSessionController.swift in Sources */ = {isa = PBXBuildFile; fileRef = AA000E012F670002004803AC /* RunningSessionController.swift */; };
+		AA000F002F670002004803AC /* RunningDashboardView.swift in Sources */ = {isa = PBXBuildFile; fileRef = AA000F012F670002004803AC /* RunningDashboardView.swift */; };
+		AA0010002F670002004803AC /* FuelingPlanViews.swift in Sources */ = {isa = PBXBuildFile; fileRef = AA0010012F670002004803AC /* FuelingPlanViews.swift */; };
+		AA0011002F670002004803AC /* RunningSupportViews.swift in Sources */ = {isa = PBXBuildFile; fileRef = AA0011012F670002004803AC /* RunningSupportViews.swift */; };
+		AA0012002F670002004803AC /* RunningIntegrationTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = AA0012012F670002004803AC /* RunningIntegrationTests.swift */; };
 /* End PBXBuildFile section */
 
 /* Begin PBXContainerItemProxy section */
@@ -81,6 +96,21 @@
 		AA0001012F670002004803AC /* ActivityDetailView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ActivityDetailView.swift; sourceTree = "<group>"; };
 		AA0002012F670002004803AC /* HealthKitHeartRateManager.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = HealthKitHeartRateManager.swift; sourceTree = "<group>"; };
 		AA0003012F670002004803AC /* boatDashboard.entitlements */ = {isa = PBXFileReference; lastKnownFileType = text.plist.entitlements; path = boatDashboard.entitlements; sourceTree = "<group>"; };
+		AA0004012F670002004803AC /* SportMode.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SportMode.swift; sourceTree = "<group>"; };
+		AA0005012F670002004803AC /* FuelingPlan.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = FuelingPlan.swift; sourceTree = "<group>"; };
+		AA0006012F670002004803AC /* AidStationAlertEngine.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AidStationAlertEngine.swift; sourceTree = "<group>"; };
+		AA0007012F670002004803AC /* DistanceCalibration.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = DistanceCalibration.swift; sourceTree = "<group>"; };
+		AA0008012F670002004803AC /* SessionCheckpoint.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SessionCheckpoint.swift; sourceTree = "<group>"; };
+		AA0009012F670002004803AC /* HighHeartRateAlert.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = HighHeartRateAlert.swift; sourceTree = "<group>"; };
+		AA000A012F670002004803AC /* CardiacDriftTracker.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = CardiacDriftTracker.swift; sourceTree = "<group>"; };
+		AA000B012F670002004803AC /* DistancePipeline.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = DistancePipeline.swift; sourceTree = "<group>"; };
+		AA000C012F670002004803AC /* RunningMVPTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = RunningMVPTests.swift; sourceTree = "<group>"; };
+		AA000D012F670002004803AC /* RunningSettings.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = RunningSettings.swift; sourceTree = "<group>"; };
+		AA000E012F670002004803AC /* RunningSessionController.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = RunningSessionController.swift; sourceTree = "<group>"; };
+		AA000F012F670002004803AC /* RunningDashboardView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = RunningDashboardView.swift; sourceTree = "<group>"; };
+		AA0010012F670002004803AC /* FuelingPlanViews.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = FuelingPlanViews.swift; sourceTree = "<group>"; };
+		AA0011012F670002004803AC /* RunningSupportViews.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = RunningSupportViews.swift; sourceTree = "<group>"; };
+		AA0012012F670002004803AC /* RunningIntegrationTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = RunningIntegrationTests.swift; sourceTree = "<group>"; };
 /* End PBXFileReference section */
 
 /* Begin PBXFrameworksBuildPhase section */
@@ -147,6 +177,19 @@
 				5A0EC4F52F670002004803AC /* BluetoothCadenceManager.swift */,
 				AA0001012F670002004803AC /* ActivityDetailView.swift */,
 				AA0002012F670002004803AC /* HealthKitHeartRateManager.swift */,
+				AA0004012F670002004803AC /* SportMode.swift */,
+				AA0005012F670002004803AC /* FuelingPlan.swift */,
+				AA0006012F670002004803AC /* AidStationAlertEngine.swift */,
+				AA0007012F670002004803AC /* DistanceCalibration.swift */,
+				AA0008012F670002004803AC /* SessionCheckpoint.swift */,
+				AA0009012F670002004803AC /* HighHeartRateAlert.swift */,
+				AA000A012F670002004803AC /* CardiacDriftTracker.swift */,
+				AA000B012F670002004803AC /* DistancePipeline.swift */,
+				AA000D012F670002004803AC /* RunningSettings.swift */,
+				AA000E012F670002004803AC /* RunningSessionController.swift */,
+				AA000F012F670002004803AC /* RunningDashboardView.swift */,
+				AA0010012F670002004803AC /* FuelingPlanViews.swift */,
+				AA0011012F670002004803AC /* RunningSupportViews.swift */,
 				AA0003012F670002004803AC /* boatDashboard.entitlements */,
 				5A0EC4C42F66FF0A004803AC /* ContentView.swift */,
 				5A0EC4C52F66FF0A004803AC /* LocationManager.swift */,
@@ -170,6 +213,8 @@
 			isa = PBXGroup;
 			children = (
 				5A0EC4AB2F66FEDE004803AC /* boatDashboardTests.swift */,
+				AA000C012F670002004803AC /* RunningMVPTests.swift */,
+				AA0012012F670002004803AC /* RunningIntegrationTests.swift */,
 			);
 			path = boatDashboardTests;
 			sourceTree = "<group>";
@@ -333,6 +378,19 @@
 				5A0EC4F42F670002004803AC /* BluetoothCadenceManager.swift in Sources */,
 				AA0001002F670002004803AC /* ActivityDetailView.swift in Sources */,
 				AA0002002F670002004803AC /* HealthKitHeartRateManager.swift in Sources */,
+				AA0004002F670002004803AC /* SportMode.swift in Sources */,
+				AA0005002F670002004803AC /* FuelingPlan.swift in Sources */,
+				AA0006002F670002004803AC /* AidStationAlertEngine.swift in Sources */,
+				AA0007002F670002004803AC /* DistanceCalibration.swift in Sources */,
+				AA0008002F670002004803AC /* SessionCheckpoint.swift in Sources */,
+				AA0009002F670002004803AC /* HighHeartRateAlert.swift in Sources */,
+				AA000A002F670002004803AC /* CardiacDriftTracker.swift in Sources */,
+				AA000B002F670002004803AC /* DistancePipeline.swift in Sources */,
+				AA000D002F670002004803AC /* RunningSettings.swift in Sources */,
+				AA000E002F670002004803AC /* RunningSessionController.swift in Sources */,
+				AA000F002F670002004803AC /* RunningDashboardView.swift in Sources */,
+				AA0010002F670002004803AC /* FuelingPlanViews.swift in Sources */,
+				AA0011002F670002004803AC /* RunningSupportViews.swift in Sources */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
@@ -341,6 +399,8 @@
 			buildActionMask = 2147483647;
 			files = (
 				5A0EC4AC2F66FEDE004803AC /* boatDashboardTests.swift in Sources */,
+				AA000C002F670002004803AC /* RunningMVPTests.swift in Sources */,
+				AA0012002F670002004803AC /* RunningIntegrationTests.swift in Sources */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
@@ -511,6 +571,7 @@
 				INFOPLIST_KEY_UIApplicationSceneManifest_Generation = YES;
 				INFOPLIST_KEY_UIApplicationSupportsIndirectInputEvents = YES;
 				INFOPLIST_KEY_UIBackgroundModes_audio = audio;
+				INFOPLIST_KEY_UIBackgroundModes_bluetooth_central = "bluetooth-central";
 				INFOPLIST_KEY_UIBackgroundModes_location = location;
 				INFOPLIST_KEY_UILaunchScreen_Generation = YES;
 				INFOPLIST_KEY_UISupportedInterfaceOrientations_iPad = "UIInterfaceOrientationPortrait UIInterfaceOrientationPortraitUpsideDown UIInterfaceOrientationLandscapeLeft UIInterfaceOrientationLandscapeRight";
@@ -549,6 +610,7 @@
 				INFOPLIST_KEY_UIApplicationSceneManifest_Generation = YES;
 				INFOPLIST_KEY_UIApplicationSupportsIndirectInputEvents = YES;
 				INFOPLIST_KEY_UIBackgroundModes_audio = audio;
+				INFOPLIST_KEY_UIBackgroundModes_bluetooth_central = "bluetooth-central";
 				INFOPLIST_KEY_UIBackgroundModes_location = location;
 				INFOPLIST_KEY_UILaunchScreen_Generation = YES;
 				INFOPLIST_KEY_UISupportedInterfaceOrientations_iPad = "UIInterfaceOrientationPortrait UIInterfaceOrientationPortraitUpsideDown UIInterfaceOrientationLandscapeLeft UIInterfaceOrientationLandscapeRight";

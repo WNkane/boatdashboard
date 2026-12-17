@@ -1,0 +1,734 @@
+import Foundation
+import Combine
+
+// MARK: - Session Stats
+
+/// 跑步場次累計統計（極速 / 心率）。由控制器在「移動中」累計，暫停期間不累計；
+/// 寫入 checkpoint，崩潰復原後延續，不依賴 `LocationManager.startRide()` 會清空的累計器。
+struct RunningSessionStats: Codable, Equatable {
+    /// 僅取通過距離管線（`.accepted`）定位的裝置速度，並以運動模式的合理上限截頂
+    var maxSpeedMps: Double = 0
+    var heartRateSum: Int = 0
+    var heartRateSampleCount: Int = 0
+    var maxHeartRate: Int = 0
+
+    var maxSpeedKmh: Double { maxSpeedMps * 3.6 }
+    var averageHeartRate: Int { heartRateSampleCount > 0 ? heartRateSum / heartRateSampleCount : 0 }
+
+    mutating func recordSpeed(_ mps: Double, cap: Double) {
+        guard mps.isFinite, mps >= 0 else { return }
+        maxSpeedMps = max(maxSpeedMps, min(mps, cap))
+    }
+
+    mutating func recordHeartRate(_ bpm: Int) {
+        guard bpm > 0 else { return }
+        heartRateSum         += bpm
+        heartRateSampleCount += 1
+        maxHeartRate          = max(maxHeartRate, bpm)
+    }
+}
+
+// MARK: - Km Split State
+
+/// 每公里報時簿記（寫入 checkpoint，復原後延續）
+struct KmSplitState: Codable, Equatable {
+    /// 最後已播報（或已靜默同步）的整數公里
+    var lastAnnouncedKm: Int = 0
+    /// 該整數公里點對應的移動時間（秒）
+    var lastSplitMovingSec: Double = 0
+    /// false：本公里的單圈時間跨越未量測區段（崩潰停機、無法還原的 Undo、一次跨越多公里），
+    /// 下一次報時省略「本公里」只報總時間，不播報失真的單圈
+    var isReliable: Bool = true
+}
+
+// MARK: - Summary
+
+/// 跑步結束（或由 checkpoint 補結案）時寫入 SwiftData 的摘要
+struct RunningSessionSummary: Equatable {
+    var activityUUID: UUID
+    var startedAt: Date
+    var endedAt: Date
+    var effectiveDistanceMeters: Double
+    var movingDurationSec: Double
+    var elapsedDurationSec: Double
+    var gpsGapTotalSec: Double
+    var calibrationEventsJSON: Data?
+    var fuelingPlanSnapshotJSON: Data?
+    var fuelingPlanName: String?
+    var cardiacDriftPercent: Double?
+    var cadenceLockSuspectedCount: Int
+    var isRecoveredFromCrash: Bool
+    /// 累計極值 / 心率統計（來自 `RunningSessionStats`，跨崩潰復原延續）
+    var maxSpeedKmh: Double
+    var averageHeartRate: Int
+    var maxHeartRate: Int
+
+    /// 由 checkpoint 補結案（「結束並儲存目前進度」/「補結案封存」）
+    static func fromCheckpoint(_ cp: ActiveSessionCheckpoint, now: Date) -> RunningSessionSummary {
+        let plan  = cp.fuelingPlanSnapshotJSON.flatMap(FuelingPlan.fromSnapshotJSON)
+        let end   = max(cp.lastCheckpointAt, cp.startedAt)
+        let stats = cp.sessionStats ?? RunningSessionStats()
+        let distance = cp.effectiveDistanceMeters
+        return RunningSessionSummary(
+            activityUUID:              cp.activityUUID,
+            startedAt:                 cp.startedAt,
+            endedAt:                   end,
+            effectiveDistanceMeters:   distance.isFinite ? max(0, distance) : 0,
+            movingDurationSec:         max(0, cp.movingDurationSec),
+            elapsedDurationSec:        max(0, end.timeIntervalSince(cp.startedAt)),
+            gpsGapTotalSec:            cp.gpsGapTotalSec,
+            calibrationEventsJSON:     try? JSONEncoder().encode(cp.calibrationEvents),
+            fuelingPlanSnapshotJSON:   cp.fuelingPlanSnapshotJSON,
+            fuelingPlanName:           plan?.name,
+            cardiacDriftPercent:       cp.cardiacDriftBaseline.isEstablished
+                                           ? cp.cardiacDriftBaseline.latestDriftPercent : nil,
+            cadenceLockSuspectedCount: cp.cadenceLockSuspectedCount,
+            isRecoveredFromCrash:      true,
+            maxSpeedKmh:               stats.maxSpeedKmh,
+            averageHeartRate:          stats.averageHeartRate,
+            maxHeartRate:              stats.maxHeartRate
+        )
+    }
+}
+
+// MARK: - Running Session Controller
+
+/// 跑步場次控制器：把純邏輯引擎（距離管線、校正、水站、心率警報、漂移）接到 1Hz tick 與 GPS 定位上。
+///
+/// - 距離：`DistancePipeline`（四道濾網）→ rawDistance；有效距離 = raw + `DistanceCalibrator.offsetMeters`
+/// - 每秒：`AidStationAlertEngine` / `HighHeartRateAlertEngine` / `CadenceLockDetector` / `CardiacDriftTracker`（Shadow，不播報）
+/// - checkpoint：每 30 秒、狀態轉換、校正 / Undo、水站狀態變更時寫入
+///
+/// 執行緒：主執行緒專用（主執行緒限定約定，見 `LocationManager` 說明）。由 `LocationManager` 擁有並驅動；
+/// Timer 與 CLLocationManager delegate 皆於主 RunLoop 回呼。
+/// 龍舟模式不會啟動本控制器（`isActive == false` 時 LocationManager 走原路徑）。
+final class RunningSessionController: ObservableObject {
+
+    enum Phase: Equatable {
+        case idle
+        case running
+        case paused
+    }
+
+    struct NextStationInfo: Equatable {
+        var station: AidStation
+        var remainMeters: Double
+        var status: AidStationStatus
+        /// 以平均速度（無則即時速度）估算抵達時間（秒）
+        var etaSec: Double?
+    }
+
+    static let paceWindowSec: Double = 30
+    static let minMovingSpeedMps: Double = 0.5
+    /// 復原時若場次停在「跑步中」且停機超過此秒數，停機期間的距離無法補算，下一公里單圈視為不可靠
+    static let splitReliableDowntimeSec: Double = 15
+
+    // MARK: Published UI state
+
+    @Published private(set) var phase: Phase = .idle
+    @Published private(set) var effectiveDistanceMeters: Double = 0
+    @Published private(set) var movingDurationSec: Double = 0
+    @Published private(set) var elapsedDurationSec: Double = 0
+    @Published private(set) var currentPaceSecPerKm: Double?
+    @Published private(set) var averagePaceSecPerKm: Double?
+    @Published private(set) var nextStation: NextStationInfo?
+    @Published private(set) var stationStates: [UUID: AidStationRuntimeState] = [:]
+    @Published private(set) var calibrationTargets: CalibrationTargets?
+    @Published private(set) var undoExpiresAt: Date?
+    @Published private(set) var gpsGapNoticePending = false
+    @Published private(set) var cadenceLockSuspected = false
+    @Published private(set) var isHighHeartRateSustained = false
+    @Published private(set) var fuelingPlan: FuelingPlan?
+    @Published private(set) var highHRThresholdBpm: Int = RunningPreferences.defaultHighHRThresholdBpm
+    /// 靜音：切到 true 時立即停止目前播報並清空佇列（不會為此初始化語音引擎）
+    @Published var isMuted = false {
+        didSet { if isMuted && !oldValue { stopAnnouncements() } }
+    }
+
+    var isActive: Bool { phase != .idle }
+    var isPaused: Bool { phase == .paused }
+
+    // MARK: Session state
+
+    private(set) var activityUUID = UUID()
+    private(set) var startedAt = Date()
+    /// 累計極速 / 心率（移動中才累計）
+    private(set) var stats = RunningSessionStats()
+    private var pausedAccumulatedSec: Double = 0
+    private var currentPauseStartedAt: Date?
+    private var isRecoveredFromCrash = false
+    private var kmSplitEnabled = true
+    private var preferences = RunningPreferences()
+    private var isFinishing = false
+
+    private var pipeline   = DistancePipeline(config: DistancePipelineConfig(sportMode: .running))
+    private var calibrator = DistanceCalibrator()
+    private var aidEngine: AidStationAlertEngine?
+    private var hrEngine   = HighHeartRateAlertEngine(config: HighHeartRateAlertConfig(
+                                 thresholdBpm: RunningPreferences.defaultHighHRThresholdBpm))
+    private var cadenceDetector = CadenceLockDetector()
+    private var drift      = CardiacDriftTracker()
+    private var schedule   = CheckpointWriteSchedule()
+    private var planSnapshotJSON: Data?
+
+    /// 每公里報時簿記
+    private(set) var split = KmSplitState()
+    /// 最近一次已套用校正前的報時簿記；Undo 成功時還原，避免單圈從 Undo 當下重算
+    private var splitBeforeCalibration: KmSplitState?
+    /// 即時配速視窗（移動時間, rawDistance）；用 rawDistance 避免校正跳變污染配速
+    private var paceSamples: [(t: Double, d: Double)] = []
+    /// 心率漂移用的逐秒速度
+    private var lastTickRaw: Double?
+    private var lastTickMoving: Double?
+
+    private let checkpointStore: SessionCheckpointStore
+
+    /// 播報出口。預設送進動態壓低的 TTS；測試可替換以擷取事件。
+    var onAnnouncement: ((RunningAnnouncement) -> Void)?
+    /// 停止播報出口（靜音 / 放棄 / 結束前清舊佇列）。預設只在語音引擎已建立時才呼叫 `stopSpeaking()`。
+    var onStopAnnouncements: (() -> Void)?
+
+    /// 語音引擎延遲到第一次實際播報才建立（避免提早設定 AVAudioSession）
+    private var audioStorage: TrainingAudioManager?
+    private var audio: TrainingAudioManager {
+        if let a = audioStorage { return a }
+        let a = TrainingAudioManager(dynamicDucking: true)
+        audioStorage = a
+        return a
+    }
+    /// 測試用：語音引擎是否已建立
+    var isAudioInitialized: Bool { audioStorage != nil }
+
+    init(checkpointStore: SessionCheckpointStore = SessionCheckpointStore()) {
+        self.checkpointStore = checkpointStore
+        self.onAnnouncement = { [weak self] announcement in
+            guard let self, !self.isMuted else { return }
+            self.audio.announce(announcement)
+        }
+        self.onStopAnnouncements = { [weak self] in
+            self?.audioStorage?.stopSpeaking()
+        }
+    }
+
+    // MARK: - Lifecycle
+
+    /// 是否已有未處理的 checkpoint（未保存的上一場紀錄）
+    var hasPendingCheckpoint: Bool { checkpointStore.hasStoredData }
+
+    /// 開始新場次。已在進行中，或存在未處理的 checkpoint（避免覆寫未保存紀錄）時回傳 false 且不變更狀態。
+    @discardableResult
+    func start(plan: FuelingPlan?, preferences: RunningPreferences, now: Date) -> Bool {
+        guard !isActive, !checkpointStore.hasStoredData else { return false }
+        resetSessionState(preferences: preferences)
+        activityUUID          = UUID()
+        startedAt             = now
+        let runPlan           = plan.flatMap { p -> FuelingPlan? in p.stations.isEmpty ? nil : p }
+        fuelingPlan           = plan
+        planSnapshotJSON      = plan?.snapshotJSON()
+        aidEngine             = runPlan.map { AidStationAlertEngine(plan: $0) }
+        phase                 = .running
+        refreshPublished(now: now)
+        writeCheckpoint(now: now)
+        announce(.start)
+        return true
+    }
+
+    /// 由 checkpoint 復原（「繼續記錄」）：還原距離、offset、水站狀態、警報狀態、漂移基準、累計統計與報時簿記。
+    /// 已在進行中或 checkpoint 不是跑步模式時回傳 false。
+    @discardableResult
+    func restore(from cp: ActiveSessionCheckpoint, preferences: RunningPreferences, now: Date) -> Bool {
+        guard !isActive, cp.sportMode == .running else { return false }
+        resetSessionState(preferences: preferences)
+        activityUUID          = cp.activityUUID
+        startedAt             = cp.startedAt
+        pausedAccumulatedSec  = max(0, cp.pausedAccumulatedSec)
+        currentPauseStartedAt = cp.currentPauseStartedAt
+        isRecoveredFromCrash  = true
+        planSnapshotJSON      = cp.fuelingPlanSnapshotJSON
+        let plan              = cp.fuelingPlanSnapshotJSON.flatMap(FuelingPlan.fromSnapshotJSON)
+        fuelingPlan           = plan
+        aidEngine             = plan.flatMap { p -> FuelingPlan? in p.stations.isEmpty ? nil : p }
+                                    .map { AidStationAlertEngine(plan: $0, restoredStates: cp.aidStationStates) }
+        pipeline = DistancePipeline.restored(config: DistancePipelineConfig(sportMode: .running),
+                                             rawDistanceMeters: max(0, cp.rawDistanceMeters - cp.startOffsetMeters),
+                                             gpsGapTotalSec: cp.gpsGapTotalSec,
+                                             lastValidFix: cp.lastValidLocation?.asDistanceFix)
+        calibrator      = cp.restoredCalibrator
+        hrEngine        = HighHeartRateAlertEngine(config: HighHeartRateAlertConfig(thresholdBpm: preferences.highHRThresholdBpm),
+                                                   restored: cp.highHRAlertState)
+        cadenceDetector = CadenceLockDetector(restoredCount: cp.cadenceLockSuspectedCount)
+        drift           = CardiacDriftTracker(targetPaceSecPerKm: preferences.targetPaceSecPerKm,
+                                              restored: cp.cardiacDriftBaseline)
+        stats           = cp.sessionStats ?? RunningSessionStats()
+        phase           = cp.state == .running ? .running : .paused
+        if phase == .paused && currentPauseStartedAt == nil { currentPauseStartedAt = cp.lastCheckpointAt }
+        // 復原後不補播已越過的整數公里；單圈起點沿用 checkpoint，停機造成距離缺口時標記不可靠
+        split = Self.restoredSplit(from: cp, effectiveDistance: currentEffectiveDistance, now: now)
+        refreshPublished(now: now)
+        writeCheckpoint(now: now)
+        return true
+    }
+
+    func pause(now: Date) {
+        guard phase == .running else { return }
+        phase                 = .paused
+        currentPauseStartedAt = now
+        clearAlertFlags()
+        refreshPublished(now: now)
+        writeCheckpoint(now: now)
+    }
+
+    func resume(now: Date) {
+        guard phase == .paused else { return }
+        if let start = currentPauseStartedAt {
+            pausedAccumulatedSec += max(0, now.timeIntervalSince(start))
+        }
+        currentPauseStartedAt = nil
+        phase = .running
+        // 暫停期間的位移不得一次灌入里程；警報視窗與漂移速度 buffer 不跨暫停
+        pipeline.resetReference()
+        hrEngine.resetWindow()
+        drift.resumeAfterPause()
+        clearAlertFlags()
+        paceSamples.removeAll()
+        lastTickRaw = nil
+        lastTickMoving = nil
+        refreshPublished(now: now)
+        writeCheckpoint(now: now)
+    }
+
+    /// 結束：以最終時間刷新並寫入最後一次 checkpoint 後回傳摘要。
+    /// checkpoint 保留至呼叫端 SwiftData `save()` 成功後才 `clearCheckpoint()`。
+    /// 未在進行中（含重複呼叫）時回傳 nil。
+    func finish(now: Date) -> RunningSessionSummary? {
+        guard isActive, !isFinishing else { return nil }
+        isFinishing = true
+        defer { isFinishing = false }
+
+        if phase == .paused, let start = currentPauseStartedAt {
+            pausedAccumulatedSec += max(0, now.timeIntervalSince(start))
+            currentPauseStartedAt = nil
+        }
+        // 仍為 active 時刷新，使 elapsed / moving 等 Published 值停在最終時間
+        refreshPublished(now: now)
+        writeCheckpoint(now: now)
+        let elapsed = max(0, now.timeIntervalSince(startedAt))
+        let summary = RunningSessionSummary(
+            activityUUID:              activityUUID,
+            startedAt:                 startedAt,
+            endedAt:                   now,
+            effectiveDistanceMeters:   max(0, currentEffectiveDistance),
+            movingDurationSec:         max(0, elapsed - pausedAccumulatedSec),
+            elapsedDurationSec:        elapsed,
+            gpsGapTotalSec:            pipeline.gpsGapTotalSec,
+            calibrationEventsJSON:     try? JSONEncoder().encode(calibrator.events),
+            fuelingPlanSnapshotJSON:   planSnapshotJSON,
+            fuelingPlanName:           fuelingPlan?.name,
+            cardiacDriftPercent:       drift.summaryDriftPercent,
+            cadenceLockSuspectedCount: cadenceDetector.suspectedCount,
+            isRecoveredFromCrash:      isRecoveredFromCrash,
+            maxSpeedKmh:               stats.maxSpeedKmh,
+            averageHeartRate:          stats.averageHeartRate,
+            maxHeartRate:              stats.maxHeartRate
+        )
+        phase = .idle
+        clearTransientFlags()
+        // 清掉佇列中過期的水站 / 報時播報，再播「跑步結束」
+        stopAnnouncements()
+        announce(.finish)
+        return summary
+    }
+
+    /// 放棄：停止播報、清除 checkpoint 並重置場次狀態。
+    /// 目前不在開跑時建立 SwiftData 紀錄（inProgress 生命週期尚未實作），因此不需刪除資料庫物件。
+    func discard() {
+        stopAnnouncements()
+        phase = .idle
+        clearCheckpoint()
+        resetSessionState(preferences: preferences)
+    }
+
+    func clearCheckpoint() {
+        checkpointStore.clear()
+    }
+
+    // MARK: - Inputs
+
+    /// GPS 定位（暫停中 / 未進行時不輸入，回傳 nil）。回傳管線判定，供呼叫端決定是否記錄軌跡。
+    @discardableResult
+    func ingest(fix: DistanceFix, now: Date) -> DistanceFixOutcome? {
+        guard phase == .running else { return nil }
+        let outcome = pipeline.process(fix)
+        if pipeline.gpsGapNoticePending != gpsGapNoticePending {
+            gpsGapNoticePending = pipeline.gpsGapNoticePending
+        }
+        if case .accepted = outcome {
+            if fix.hasValidSpeed {
+                stats.recordSpeed(fix.speedMps, cap: pipeline.config.maxReasonableSpeedMps)
+            }
+            evaluateAidStations(now: now)
+            refreshDistance()
+        }
+        return outcome
+    }
+
+    /// 1Hz tick
+    /// - Parameters:
+    ///   - heartRateBpm: nil = 無有效心率（未連線）
+    ///   - cadenceSpm: nil = 步頻無效
+    func tick(now: Date, heartRateBpm: Int?, cadenceSpm: Double?) {
+        guard isActive else { return }
+        calibrator.expireUndoIfNeeded(now: now)
+
+        let moving = movingDuration(at: now)
+
+        if phase == .paused {
+            drift.ingest(CardiacDriftSample(movingElapsedSec: moving, speedMps: 0,
+                                            heartRateBpm: heartRateBpm, isPaused: true))
+            refreshPublished(now: now)
+            writeCheckpointIfDue(now: now)
+            return
+        }
+
+        evaluateAidStations(now: now)
+
+        let validHR: Int? = heartRateBpm.flatMap { $0 > 0 ? $0 : nil }
+        if let hr = validHR { stats.recordHeartRate(hr) }
+
+        // Cadence lock → 高心率警報
+        let lock = cadenceDetector.ingest(timestamp: now, heartRateBpm: heartRateBpm, cadenceSpm: cadenceSpm)
+        let decision = hrEngine.ingest(HeartRateAlertSample(timestamp: now,
+                                                            heartRateBpm: heartRateBpm,
+                                                            gradePercent: nil,
+                                                            cadenceLockSuspected: lock))
+        if validHR == nil {
+            // 心率斷線：不得沿用斷線前的持續高心率 / 步頻鎖定狀態
+            clearAlertFlags()
+        } else if !decision.sampleIgnored {
+            cadenceLockSuspected     = lock || decision.suppressedByCadenceLock
+            isHighHeartRateSustained = decision.isSustainedHigh
+        }
+        if decision.shouldAnnounce, let hr = validHR {
+            announce(.highHeartRate(bpm: hr))
+            writeCheckpoint(now: now)    // 冷卻時間戳需持久化
+        }
+
+        // 心率漂移 Shadow（只記錄不播報）
+        let raw = pipeline.rawDistanceMeters
+        var instantSpeed = 0.0
+        if let r0 = lastTickRaw, let t0 = lastTickMoving, moving > t0 {
+            instantSpeed = max(0, (raw - r0) / (moving - t0))
+        }
+        lastTickRaw = raw
+        lastTickMoving = moving
+        drift.ingest(CardiacDriftSample(movingElapsedSec: moving, speedMps: instantSpeed,
+                                        heartRateBpm: heartRateBpm, gradePercent: nil,
+                                        cadenceLockSuspected: lock, isPaused: false))
+
+        // 配速視窗
+        paceSamples.append((t: moving, d: raw))
+        paceSamples.removeAll { moving - $0.t > Self.paceWindowSec }
+
+        announceKmSplitIfNeeded(moving: moving)
+        refreshPublished(now: now)
+        writeCheckpointIfDue(now: now)
+    }
+
+    func acknowledgeGpsGapNotice() {
+        pipeline.acknowledgeGapNotice()
+        gpsGapNoticePending = false
+    }
+
+    // MARK: - Calibration
+
+    /// 里程牌校正。`.applied` 後已完成水站狀態重導與 checkpoint 寫入。
+    @discardableResult
+    func calibrate(targetKm: Int, entry: CalibrationEntry, confirmed: Bool, now: Date) -> CalibrationResult {
+        guard isActive else { return .invalidDistance }
+        let before = currentEffectiveDistance
+        let splitBefore = split
+        let result = calibrator.apply(targetKm: targetKm,
+                                      effectiveDistance: before,
+                                      entry: entry,
+                                      confirmed: confirmed,
+                                      currentStationStates: aidEngine?.states ?? [:],
+                                      now: now)
+        if case .applied = result {
+            if var engine = aidEngine {
+                let events = engine.redirectAfterCalibration(effectiveDistance: currentEffectiveDistance, now: now)
+                aidEngine = engine
+                handle(events)
+            }
+            // 校正 = 使用者此刻位於實體里程牌（整數公里），單圈起點即為現在
+            splitBeforeCalibration = splitBefore
+            split = KmSplitState(lastAnnouncedKm: Self.wholeKm(currentEffectiveDistance),
+                                 lastSplitMovingSec: movingDuration(at: now),
+                                 isReliable: true)
+            refreshPublished(now: now)
+            writeCheckpoint(now: now)
+        }
+        return result
+    }
+
+    func canUndoCalibration(now: Date) -> Bool { calibrator.canUndo(now: now) }
+
+    func undoRemainingSec(now: Date) -> Double { calibrator.undoRemainingSec(now: now) }
+
+    @discardableResult
+    func undoCalibration(now: Date) -> Bool {
+        guard let undo = calibrator.undo(effectiveDistance: currentEffectiveDistance, now: now) else {
+            refreshPublished(now: now)
+            return false
+        }
+        if var engine = aidEngine {
+            let events = engine.restoreAfterUndo(previousStates: undo.previousStationStates,
+                                                 effectiveDistance: currentEffectiveDistance,
+                                                 now: now)
+            aidEngine = engine
+            handle(events)
+        }
+        // 還原校正前的報時簿記；無法還原（例如復原後才 Undo）時本公里單圈標記不可靠
+        if let previous = splitBeforeCalibration {
+            split = previous
+        } else {
+            split = KmSplitState(lastAnnouncedKm: Self.wholeKm(currentEffectiveDistance),
+                                 lastSplitMovingSec: movingDuration(at: now),
+                                 isReliable: false)
+        }
+        splitBeforeCalibration = nil
+        refreshPublished(now: now)
+        writeCheckpoint(now: now)
+        return true
+    }
+
+    /// 自訂 km 的修正量與風險（供 UI 顯示與二次確認判斷）
+    func calibrationPreview(targetKm: Int) -> (delta: Double, risk: CalibrationRisk)? {
+        let d = DistanceCalibrator.delta(targetKm: targetKm, effectiveDistance: currentEffectiveDistance)
+        guard d.isFinite else { return nil }
+        return (d, DistanceCalibrator.risk(forDelta: d))
+    }
+
+    // MARK: - Km split helpers (純函式，可單元測試)
+
+    /// 整數公里（容許 1 mm 浮點誤差，避免校正到 5000 m 時被算成 4 km）
+    static func wholeKm(_ meters: Double) -> Int {
+        guard meters.isFinite, meters > 0 else { return 0 }
+        return Int(floor((meters + 0.001) / 1000))
+    }
+
+    /// 由 checkpoint 還原報時簿記
+    static func restoredSplit(from cp: ActiveSessionCheckpoint, effectiveDistance: Double, now: Date) -> KmSplitState {
+        let km     = wholeKm(effectiveDistance)
+        let moving = max(0, cp.movingDurationSec)
+        guard let saved = cp.kmSplitState, saved.lastAnnouncedKm == km,
+              saved.lastSplitMovingSec.isFinite else {
+            return KmSplitState(lastAnnouncedKm: km, lastSplitMovingSec: moving, isReliable: false)
+        }
+        // 停在跑步中且停機過久：停機期間的距離不補算，下一公里單圈會被灌水
+        let downtime = max(0, now.timeIntervalSince(cp.lastCheckpointAt))
+        let lostDistance = cp.state == .running && downtime > splitReliableDowntimeSec
+        return KmSplitState(lastAnnouncedKm: km,
+                            lastSplitMovingSec: min(max(0, saved.lastSplitMovingSec), moving),
+                            isReliable: saved.isReliable && !lostDistance)
+    }
+
+    // MARK: - Private
+
+    private var currentEffectiveDistance: Double {
+        RunDistance.effective(rawDistanceMeters: pipeline.rawDistanceMeters,
+                              startOffsetMeters: 0,
+                              calibrationOffsetMeters: calibrator.offsetMeters)
+    }
+
+    private func movingDuration(at now: Date) -> Double {
+        let elapsed = max(0, now.timeIntervalSince(startedAt))
+        var paused  = pausedAccumulatedSec
+        if let start = currentPauseStartedAt { paused += max(0, now.timeIntervalSince(start)) }
+        return max(0, elapsed - paused)
+    }
+
+    private func resetEngines(preferences: RunningPreferences) {
+        self.preferences = preferences
+        pipeline        = DistancePipeline(config: DistancePipelineConfig(sportMode: .running))
+        calibrator      = DistanceCalibrator()
+        aidEngine       = nil
+        hrEngine        = HighHeartRateAlertEngine(config: HighHeartRateAlertConfig(thresholdBpm: preferences.highHRThresholdBpm))
+        cadenceDetector = CadenceLockDetector()
+        drift           = CardiacDriftTracker(targetPaceSecPerKm: preferences.targetPaceSecPerKm)
+        schedule        = CheckpointWriteSchedule()
+        kmSplitEnabled  = preferences.kmSplitAnnouncementEnabled
+        highHRThresholdBpm = preferences.highHRThresholdBpm
+        split                  = KmSplitState()
+        splitBeforeCalibration = nil
+        paceSamples.removeAll()
+        lastTickRaw    = nil
+        lastTickMoving = nil
+        clearTransientFlags()
+    }
+
+    /// 引擎與所有場次 / UI 狀態歸零（start / restore 前、discard 後）
+    private func resetSessionState(preferences: RunningPreferences) {
+        resetEngines(preferences: preferences)
+        activityUUID            = UUID()
+        pausedAccumulatedSec    = 0
+        currentPauseStartedAt   = nil
+        isRecoveredFromCrash    = false
+        stats                   = RunningSessionStats()
+        fuelingPlan             = nil
+        planSnapshotJSON        = nil
+        effectiveDistanceMeters = 0
+        movingDurationSec       = 0
+        elapsedDurationSec      = 0
+        currentPaceSecPerKm     = nil
+        averagePaceSecPerKm     = nil
+        nextStation             = nil
+        stationStates           = [:]
+    }
+
+    /// 心率警報暫態（暫停 / 繼續 / 心率斷線時重設）
+    private func clearAlertFlags() {
+        if cadenceLockSuspected { cadenceLockSuspected = false }
+        if isHighHeartRateSustained { isHighHeartRateSustained = false }
+    }
+
+    /// 結束 / 重置時清除所有暫態旗標
+    private func clearTransientFlags() {
+        clearAlertFlags()
+        gpsGapNoticePending    = false
+        undoExpiresAt          = nil
+        calibrationTargets     = nil
+        splitBeforeCalibration = nil
+    }
+
+    private func evaluateAidStations(now: Date) {
+        guard var engine = aidEngine else { return }
+        let events = engine.update(effectiveDistance: currentEffectiveDistance, now: now)
+        aidEngine = engine
+        guard !events.isEmpty else { return }
+        handle(events)
+        refreshStations(now: now)
+        writeCheckpoint(now: now)    // 水站狀態變更即落盤
+    }
+
+    private func handle(_ events: [AidStationAlertEvent]) {
+        guard let engine = aidEngine else { return }
+        for event in events {
+            guard let station = engine.stations.first(where: { $0.id == event.stationID }) else { continue }
+            switch event {
+            case let .preAlert(_, remain, kind, shouldAnnounce):
+                guard shouldAnnounce else { continue }
+                // 正常前進播報 preAlertMeters；校正補播依實際剩餘距離
+                let meters = kind == .normal ? engine.preAlertTriggerMeters : remain
+                announce(.aidPreAlert(station: station, remainMeters: meters, kind: kind))
+            case let .arrived(_, _, shouldAnnounce):
+                if shouldAnnounce { announce(.aidArrival(station: station)) }
+            case .passed, .skippedByCalibration, .rearmed:
+                break
+            }
+        }
+    }
+
+    private func announceKmSplitIfNeeded(moving: Double) {
+        let km = Self.wholeKm(currentEffectiveDistance)
+        guard km > split.lastAnnouncedKm else { return }
+        // 一次跨越多公里（理論上只會因校正發生，校正已同步）時單圈不具意義
+        let reliable = split.isReliable && km == split.lastAnnouncedKm + 1
+        let splitSec: Double? = reliable ? max(0, moving - split.lastSplitMovingSec) : nil
+        split = KmSplitState(lastAnnouncedKm: km, lastSplitMovingSec: max(0, moving), isReliable: true)
+        if kmSplitEnabled {
+            announce(.kmSplit(km: km, splitSec: splitSec, totalSec: max(0, moving)))
+        }
+    }
+
+    private func announce(_ a: RunningAnnouncement) {
+        onAnnouncement?(a)
+    }
+
+    private func stopAnnouncements() {
+        onStopAnnouncements?()
+    }
+
+    // MARK: Published refresh
+
+    private func refreshDistance() {
+        effectiveDistanceMeters = currentEffectiveDistance
+        calibrationTargets      = isActive ? DistanceCalibrator.targets(effectiveDistance: currentEffectiveDistance) : nil
+    }
+
+    private func refreshStations(now: Date) {
+        stationStates = aidEngine?.states ?? [:]
+        guard let engine = aidEngine,
+              let next = engine.nextStation(effectiveDistance: currentEffectiveDistance) else {
+            nextStation = nil
+            return
+        }
+        var speed: Double?
+        if let avg = averagePaceSecPerKm, avg > 0 { speed = 1000 / avg }
+        else if let cur = currentPaceSecPerKm, cur > 0 { speed = 1000 / cur }
+        let eta: Double? = speed.map { v -> Double in next.remainMeters > 0 ? next.remainMeters / v : 0 }
+        nextStation = NextStationInfo(station: next.station,
+                                      remainMeters: next.remainMeters,
+                                      status: engine.state(for: next.station.id).status,
+                                      etaSec: eta)
+    }
+
+    private func refreshPublished(now: Date) {
+        elapsedDurationSec = isActive ? max(0, now.timeIntervalSince(startedAt)) : elapsedDurationSec
+        movingDurationSec  = isActive ? movingDuration(at: now) : movingDurationSec
+        refreshDistance()
+
+        // 即時配速：最近 30 秒 rawDistance 增量
+        if phase == .running, let first = paceSamples.first, let last = paceSamples.last, last.t > first.t {
+            let v = max(0, last.d - first.d) / (last.t - first.t)
+            currentPaceSecPerKm = v >= Self.minMovingSpeedMps ? 1000 / v : nil
+        } else {
+            currentPaceSecPerKm = nil
+        }
+        // 平均配速：有效距離 / 移動時間（50m 以下不顯示）
+        let eff = currentEffectiveDistance
+        averagePaceSecPerKm = (eff > 50 && movingDurationSec > 0) ? movingDurationSec / (eff / 1000) : nil
+
+        refreshStations(now: now)
+        let newUndo = calibrator.pendingUndo.flatMap { $0.expiresAt > now ? $0.expiresAt : nil }
+        if newUndo != undoExpiresAt { undoExpiresAt = newUndo }
+    }
+
+    // MARK: Checkpoint
+
+    private func makeCheckpoint(now: Date) -> ActiveSessionCheckpoint {
+        var cp = ActiveSessionCheckpoint(activityUUID: activityUUID,
+                                         sportMode: .running,
+                                         startedAt: startedAt,
+                                         state: phase == .paused ? .paused : .running,
+                                         fuelingPlanSnapshotJSON: planSnapshotJSON)
+        cp.movingDurationSec         = movingDuration(at: now)
+        cp.pausedAccumulatedSec      = pausedAccumulatedSec
+        cp.currentPauseStartedAt     = currentPauseStartedAt
+        cp.rawDistanceMeters         = pipeline.rawDistanceMeters
+        cp.gpsGapTotalSec            = pipeline.gpsGapTotalSec
+        cp.lastValidLocation         = pipeline.lastValidFix.map { CheckpointLocation(fix: $0) }
+        cp.aidStationStates          = aidEngine?.states ?? [:]
+        cp.apply(calibrator: calibrator)
+        cp.highHRAlertState          = hrEngine.persistedState
+        cp.cadenceLockSuspectedCount = cadenceDetector.suspectedCount
+        cp.cardiacDriftBaseline      = drift.persistedState
+        cp.sessionStats              = stats
+        cp.kmSplitState              = split
+        return cp
+    }
+
+    private func writeCheckpoint(now: Date) {
+        guard isActive else { return }
+        do {
+            try checkpointStore.save(makeCheckpoint(now: now), now: now)
+            schedule.markWritten(at: now)
+        } catch {
+            // encode 失敗時保留舊 checkpoint；下一個 tick 會再嘗試
+            print("Checkpoint write failed: \(error.localizedDescription)")
+        }
+    }
+
+    private func writeCheckpointIfDue(now: Date) {
+        if schedule.isDue(now: now) { writeCheckpoint(now: now) }
+    }
+}

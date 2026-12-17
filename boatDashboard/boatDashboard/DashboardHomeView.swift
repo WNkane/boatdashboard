@@ -6,19 +6,34 @@ import Charts
 
 struct DashboardHomeView: View {
     @EnvironmentObject var locationManager: LocationManager
+    @EnvironmentObject var sportSettings: SportSettingsStore
     @Query(sort: \DragonBoatActivity.startTime, order: .reverse)
     private var activities: [DragonBoatActivity]
 
-    private var lastActivity: DragonBoatActivity? { activities.first }
+    /// 跑步模式待機卡的「前往跑步儀表板」動作
+    var onOpenRunning: () -> Void
+
+    /// 明確 init：新參數有預設值，既有 `DashboardHomeView()` 呼叫不受影響
+    init(onOpenRunning: @escaping () -> Void = {}) {
+        self.onOpenRunning = onOpenRunning
+    }
+
+    /// 首頁統計只看目前運動模式（龍舟首頁不混入跑步里程；舊紀錄 sportModeRaw == nil 視為龍舟）
+    private var modeActivities: [DragonBoatActivity] {
+        ActivityModeFilter.activities(activities, for: sportSettings.sportMode)
+    }
+
+    private var lastActivity: DragonBoatActivity? { modeActivities.first }
 
     private var weeklyData: [(day: String, km: Double)] {
         let calendar = Calendar.current
         let now = Date()
         let weekdays = ["週一", "週二", "週三", "週四", "週五", "週六", "週日"]
+        let source = modeActivities
         return (0..<7).map { offset in
             let date = calendar.date(byAdding: .day, value: -(6 - offset), to: now)!
             let weekdayIdx = (calendar.component(.weekday, from: date) + 5) % 7
-            let km = activities
+            let km = source
                 .filter { calendar.isDate($0.startTime, inSameDayAs: date) }
                 .reduce(0) { $0 + $1.distanceKm }
             return (day: weekdays[weekdayIdx], km: km)
@@ -33,10 +48,15 @@ struct DashboardHomeView: View {
                 WeatherStatusRow(weather: locationManager.stationWeather)
                     .padding(.horizontal, 4)
 
+                // 跑步模式：待機摘要卡（龍舟模式不顯示，維持既有首頁）
+                if sportSettings.sportMode == .running {
+                    RunningStandbyCard(onOpen: onOpenRunning)
+                }
+
                 if let activity = lastActivity {
                     LastPerformanceCard(activity: activity)
                 } else {
-                    NoRideCard()
+                    NoRideCard(mode: sportSettings.sportMode)
                 }
                 WeeklyMileageChart(data: weeklyData, totalKm: weekTotalKm)
                 Spacer(minLength: 40)
@@ -73,13 +93,18 @@ struct LastPerformanceCard: View {
                 spacing: 14
             ) {
                 SummaryMetric(label: "距離",    value: String(format: "%.2f", activity.distanceKm),       unit: "km",   color: .cyan)
-                SummaryMetric(label: "均速",    value: String(format: "%.1f", activity.averageSpeedKmh),  unit: "km/h", color: .orange)
+                if activity.sportMode == .running {
+                    SummaryMetric(label: "配速", value: RunFormat.pace(activity.averagePaceSecPerKm), unit: "/km", color: .orange)
+                } else {
+                    SummaryMetric(label: "均速", value: String(format: "%.1f", activity.averageSpeedKmh), unit: "km/h", color: .orange)
+                }
                 SummaryMetric(label: "時間",    value: activity.durationFormatted,                        unit: "",     color: .white)
                 SummaryMetric(label: "平均心率", value: activity.averageHeartRate > 0 ? "\(activity.averageHeartRate)" : "--",
                               unit: "bpm", color: HRZone.zone(for: activity.averageHeartRate).color)
                 SummaryMetric(label: "最高心率", value: activity.maxHeartRate > 0 ? "\(activity.maxHeartRate)" : "--",
                               unit: "bpm", color: HRZone.zone(for: activity.maxHeartRate).color)
-                SummaryMetric(label: "槳頻",    value: String(format: "%.0f", activity.averageCadence),  unit: "spm",  color: .purple)
+                SummaryMetric(label: activity.sportMode == .running ? "步頻" : "槳頻",
+                              value: String(format: "%.0f", activity.averageCadence), unit: "spm", color: .purple)
             }
 
             if let name = activity.workoutName {
@@ -118,15 +143,36 @@ struct SummaryMetric: View {
     }
 }
 
+// MARK: - Activity Mode Filter
+
+/// 依運動模式篩選活動（純函式，可單元測試）。`sportModeRaw == nil` 的既有紀錄視為龍舟。
+enum ActivityModeFilter {
+    static func activities(_ all: [DragonBoatActivity], for mode: SportMode) -> [DragonBoatActivity] {
+        all.filter { $0.sportMode == mode }
+    }
+}
+
 struct NoRideCard: View {
+    var mode: SportMode = .dragonBoat
+
     var body: some View {
         VStack(spacing: 12) {
-            DragonBoatIcon(size: 72, showLabel: false)
-            Text("尚無划槳紀錄")
-                .font(.headline).foregroundStyle(.white)
-            Text("點擊選單的「開始划槳」開始你的第一趟訓練")
-                .font(.caption).foregroundStyle(.gray)
-                .multilineTextAlignment(.center)
+            if mode == .running {
+                Image(systemName: "figure.run")
+                    .font(.system(size: 56)).foregroundStyle(.orange)
+                Text("尚無跑步紀錄")
+                    .font(.headline).foregroundStyle(.white)
+                Text("點擊選單的「開始跑步」開始你的第一趟訓練")
+                    .font(.caption).foregroundStyle(.gray)
+                    .multilineTextAlignment(.center)
+            } else {
+                DragonBoatIcon(size: 72, showLabel: false)
+                Text("尚無划槳紀錄")
+                    .font(.headline).foregroundStyle(.white)
+                Text("點擊選單的「開始划槳」開始你的第一趟訓練")
+                    .font(.caption).foregroundStyle(.gray)
+                    .multilineTextAlignment(.center)
+            }
         }
         .frame(maxWidth: .infinity)
         .padding(32)

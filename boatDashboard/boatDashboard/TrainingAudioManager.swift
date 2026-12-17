@@ -2,21 +2,124 @@ import AVFoundation
 
 // MARK: - Training Audio Manager
 // Handles TTS announcements and countdown beeps during workout sessions.
+//
+// 兩種音訊模式：
+// - 預設（龍舟，`TrainingAudioManager()`）：維持既有行為——初始化即設定 `.mixWithOthers + .duckOthers` 並啟用。
+// - 動態壓低（跑步，`TrainingAudioManager(dynamicDucking: true)`）：平時不壓低他人音樂；
+//   僅在播報前切換 `.duckOthers` 並啟用，播報佇列清空後於 didFinish / didCancel 立即
+//   `setActive(false, .notifyOthersOnDeactivation)` 並切回 `.mixWithOthers`。
+//   並以優先佇列確保「高心率警報 / 水站預告」（高）不被「每公里報時」（低）打斷。
 
-class TrainingAudioManager: NSObject, ObservableObject {
+enum AnnouncementPriority: Int, Comparable {
+    case low  = 0
+    case high = 1
 
-    @Published var isMuted: Bool = false
+    static func < (lhs: AnnouncementPriority, rhs: AnnouncementPriority) -> Bool {
+        lhs.rawValue < rhs.rawValue
+    }
+}
+
+// MARK: - Announcement Queue（純邏輯，可單元測試）
+
+/// 動態壓低模式的優先佇列狀態機。
+/// - 高優先級進入時若正在播低優先級：清掉佇列中的低優先級並要求中斷目前播報。
+/// - 低優先級進入時若佇列已有低優先級：只保留最新一則（過期的每公里報時無意義）。
+struct AnnouncementQueue {
+    struct Item: Equatable {
+        var text: String
+        var priority: AnnouncementPriority
+    }
+
+    enum EnqueueAction: Equatable {
+        /// 目前沒有播報：立即播下一則
+        case playNext
+        /// 目前播報優先級較低：中斷之
+        case interruptCurrent
+        /// 等目前播報結束
+        case wait
+    }
+
+    private(set) var pending: [Item] = []
+    private(set) var current: Item?
+
+    mutating func enqueue(_ item: Item) -> EnqueueAction {
+        if item.priority == .low {
+            pending.removeAll { $0.priority == .low }
+            pending.append(item)
+        } else {
+            // 高優先級：排在所有高優先級之後、低優先級之前
+            let insertAt = pending.firstIndex { $0.priority < item.priority } ?? pending.count
+            pending.insert(item, at: insertAt)
+            if let cur = current, cur.priority < item.priority {
+                pending.removeAll { $0.priority == .low }
+                return .interruptCurrent
+            }
+        }
+        return current == nil ? .playNext : .wait
+    }
+
+    /// 取出下一則並設為目前播報；佇列為空時清除目前播報並回傳 nil
+    mutating func popNext() -> Item? {
+        guard !pending.isEmpty else {
+            current = nil
+            return nil
+        }
+        let next = pending.removeFirst()
+        current = next
+        return next
+    }
+
+    /// 目前播報結束（完成 / 取消 / 被接手）
+    mutating func finishCurrent() {
+        current = nil
+    }
+
+    mutating func reset() {
+        pending.removeAll()
+        current = nil
+    }
+}
+
+// MARK: - Training Audio Manager
+
+/// 執行緒：主執行緒專用。AVSpeechSynthesizer delegate 與 AVAudioSession 中斷通知一律轉回主執行緒處理。
+class TrainingAudioManager: NSObject, ObservableObject, AVSpeechSynthesizerDelegate {
+
+    /// 動態壓低模式下切到 true 會立即停止並清空佇列；龍舟（非動態）模式維持既有行為
+    @Published var isMuted: Bool = false {
+        didSet { if isMuted && !oldValue && dynamicDucking { stopSpeaking() } }
+    }
 
     private let synthesizer = AVSpeechSynthesizer()
+    private let dynamicDucking: Bool
 
-    override init() {
+    // 動態壓低模式的優先佇列（僅主執行緒存取）
+    private var announcementQueue = AnnouncementQueue()
+    /// 目前播報中的 utterance；delegate 回呼必須比對一致才清狀態（過期的 didCancel 不得影響新播報）
+    private var currentUtterance: AVSpeechUtterance?
+    private var isDuckingActive = false
+
+    override convenience init() {
+        self.init(dynamicDucking: false)
+    }
+
+    init(dynamicDucking: Bool) {
+        self.dynamicDucking = dynamicDucking
         super.init()
-        // Allow audio to mix with music playback (e.g. Spotify)
-        try? AVAudioSession.sharedInstance().setCategory(
-            .playback, mode: .default,
-            options: [.mixWithOthers, .duckOthers]
-        )
-        try? AVAudioSession.sharedInstance().setActive(true)
+        synthesizer.delegate = self
+        if dynamicDucking {
+            // 平時僅混音、不壓低；實際啟用延到第一次播報
+            try? AVAudioSession.sharedInstance().setCategory(
+                .playback, mode: .default, options: [.mixWithOthers]
+            )
+        } else {
+            // Allow audio to mix with music playback (e.g. Spotify)
+            try? AVAudioSession.sharedInstance().setCategory(
+                .playback, mode: .default,
+                options: [.mixWithOthers, .duckOthers]
+            )
+            try? AVAudioSession.sharedInstance().setActive(true)
+        }
         NotificationCenter.default.addObserver(
             self,
             selector: #selector(handleAudioInterruption(_:)),
@@ -27,22 +130,45 @@ class TrainingAudioManager: NSObject, ObservableObject {
 
     deinit {
         NotificationCenter.default.removeObserver(self)
+        synthesizer.delegate = nil
+        synthesizer.stopSpeaking(at: .immediate)
+        // 播報中被釋放：還原壓低狀態，避免他人音樂持續被壓低
+        if isDuckingActive {
+            let session = AVAudioSession.sharedInstance()
+            try? session.setActive(false, options: .notifyOthersOnDeactivation)
+            try? session.setCategory(.playback, mode: .default, options: [.mixWithOthers])
+        }
     }
 
+    /// 中斷通知可能在非主執行緒送達：先取出值再切回主執行緒處理
     @objc private func handleAudioInterruption(_ notification: Notification) {
         guard let info = notification.userInfo,
               let typeValue = info[AVAudioSessionInterruptionTypeKey] as? UInt,
               let type = AVAudioSession.InterruptionType(rawValue: typeValue)
         else { return }
+        let optionsValue = info[AVAudioSessionInterruptionOptionKey] as? UInt ?? 0
+        let options = AVAudioSession.InterruptionOptions(rawValue: optionsValue)
 
+        if Thread.isMainThread {
+            applyInterruption(type, options: options)
+        } else {
+            DispatchQueue.main.async { [weak self] in
+                self?.applyInterruption(type, options: options)
+            }
+        }
+    }
+
+    private func applyInterruption(_ type: AVAudioSession.InterruptionType,
+                                   options: AVAudioSession.InterruptionOptions) {
         switch type {
         case .began:
-            // 電話來電，系統自動暫停 synthesizer，不需額外操作
-            break
+            // 系統停止 synthesizer 時不保證送出 didCancel：動態模式直接清空佇列 / 目前播報並解除壓低，
+            // 避免 currentUtterance 卡住導致之後所有播報都在「等待目前播報結束」。
+            // 中斷期間的警報 / 報時已過期，不於中斷結束後補播。
+            if dynamicDucking { stopSpeaking() }
         case .ended:
-            let optionsValue = info[AVAudioSessionInterruptionOptionKey] as? UInt ?? 0
-            let options = AVAudioSession.InterruptionOptions(rawValue: optionsValue)
-            if options.contains(.shouldResume) {
+            // 動態模式於 .began 已解除壓低，下一則播報會自行 beginDucking；不在此重新啟用以免持續壓低他人音樂
+            if !dynamicDucking && options.contains(.shouldResume) {
                 try? AVAudioSession.sharedInstance().setActive(true)
             }
         @unknown default:
@@ -75,21 +201,118 @@ class TrainingAudioManager: NSObject, ObservableObject {
         speak("\(seconds)")
     }
 
+    /// 立即停止：同步清空佇列 / 目前播報 / 優先級並解除壓低，不仰賴之後的 didCancel 回呼
     func stopSpeaking() {
+        announcementQueue.reset()
+        currentUtterance = nil
         synthesizer.stopSpeaking(at: .immediate)
+        endDucking()
+    }
+
+    // MARK: - Running announcements
+
+    /// 跑步播報：依事件產生文案與優先級後送入佇列
+    func announce(_ announcement: RunningAnnouncement) {
+        let text = RunningAnnouncementText.text(for: announcement)
+        guard !text.isEmpty else { return }
+        speak(text, priority: announcement.priority)
+    }
+
+    /// 依優先級播報。非動態模式退回既有 `speak(_:)` 行為。
+    /// - 高優先級進入時若正在播低優先級：清掉佇列中的低優先級並立即中斷目前播報。
+    /// - 低優先級進入時若佇列已有低優先級：只保留最新一則（過期的每公里報時無意義）。
+    func speak(_ text: String, priority: AnnouncementPriority) {
+        guard dynamicDucking else { speak(text); return }
+        guard !isMuted else { return }
+
+        switch announcementQueue.enqueue(AnnouncementQueue.Item(text: text, priority: priority)) {
+        case .playNext:
+            playNext()
+        case .interruptCurrent:
+            // 於字詞邊界停止，didCancel（比對 currentUtterance）後播下一則。
+            // 回傳 false 代表 synthesizer 實際上已沒在播（結束回呼尚未送達），立即接手，避免等待永不到來的回呼。
+            if !synthesizer.stopSpeaking(at: .word) {
+                takeOverFromCurrent()
+            }
+        case .wait:
+            break
+        }
+    }
+
+    // MARK: - AVSpeechSynthesizerDelegate
+
+    func speechSynthesizer(_ synthesizer: AVSpeechSynthesizer, didFinish utterance: AVSpeechUtterance) {
+        utteranceEnded(utterance)
+    }
+
+    func speechSynthesizer(_ synthesizer: AVSpeechSynthesizer, didCancel utterance: AVSpeechUtterance) {
+        utteranceEnded(utterance)
     }
 
     // MARK: - Private helpers
 
+    /// 只有與目前播報相同的 utterance 結束才推進佇列；stopSpeaking / 接手後才送達的舊回呼一律忽略
+    private func utteranceEnded(_ utterance: AVSpeechUtterance) {
+        guard dynamicDucking else { return }
+        DispatchQueue.main.async { [weak self] in
+            guard let self, let current = self.currentUtterance, current === utterance else { return }
+            self.currentUtterance = nil
+            self.announcementQueue.finishCurrent()
+            self.playNext()
+        }
+    }
+
+    /// 放棄目前播報（其回呼之後送達也會因比對不符被忽略）並播下一則
+    private func takeOverFromCurrent() {
+        currentUtterance = nil
+        announcementQueue.finishCurrent()
+        playNext()
+    }
+
+    private func playNext() {
+        guard !isMuted, let next = announcementQueue.popNext() else {
+            announcementQueue.reset()
+            currentUtterance = nil
+            endDucking()
+            return
+        }
+        beginDucking()
+        let utterance = makeUtterance(next.text)
+        currentUtterance = utterance
+        synthesizer.speak(utterance)
+    }
+
+    /// 播報前瞬間：切換 `.duckOthers` 並啟用
+    private func beginDucking() {
+        guard !isDuckingActive else { return }
+        let session = AVAudioSession.sharedInstance()
+        try? session.setCategory(.playback, mode: .voicePrompt, options: [.mixWithOthers, .duckOthers])
+        try? session.setActive(true)
+        isDuckingActive = true
+    }
+
+    /// 佇列清空：停用並通知其他 App 恢復音量，再切回不壓低的混音設定
+    private func endDucking() {
+        guard isDuckingActive else { return }
+        let session = AVAudioSession.sharedInstance()
+        try? session.setActive(false, options: .notifyOthersOnDeactivation)
+        try? session.setCategory(.playback, mode: .default, options: [.mixWithOthers])
+        isDuckingActive = false
+    }
+
     private func speak(_ text: String) {
         guard !isMuted else { return }
         synthesizer.stopSpeaking(at: .immediate)
+        synthesizer.speak(makeUtterance(text))
+    }
+
+    private func makeUtterance(_ text: String) -> AVSpeechUtterance {
         let utterance = AVSpeechUtterance(string: text)
         utterance.voice           = AVSpeechSynthesisVoice(language: "zh-TW")
         utterance.rate            = 0.55
         utterance.volume          = 1.0
         utterance.pitchMultiplier = 1.0
-        synthesizer.speak(utterance)
+        return utterance
     }
 
     private func zoneName(_ bpm: Int) -> String {
@@ -108,5 +331,103 @@ class TrainingAudioManager: NSObject, ObservableObject {
         if m > 0 && s > 0 { return "\(m)分\(s)秒" }
         if m > 0           { return "\(m)分鐘" }
         return "\(s)秒"
+    }
+}
+
+// MARK: - Running Announcement
+
+/// 跑步模式播報事件（由 `RunningSessionController` 產生）
+enum RunningAnnouncement: Equatable {
+    case start
+    case finish
+    case aidPreAlert(station: AidStation, remainMeters: Double, kind: AidStationPreAlertKind)
+    case aidArrival(station: AidStation)
+    case highHeartRate(bpm: Int)
+    /// splitSec == nil：本公里跨越未量測區段（崩潰停機等），只報總時間
+    case kmSplit(km: Int, splitSec: Double?, totalSec: Double)
+
+    var priority: AnnouncementPriority {
+        switch self {
+        case .aidPreAlert, .aidArrival, .highHeartRate: return .high
+        case .start, .finish, .kmSplit:                 return .low
+        }
+    }
+}
+
+/// 播報文案（純函式，可單元測試）
+enum RunningAnnouncementText {
+
+    static func text(for a: RunningAnnouncement) -> String {
+        switch a {
+        case .start:
+            return "開始跑步"
+        case .finish:
+            return "跑步結束"
+        case let .aidPreAlert(station, remain, kind):
+            return preAlert(station: station, remainMeters: remain, kind: kind)
+        case let .aidArrival(station):
+            return arrival(station: station)
+        case let .highHeartRate(bpm):
+            return "心率過高，目前\(bpm)，請放慢配速"
+        case let .kmSplit(km, split, total):
+            guard let split else { return "第\(km)公里，總時間\(spokenDuration(total))" }
+            return "第\(km)公里，本公里\(spokenDuration(split))，總時間\(spokenDuration(total))"
+        }
+    }
+
+    /// 預告：normal / catchUp 帶完整動作；reminder 為簡短提示
+    /// 例：「前方200公尺，10公里水站，請吃能量膠、補水並補充鹽錠」
+    static func preAlert(station: AidStation, remainMeters: Double, kind: AidStationPreAlertKind) -> String {
+        let meters = roundedMeters(remainMeters)
+        switch kind {
+        case .reminder:
+            return "前方約\(meters)公尺水站"
+        case .normal, .catchUp:
+            var s = "前方\(meters)公尺，\(station.name)"
+            let actions = actionsPhrase(station.actions)
+            if !actions.isEmpty { s += "，請\(actions)" }
+            return s
+        }
+    }
+
+    /// 進站：「即將抵達水站，請吃能量膠並補水」
+    static func arrival(station: AidStation) -> String {
+        let actions = actionsPhrase(station.actions)
+        return actions.isEmpty ? "即將抵達水站" : "即將抵達水站，請\(actions)"
+    }
+
+    /// 多動作串接：「吃能量膠、補水並補充鹽錠」
+    static func actionsPhrase(_ actions: [FuelingAction]) -> String {
+        let verbs = actions.map(verb(for:))
+        switch verbs.count {
+        case 0:  return ""
+        case 1:  return verbs[0]
+        default: return verbs.dropLast().joined(separator: "、") + "並" + verbs.last!
+        }
+    }
+
+    static func verb(for action: FuelingAction) -> String {
+        switch action {
+        case .gel:   return "吃能量膠"
+        case .water: return "補水"
+        case .salt:  return "補充鹽錠"
+        case .bar:   return "吃能量棒"
+        }
+    }
+
+    /// 剩餘距離四捨五入到 10 公尺（播報不需要個位數精度）；負值以 0 計
+    static func roundedMeters(_ m: Double) -> Int {
+        guard m.isFinite else { return 0 }
+        return max(0, Int((m / 10).rounded()) * 10)
+    }
+
+    /// 「4分58秒」「1小時2分」
+    static func spokenDuration(_ seconds: Double) -> String {
+        guard seconds.isFinite, seconds >= 0 else { return "" }
+        let s = Int(seconds.rounded())
+        let h = s / 3600, m = (s % 3600) / 60, sec = s % 60
+        if h > 0 { return m > 0 ? "\(h)小時\(m)分" : "\(h)小時" }
+        if m > 0 { return sec > 0 ? "\(m)分\(sec)秒" : "\(m)分" }
+        return "\(sec)秒"
     }
 }

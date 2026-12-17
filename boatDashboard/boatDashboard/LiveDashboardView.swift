@@ -188,7 +188,8 @@ struct LiveDashboardView: View {
     }
 
     private func startRide() {
-        locationManager.startRide()
+        // 與跑步場次互斥：已有進行中場次時不啟動
+        guard locationManager.startRide() else { return }
         rideStartTime = Date()
         currentIntervalIndex = 0
         intervalElapsed = 0
