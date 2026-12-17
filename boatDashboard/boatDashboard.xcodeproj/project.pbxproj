@@ -47,6 +47,12 @@
 		AA0010002F670002004803AC /* FuelingPlanViews.swift in Sources */ = {isa = PBXBuildFile; fileRef = AA0010012F670002004803AC /* FuelingPlanViews.swift */; };
 		AA0011002F670002004803AC /* RunningSupportViews.swift in Sources */ = {isa = PBXBuildFile; fileRef = AA0011012F670002004803AC /* RunningSupportViews.swift */; };
 		AA0012002F670002004803AC /* RunningIntegrationTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = AA0012012F670002004803AC /* RunningIntegrationTests.swift */; };
+		AA0013002F670002004803AC /* CyclingPowerProtocol.swift in Sources */ = {isa = PBXBuildFile; fileRef = AA0013012F670002004803AC /* CyclingPowerProtocol.swift */; };
+		AA0014002F670002004803AC /* CyclingMetrics.swift in Sources */ = {isa = PBXBuildFile; fileRef = AA0014012F670002004803AC /* CyclingMetrics.swift */; };
+		AA0015002F670002004803AC /* BluetoothPowerManager.swift in Sources */ = {isa = PBXBuildFile; fileRef = AA0015012F670002004803AC /* BluetoothPowerManager.swift */; };
+		AA0016002F670002004803AC /* CyclingSessionController.swift in Sources */ = {isa = PBXBuildFile; fileRef = AA0016012F670002004803AC /* CyclingSessionController.swift */; };
+		AA0017002F670002004803AC /* CyclingDashboardView.swift in Sources */ = {isa = PBXBuildFile; fileRef = AA0017012F670002004803AC /* CyclingDashboardView.swift */; };
+		AA0018002F670002004803AC /* CyclingTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = AA0018012F670002004803AC /* CyclingTests.swift */; };
 /* End PBXBuildFile section */
 
 /* Begin PBXContainerItemProxy section */
@@ -111,6 +117,12 @@
 		AA0010012F670002004803AC /* FuelingPlanViews.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = FuelingPlanViews.swift; sourceTree = "<group>"; };
 		AA0011012F670002004803AC /* RunningSupportViews.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = RunningSupportViews.swift; sourceTree = "<group>"; };
 		AA0012012F670002004803AC /* RunningIntegrationTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = RunningIntegrationTests.swift; sourceTree = "<group>"; };
+		AA0013012F670002004803AC /* CyclingPowerProtocol.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = CyclingPowerProtocol.swift; sourceTree = "<group>"; };
+		AA0014012F670002004803AC /* CyclingMetrics.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = CyclingMetrics.swift; sourceTree = "<group>"; };
+		AA0015012F670002004803AC /* BluetoothPowerManager.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = BluetoothPowerManager.swift; sourceTree = "<group>"; };
+		AA0016012F670002004803AC /* CyclingSessionController.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = CyclingSessionController.swift; sourceTree = "<group>"; };
+		AA0017012F670002004803AC /* CyclingDashboardView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = CyclingDashboardView.swift; sourceTree = "<group>"; };
+		AA0018012F670002004803AC /* CyclingTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = CyclingTests.swift; sourceTree = "<group>"; };
 /* End PBXFileReference section */
 
 /* Begin PBXFrameworksBuildPhase section */
@@ -190,6 +202,11 @@
 				AA000F012F670002004803AC /* RunningDashboardView.swift */,
 				AA0010012F670002004803AC /* FuelingPlanViews.swift */,
 				AA0011012F670002004803AC /* RunningSupportViews.swift */,
+				AA0013012F670002004803AC /* CyclingPowerProtocol.swift */,
+				AA0014012F670002004803AC /* CyclingMetrics.swift */,
+				AA0015012F670002004803AC /* BluetoothPowerManager.swift */,
+				AA0016012F670002004803AC /* CyclingSessionController.swift */,
+				AA0017012F670002004803AC /* CyclingDashboardView.swift */,
 				AA0003012F670002004803AC /* boatDashboard.entitlements */,
 				5A0EC4C42F66FF0A004803AC /* ContentView.swift */,
 				5A0EC4C52F66FF0A004803AC /* LocationManager.swift */,
@@ -215,6 +232,7 @@
 				5A0EC4AB2F66FEDE004803AC /* boatDashboardTests.swift */,
 				AA000C012F670002004803AC /* RunningMVPTests.swift */,
 				AA0012012F670002004803AC /* RunningIntegrationTests.swift */,
+				AA0018012F670002004803AC /* CyclingTests.swift */,
 			);
 			path = boatDashboardTests;
 			sourceTree = "<group>";
@@ -391,6 +409,11 @@
 				AA000F002F670002004803AC /* RunningDashboardView.swift in Sources */,
 				AA0010002F670002004803AC /* FuelingPlanViews.swift in Sources */,
 				AA0011002F670002004803AC /* RunningSupportViews.swift in Sources */,
+				AA0013002F670002004803AC /* CyclingPowerProtocol.swift in Sources */,
+				AA0014002F670002004803AC /* CyclingMetrics.swift in Sources */,
+				AA0015002F670002004803AC /* BluetoothPowerManager.swift in Sources */,
+				AA0016002F670002004803AC /* CyclingSessionController.swift in Sources */,
+				AA0017002F670002004803AC /* CyclingDashboardView.swift in Sources */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
@@ -401,6 +424,7 @@
 				5A0EC4AC2F66FEDE004803AC /* boatDashboardTests.swift in Sources */,
 				AA000C002F670002004803AC /* RunningMVPTests.swift in Sources */,
 				AA0012002F670002004803AC /* RunningIntegrationTests.swift in Sources */,
+				AA0018002F670002004803AC /* CyclingTests.swift in Sources */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};

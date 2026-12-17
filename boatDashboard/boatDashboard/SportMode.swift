@@ -20,9 +20,6 @@ enum SportMode: String, Codable, CaseIterable, Identifiable {
         }
     }
 
-    /// 公路車模式於 MVP 階段標示為「開發中 / 實驗」
-    var isExperimental: Bool { self == .roadCycling }
-
     /// 距離過濾管線的異常跳點速度上限（m/s）
     var maxReasonableSpeedMps: Double {
         switch self {

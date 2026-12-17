@@ -51,18 +51,22 @@ struct RunningPreferences: Codable, Equatable {
 
 // MARK: - Sport Settings Store
 
-/// 運動模式與跑步偏好設定的持久化（UserDefaults）。
+/// 運動模式與跑步 / 公路車偏好設定的持久化（UserDefaults）。
 /// - 預設模式為 `.dragonBoat`，維持既有行為。
-/// - 公路車模式於 MVP 階段為「開發中」，不可選取。
+/// - 龍舟 / 跑步 / 公路車皆可選取。
 /// - 運動進行中鎖定切換（由呼叫端傳入 `isSessionActive`）。
 /// - 執行緒：主執行緒專用（策略見 `LocationManager` 型別說明）。
 final class SportSettingsStore: ObservableObject {
     static let sportModeKey   = "selectedSportMode_v1"
     static let preferencesKey = "runningPreferences_v1"
+    static let cyclingPreferencesKey = "cyclingPreferences_v1"
 
     @Published private(set) var sportMode: SportMode
     @Published var running: RunningPreferences {
         didSet { persistPreferences() }
+    }
+    @Published var cycling: CyclingPreferences {
+        didSet { persistCyclingPreferences() }
     }
 
     private let defaults: UserDefaults
@@ -71,7 +75,6 @@ final class SportSettingsStore: ObservableObject {
         self.defaults = defaults
         let raw  = defaults.string(forKey: Self.sportModeKey) ?? ""
         let mode = SportMode(rawValue: raw) ?? .dragonBoat
-        // 公路車尚未開放：即使持久化資料異常為 roadCycling 也退回預設
         self.sportMode = Self.isSelectable(mode) ? mode : .dragonBoat
         if let data = defaults.data(forKey: Self.preferencesKey),
            let prefs = try? JSONDecoder().decode(RunningPreferences.self, from: data) {
@@ -79,9 +82,16 @@ final class SportSettingsStore: ObservableObject {
         } else {
             self.running = RunningPreferences()
         }
+        if let data = defaults.data(forKey: Self.cyclingPreferencesKey),
+           let prefs = try? JSONDecoder().decode(CyclingPreferences.self, from: data) {
+            self.cycling = prefs
+        } else {
+            self.cycling = CyclingPreferences()
+        }
     }
 
-    static func isSelectable(_ mode: SportMode) -> Bool { !mode.isExperimental }
+    /// 目前所有模式皆可選；保留此閘門供未來新增實驗模式使用
+    static func isSelectable(_ mode: SportMode) -> Bool { true }
 
     /// 切換運動模式。運動進行中或模式不可選時回傳 false 且不變更。
     @discardableResult
@@ -103,6 +113,12 @@ final class SportSettingsStore: ObservableObject {
     private func persistPreferences() {
         if let data = try? JSONEncoder().encode(running) {
             defaults.set(data, forKey: Self.preferencesKey)
+        }
+    }
+
+    private func persistCyclingPreferences() {
+        if let data = try? JSONEncoder().encode(cycling) {
+            defaults.set(data, forKey: Self.cyclingPreferencesKey)
         }
     }
 }

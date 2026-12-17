@@ -63,6 +63,12 @@ struct ActivityDetailView: View {
                     .padding(.horizontal, 16)
                     .padding(.vertical, 10)
 
+                if activity.sportMode == .roadCycling {
+                    PowerSummaryStrip(activity: activity)
+                        .padding(.horizontal, 16)
+                        .padding(.bottom, 10)
+                }
+
                 Divider().background(Color.gray.opacity(0.2))
 
                 // ── Three charts (Tasks 6.1–6.4, 7.1–7.3) ────────
@@ -83,10 +89,25 @@ struct ActivityDetailView: View {
 
                     Divider().background(Color.gray.opacity(0.15))
 
-                    CadenceChartView(points: points, scrub: scrub)
-                        .frame(height: 160)
-                        .padding(.horizontal, 16)
-                        .padding(.vertical, 10)
+                    if activity.sportMode == .roadCycling {
+                        CadenceChartView(points: points, scrub: scrub,
+                                         label: "踏頻", unit: "rpm", emptyText: "無踏頻數據")
+                            .frame(height: 160)
+                            .padding(.horizontal, 16)
+                            .padding(.vertical, 10)
+
+                        Divider().background(Color.gray.opacity(0.15))
+
+                        PowerChartView(points: points, scrub: scrub)
+                            .frame(height: 160)
+                            .padding(.horizontal, 16)
+                            .padding(.vertical, 10)
+                    } else {
+                        CadenceChartView(points: points, scrub: scrub)
+                            .frame(height: 160)
+                            .padding(.horizontal, 16)
+                            .padding(.vertical, 10)
+                    }
                 }
             }
         }
@@ -334,6 +355,10 @@ struct HeartRateChartView: View {
 struct CadenceChartView: View {
     let points: [ActivityDataPoint]
     @ObservedObject var scrub: ScrubState
+    /// 預設維持既有龍舟文案；公路車傳入「踏頻 / rpm」
+    var label: String = "槳頻"
+    var unit: String = "spm"
+    var emptyText: String = "無槳頻數據"
 
     private var data: [(ts: Date, v: Double)] {
         points.filter { $0.cadenceSpm > 0 }.map { (ts: $0.timestamp, v: Double($0.cadenceSpm)) }
@@ -345,12 +370,12 @@ struct CadenceChartView: View {
     }
 
     var body: some View {
-        ChartContainer(label: "槳頻", unit: "spm", color: .orange,
+        ChartContainer(label: label, unit: unit, color: .orange,
                        scrubValue: scrubValue.map { String(format: "%.0f", $0) }) {
             if data.isEmpty {
                 ZStack {
                     Color(white: 0.08)
-                    Text("無槳頻數據").foregroundStyle(.gray).font(.caption)
+                    Text(emptyText).foregroundStyle(.gray).font(.caption)
                 }
                 .clipShape(RoundedRectangle(cornerRadius: 8))
             } else {
@@ -370,6 +395,69 @@ struct CadenceChartView: View {
                 .chartYAxis { AxisMarks { AxisGridLine(stroke: StrokeStyle(dash: [4])).foregroundStyle(Color.gray.opacity(0.25)); AxisValueLabel().foregroundStyle(Color.gray) } }
                 .chartPlotStyle { $0.background(Color(white: 0.08)) }
                 .overlay { ScrubGestureOverlay(timestamps: data.map(\.ts), scrub: scrub) }
+            }
+        }
+    }
+}
+
+// MARK: - Power (公路車)
+
+struct PowerSummaryStrip: View {
+    let activity: DragonBoatActivity
+
+    var body: some View {
+        HStack(spacing: 0) {
+            StatPill(label: "平均功率", value: CyclingFormat.watts(activity.averagePowerWatts), unit: "W", color: .green)
+            StatPill(label: "NP", value: CyclingFormat.watts(activity.normalizedPowerWatts), unit: "W", color: .green)
+            StatPill(label: "最大", value: CyclingFormat.watts(activity.maxPowerWatts.map { Double($0) }), unit: "W", color: .white)
+            StatPill(label: "IF", value: CyclingFormat.intensity(activity.intensityFactor), unit: "", color: .white)
+            StatPill(label: "TSS", value: CyclingFormat.tss(activity.trainingStressScore), unit: "", color: .white)
+        }
+    }
+}
+
+struct PowerChartView: View {
+    let points: [ActivityDataPoint]
+    @ObservedObject var scrub: ScrubState
+
+    /// 只取有功率計資料的秒數（powerWatts == nil 代表該秒無功率計）
+    private var smoothed: [(ts: Date, v: Double)] {
+        let filtered = points.filter { $0.powerWatts != nil }
+        let avg = movingAverage(filtered.map { Double($0.powerWatts ?? 0) })
+        return zip(filtered, avg).map { (ts: $0.timestamp, v: $1) }
+    }
+
+    private var scrubValue: Double? {
+        guard let t = scrub.time else { return nil }
+        return smoothed.min(by: { abs($0.ts.timeIntervalSince(t)) < abs($1.ts.timeIntervalSince(t)) })?.v
+    }
+
+    var body: some View {
+        ChartContainer(label: "功率", unit: "W", color: .green,
+                       scrubValue: scrubValue.map { String(format: "%.0f", $0) }) {
+            if smoothed.isEmpty {
+                ZStack {
+                    Color(white: 0.08)
+                    Text("無功率數據").foregroundStyle(.gray).font(.caption)
+                }
+                .clipShape(RoundedRectangle(cornerRadius: 8))
+            } else {
+                Chart(smoothed, id: \.ts) { item in
+                    AreaMark(x: .value("時間", item.ts), y: .value("W", item.v))
+                        .foregroundStyle(LinearGradient(colors: [Color.green.opacity(0.4), Color.green.opacity(0.05)],
+                                                       startPoint: .top, endPoint: .bottom))
+                    LineMark(x: .value("時間", item.ts), y: .value("W", item.v))
+                        .foregroundStyle(Color.green).lineStyle(StrokeStyle(lineWidth: 2))
+                    if let t = scrub.time {
+                        RuleMark(x: .value("scrub", t))
+                            .foregroundStyle(Color.white.opacity(0.5))
+                            .lineStyle(StrokeStyle(lineWidth: 1, dash: [4]))
+                    }
+                }
+                .chartXAxis(.hidden)
+                .chartYAxis { AxisMarks { AxisGridLine(stroke: StrokeStyle(dash: [4])).foregroundStyle(Color.gray.opacity(0.25)); AxisValueLabel().foregroundStyle(Color.gray) } }
+                .chartPlotStyle { $0.background(Color(white: 0.08)) }
+                .overlay { ScrubGestureOverlay(timestamps: smoothed.map(\.ts), scrub: scrub) }
             }
         }
     }

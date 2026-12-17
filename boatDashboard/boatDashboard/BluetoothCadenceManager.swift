@@ -22,6 +22,9 @@ class BluetoothCadenceManager: NSObject, ObservableObject {
     @Published var discoveredDevices: [DiscoveredHRDevice] = []
 
     var onCadenceUpdate: ((Int) -> Void)?
+    /// 原始曲柄資料（累計圈數, 最後事件時間 1/1024 s, 收到時間）。每包含曲柄資料的封包都會回呼，
+    /// 供公路車模式以獨立的 `CrankCadenceCalculator` 推算踏頻（含滑行歸零）；不影響既有 `cadence` 行為。
+    var onCrankData: ((UInt16, UInt16, Date) -> Void)?
 
     private var centralManager: CBCentralManager!
     private var connectedPeripheral: CBPeripheral?
@@ -209,6 +212,9 @@ extension BluetoothCadenceManager: CBPeripheralDelegate {
               let data = characteristic.value
         else { return }
 
+        if let crank = Self.crankFields(data) {
+            onCrankData?(crank.revolutions, crank.eventTime, Date())
+        }
         if let spm = parseCSCMeasurement(data) {
             cadence = spm
             onCadenceUpdate?(spm)
@@ -272,6 +278,21 @@ private extension BluetoothCadenceManager {
 
         // Sanity check: 0–250 spm is physically plausible
         return (0...250).contains(rpm) ? rpm : nil
+    }
+}
+
+// MARK: - Raw crank fields (邊界檢查)
+
+extension BluetoothCadenceManager {
+    /// 取出 CSC 封包中的曲柄欄位；無曲柄資料或長度不足時回傳 nil
+    static func crankFields(_ data: Data) -> (revolutions: UInt16, eventTime: UInt16)? {
+        var reader = ByteReader(data)
+        guard let flags = reader.uint8(), flags & 0x02 != 0 else { return nil }
+        if flags & 0x01 != 0 {
+            guard reader.skip(6) else { return nil }   // wheel: UINT32 revs + UINT16 time
+        }
+        guard let revs = reader.uint16(), let time = reader.uint16() else { return nil }
+        return (revs, time)
     }
 }
 

@@ -96,20 +96,25 @@ final class RunningSettingsTests: XCTestCase {
         XCTAssertNil(store.running.selectedFuelingPlanID)
     }
 
-    func test_select_persists_andRejectsRoadCyclingAndActiveSession() {
+    func test_select_persists_andRejectsActiveSession_roadCyclingSelectable() {
         let d = makeDefaults()
         let store = SportSettingsStore(defaults: d)
-        XCTAssertFalse(store.select(.roadCycling, isSessionActive: false))
-        XCTAssertEqual(store.sportMode, .dragonBoat)
         XCTAssertFalse(store.select(.running, isSessionActive: true))
         XCTAssertEqual(store.sportMode, .dragonBoat)
         XCTAssertTrue(store.select(.running, isSessionActive: false))
         XCTAssertEqual(SportSettingsStore(defaults: d).sportMode, .running)
+        // 公路車已開放；運動中仍鎖定
+        XCTAssertFalse(store.select(.roadCycling, isSessionActive: true))
+        XCTAssertEqual(store.sportMode, .running)
+        XCTAssertTrue(store.select(.roadCycling, isSessionActive: false))
+        XCTAssertEqual(SportSettingsStore(defaults: d).sportMode, .roadCycling)
     }
 
-    func test_persistedRoadCycling_fallsBackToDragonBoat() {
+    func test_persistedRoadCycling_isRestored_unknownFallsBackToDragonBoat() {
         let d = makeDefaults()
         d.set("roadCycling", forKey: SportSettingsStore.sportModeKey)
+        XCTAssertEqual(SportSettingsStore(defaults: d).sportMode, .roadCycling)
+        d.set("unknownMode", forKey: SportSettingsStore.sportModeKey)
         XCTAssertEqual(SportSettingsStore(defaults: d).sportMode, .dragonBoat)
     }
 

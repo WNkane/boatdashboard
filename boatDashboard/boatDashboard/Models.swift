@@ -17,6 +17,8 @@ class ActivityDataPoint {
     var longitude: Double
     var altitudeMeters: Double
     var activity: DragonBoatActivity?
+    /// 公路車逐秒功率（W）。Optional：既有資料讀出為 nil（輕量遷移）；nil = 該秒無功率計
+    var powerWatts: Int? = nil
 
     init(timestamp: Date, speedKmh: Double, cadenceSpm: Int,
          heartRateBpm: Int, latitude: Double, longitude: Double,
@@ -59,6 +61,15 @@ class DragonBoatActivity {
     var cardiacDriftPercent: Double? = nil
     var cadenceLockSuspectedCount: Int? = nil
     var isRecoveredFromCrash: Bool? = nil
+
+    // ── 公路車功率摘要（全部 Optional；無功率計或非公路車紀錄為 nil）──
+    var averagePowerWatts: Double? = nil
+    var maxPowerWatts: Int? = nil
+    var normalizedPowerWatts: Double? = nil
+    var intensityFactor: Double? = nil
+    var trainingStressScore: Double? = nil
+    /// 計算 IF / TSS 時使用的 FTP 快照
+    var ftpWattsSnapshot: Int? = nil
 
     init(id: UUID = UUID(), name: String, startTime: Date,
          endTime: Date? = nil, totalDistanceMeters: Double,
@@ -165,6 +176,8 @@ struct PendingDataPoint {
     let latitude: Double
     let longitude: Double
     let altitudeMeters: Double
+    /// 公路車逐秒功率；其他模式為 nil
+    var powerWatts: Int? = nil
 }
 
 // MARK: - Heart Rate Zone

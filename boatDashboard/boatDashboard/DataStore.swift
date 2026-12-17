@@ -168,6 +168,93 @@ class DataStore: ObservableObject {
         }
     }
 
+    // MARK: - SwiftData Cycling Activity
+
+    /// 儲存公路車活動。成功（或同一 activityUUID 已存在）回傳 true。
+    @discardableResult
+    func saveCyclingActivity(points: [PendingDataPoint], summary: CyclingSessionSummary) -> Bool {
+        guard let context = modelContext else { return false }
+        return Self.insertCyclingActivity(points: points, summary: summary, into: context)
+    }
+
+    /// 寫入邏輯（可用 in-memory ModelContainer 單元測試）；關聯與失敗處理同 `insertRunningActivity`。
+    /// 逐秒功率寫入 `ActivityDataPoint.powerWatts`，功率摘要寫入活動的 Optional 欄位。
+    @discardableResult
+    static func insertCyclingActivity(points: [PendingDataPoint],
+                                      summary: CyclingSessionSummary,
+                                      into context: ModelContext) -> Bool {
+        let uuid = summary.activityUUID
+        let existing = FetchDescriptor<DragonBoatActivity>(
+            predicate: #Predicate<DragonBoatActivity> { $0.id == uuid })
+        if let count = try? context.fetchCount(existing), count > 0 { return true }
+
+        let cadenceValues = points.map { $0.cadenceSpm }.filter { $0 > 0 }
+        let avgCadence = cadenceValues.isEmpty ? 0.0 : Double(cadenceValues.reduce(0, +)) / Double(cadenceValues.count)
+        let maxCadence = cadenceValues.max() ?? 0
+
+        let fmt = DateFormatter()
+        fmt.dateStyle = .medium
+        fmt.timeStyle = .short
+        fmt.locale = Locale(identifier: "zh_TW")
+        let name = "公路車 " + fmt.string(from: summary.startedAt)
+
+        let distance = summary.distanceMeters.isFinite ? max(0, summary.distanceMeters) : 0
+        let avgSpeed = summary.movingDurationSec > 0 ? distance / summary.movingDurationSec * 3.6 : 0
+
+        let activity = DragonBoatActivity(
+            id:                  summary.activityUUID,
+            name:                name,
+            startTime:           summary.startedAt,
+            endTime:             summary.endedAt,
+            totalDistanceMeters: distance,
+            averageSpeedKmh:     avgSpeed,
+            maxSpeedKmh:         summary.maxSpeedKmh,
+            averageCadence:      avgCadence,
+            maxCadence:          maxCadence,
+            averageHeartRate:    summary.averageHeartRate,
+            maxHeartRate:        summary.maxHeartRate,
+            workoutName:         nil
+        )
+        activity.sportModeRaw         = SportMode.roadCycling.rawValue
+        activity.movingDurationSec    = summary.movingDurationSec
+        activity.gpsGapTotalSec       = summary.gpsGapTotalSec
+        activity.averagePowerWatts    = summary.averagePowerWatts
+        activity.maxPowerWatts        = summary.maxPowerWatts
+        activity.normalizedPowerWatts = summary.normalizedPowerWatts
+        activity.intensityFactor      = summary.intensityFactor
+        activity.trainingStressScore  = summary.trainingStressScore
+        activity.ftpWattsSnapshot     = summary.ftpWatts
+
+        context.insert(activity)
+        var inserted: [ActivityDataPoint] = []
+        inserted.reserveCapacity(points.count)
+        for p in points {
+            let dp = ActivityDataPoint(
+                timestamp:      p.timestamp,
+                speedKmh:       p.speedKmh,
+                cadenceSpm:     p.cadenceSpm,
+                heartRateBpm:   p.heartRateBpm,
+                latitude:       p.latitude,
+                longitude:      p.longitude,
+                altitudeMeters: p.altitudeMeters
+            )
+            dp.powerWatts = p.powerWatts
+            context.insert(dp)
+            dp.activity = activity
+            inserted.append(dp)
+        }
+
+        do {
+            try context.save()
+            return true
+        } catch {
+            for dp in inserted { context.delete(dp) }
+            context.delete(activity)
+            print("saveCyclingActivity failed: \(error.localizedDescription)")
+            return false
+        }
+    }
+
     // MARK: - Workouts
 
     func saveWorkout(_ plan: WorkoutPlan) {

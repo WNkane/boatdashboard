@@ -14,6 +14,10 @@ enum AppRoute: Equatable {
     case fuelingPlans
     /// 跑步設定（高心率門檻、每公里報時）
     case settings
+    /// 公路車儀表板（待機 + 騎乘中）。獨立 route，不影響龍舟 / 跑步畫面。
+    case cyclingLive
+    /// 公路車設定（FTP、超功率警戒、定時補給）
+    case cyclingSettings
 }
 
 // MARK: - App Root
@@ -51,6 +55,7 @@ struct AppView: View {
         .environmentObject(dataStore)
         .environmentObject(dataStore.locationManager)
         .environmentObject(dataStore.locationManager.runningSession)
+        .environmentObject(dataStore.locationManager.cyclingSession)
         .environmentObject(sportSettings)
         .environmentObject(fuelingStore)
         .preferredColorScheme(.dark)
@@ -65,15 +70,15 @@ struct AppView: View {
             didCheckRecovery = true
             if dataStore.modelContext == nil { dataStore.modelContext = modelContext }
             let lm = dataStore.locationManager
-            guard !lm.isRiding, !lm.runningSession.isActive else { return }
+            guard !lm.isRiding, !lm.runningSession.isActive, !lm.cyclingSession.isActive else { return }
             recoveryDecision = SessionCheckpointStore().recoveryDecision()
         }
     }
 
     private var isLive: Bool {
         switch currentRoute {
-        case .live, .runningLive: return true
-        default:                  return false
+        case .live, .runningLive, .cyclingLive: return true
+        default:                                return false
         }
     }
 
@@ -105,7 +110,8 @@ struct AppView: View {
     private var routeView: some View {
         switch currentRoute {
         case .dashboard:
-            DashboardHomeView(onOpenRunning: { currentRoute = .runningLive })
+            DashboardHomeView(onOpenRunning: { currentRoute = .runningLive },
+                              onOpenCycling: { currentRoute = .cyclingLive })
         case .workout:
             WorkoutListView(currentRoute: $currentRoute)
         case .records:
@@ -120,6 +126,11 @@ struct AppView: View {
             FuelingPlanListView()
         case .settings:
             RunningSettingsView()
+        case .cyclingLive:
+            CyclingDashboardView(currentRoute: $currentRoute)
+                .toolbar(.hidden, for: .navigationBar)
+        case .cyclingSettings:
+            CyclingSettingsView()
         }
     }
 }
@@ -139,17 +150,28 @@ struct SideMenuView: View {
         let icon: String
     }
 
-    /// 「開始」項目依運動模式切換：龍舟 → `.live(nil)`（既有）；跑步 → `.runningLive`
+    /// 「開始」與「設定」項目依運動模式切換：龍舟 → `.live(nil)`（既有）；跑步 → `.runningLive`；
+    /// 公路車 → `.cyclingLive` / `.cyclingSettings`
     private var items: [MenuItem] {
-        let start = sportSettings.sportMode == .running
-            ? MenuItem(id: "start", route: .runningLive, title: "開始跑步", icon: "figure.run")
-            : MenuItem(id: "start", route: .live(nil),   title: "開始划槳", icon: "oar.2.crossed")
+        let start: MenuItem
+        let settings: MenuItem
+        switch sportSettings.sportMode {
+        case .running:
+            start    = MenuItem(id: "start", route: .runningLive, title: "開始跑步", icon: "figure.run")
+            settings = MenuItem(id: "settings", route: .settings, title: "跑步設定", icon: "gearshape.fill")
+        case .roadCycling:
+            start    = MenuItem(id: "start", route: .cyclingLive, title: "開始騎乘", icon: "bicycle")
+            settings = MenuItem(id: "settings", route: .cyclingSettings, title: "公路車設定", icon: "gearshape.fill")
+        case .dragonBoat:
+            start    = MenuItem(id: "start", route: .live(nil), title: "開始划槳", icon: "oar.2.crossed")
+            settings = MenuItem(id: "settings", route: .settings, title: "跑步設定", icon: "gearshape.fill")
+        }
         return [
             MenuItem(id: "dashboard",    route: .dashboard,    title: "首頁",         icon: "house.fill"),
             MenuItem(id: "workout",      route: .workout,      title: "課表",         icon: "list.bullet.clipboard"),
             MenuItem(id: "fuelingPlans", route: .fuelingPlans, title: "賽事補給與水站", icon: "drop.fill"),
             MenuItem(id: "records",      route: .records,      title: "訓練紀錄",     icon: "chart.bar.fill"),
-            MenuItem(id: "settings",     route: .settings,     title: "跑步設定",     icon: "gearshape.fill"),
+            settings,
             start,
         ]
     }
@@ -243,6 +265,8 @@ struct SideMenuView: View {
         case (.runningLive, .runningLive):   return true
         case (.fuelingPlans, .fuelingPlans): return true
         case (.settings, .settings):         return true
+        case (.cyclingLive, .cyclingLive):         return true
+        case (.cyclingSettings, .cyclingSettings): return true
         default:                       return false
         }
     }

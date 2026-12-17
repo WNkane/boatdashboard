@@ -12,10 +12,13 @@ struct DashboardHomeView: View {
 
     /// 跑步模式待機卡的「前往跑步儀表板」動作
     var onOpenRunning: () -> Void
+    /// 公路車模式待機卡的「前往公路車儀表板」動作
+    var onOpenCycling: () -> Void
 
     /// 明確 init：新參數有預設值，既有 `DashboardHomeView()` 呼叫不受影響
-    init(onOpenRunning: @escaping () -> Void = {}) {
+    init(onOpenRunning: @escaping () -> Void = {}, onOpenCycling: @escaping () -> Void = {}) {
         self.onOpenRunning = onOpenRunning
+        self.onOpenCycling = onOpenCycling
     }
 
     /// 首頁統計只看目前運動模式（龍舟首頁不混入跑步里程；舊紀錄 sportModeRaw == nil 視為龍舟）
@@ -51,6 +54,8 @@ struct DashboardHomeView: View {
                 // 跑步模式：待機摘要卡（龍舟模式不顯示，維持既有首頁）
                 if sportSettings.sportMode == .running {
                     RunningStandbyCard(onOpen: onOpenRunning)
+                } else if sportSettings.sportMode == .roadCycling {
+                    CyclingStandbyCard(onOpen: onOpenCycling)
                 }
 
                 if let activity = lastActivity {
@@ -103,8 +108,19 @@ struct LastPerformanceCard: View {
                               unit: "bpm", color: HRZone.zone(for: activity.averageHeartRate).color)
                 SummaryMetric(label: "最高心率", value: activity.maxHeartRate > 0 ? "\(activity.maxHeartRate)" : "--",
                               unit: "bpm", color: HRZone.zone(for: activity.maxHeartRate).color)
-                SummaryMetric(label: activity.sportMode == .running ? "步頻" : "槳頻",
-                              value: String(format: "%.0f", activity.averageCadence), unit: "spm", color: .purple)
+                if activity.sportMode == .roadCycling {
+                    SummaryMetric(label: "踏頻", value: String(format: "%.0f", activity.averageCadence),
+                                  unit: "rpm", color: .purple)
+                    SummaryMetric(label: "NP", value: CyclingFormat.watts(activity.normalizedPowerWatts),
+                                  unit: "W", color: .green)
+                    SummaryMetric(label: "平均功率", value: CyclingFormat.watts(activity.averagePowerWatts),
+                                  unit: "W", color: .green)
+                    SummaryMetric(label: "TSS", value: CyclingFormat.tss(activity.trainingStressScore),
+                                  unit: "", color: .white)
+                } else {
+                    SummaryMetric(label: activity.sportMode == .running ? "步頻" : "槳頻",
+                                  value: String(format: "%.0f", activity.averageCadence), unit: "spm", color: .purple)
+                }
             }
 
             if let name = activity.workoutName {
@@ -163,6 +179,14 @@ struct NoRideCard: View {
                 Text("尚無跑步紀錄")
                     .font(.headline).foregroundStyle(.white)
                 Text("點擊選單的「開始跑步」開始你的第一趟訓練")
+                    .font(.caption).foregroundStyle(.gray)
+                    .multilineTextAlignment(.center)
+            } else if mode == .roadCycling {
+                Image(systemName: "bicycle")
+                    .font(.system(size: 56)).foregroundStyle(.green)
+                Text("尚無騎乘紀錄")
+                    .font(.headline).foregroundStyle(.white)
+                Text("點擊選單的「開始騎乘」開始你的第一趟訓練")
                     .font(.caption).foregroundStyle(.gray)
                     .multilineTextAlignment(.center)
             } else {

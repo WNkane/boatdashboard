@@ -94,6 +94,10 @@ struct ActivityRow: View {
                     }
                     Label(activity.durationFormatted, systemImage: "timer")
                         .font(.caption).foregroundStyle(.gray)
+                    if activity.sportMode == .roadCycling, let np = activity.normalizedPowerWatts {
+                        Label("NP \(CyclingFormat.watts(np)) W", systemImage: "bolt.fill")
+                            .font(.caption).foregroundStyle(.gray)
+                    }
                 }
             }
             Spacer()
