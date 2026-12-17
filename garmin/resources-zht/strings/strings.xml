@@ -1,0 +1,7 @@
+<strings>
+    <string id="AppName">跑步水站補給</string>
+    <string id="PlanCodeTitle">補給計畫設定碼</string>
+    <string id="PlanCodePrompt">貼上由 iOS 端複製的設定碼（最多 180 bytes，例：v1|p200|5000:GW#XX）</string>
+    <string id="EnableAlertTitle">預告彈窗提醒</string>
+    <string id="EnableAlertPrompt">進入預告距離時嘗試呼叫 DataField.showAlert（不支援時自動降級為欄位反白）</string>
+</strings>

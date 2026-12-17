@@ -1,0 +1,6 @@
+<properties>
+    <!-- 預設填入規格範例向量（5 站、預告 200m、CRC-8 = 0B）；可於 Garmin Connect App 貼上 iOS 匯出設定碼覆蓋 -->
+    <property id="planCode" type="string">v1|p200|2500:W|5000:GW|7500:W|10000:GWS|15000:GW#0B</property>
+    <!-- 進入預告帶時是否嘗試呼叫 DataField.showAlert（不支援或失敗時自動安全降級） -->
+    <property id="enableAlert" type="boolean">true</property>
+</properties>

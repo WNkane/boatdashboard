@@ -1,4 +1,7 @@
 import SwiftUI
+#if canImport(UIKit)
+import UIKit
+#endif
 
 // MARK: - Fueling Action Icon
 
@@ -163,6 +166,7 @@ struct FuelingPlanEditorView: View {
     @State private var draft: FuelingPlan
     @State private var officialKmText: String
     @State private var editingStation: AidStation?
+    @State private var copiedGarminCode = false
 
     init(plan: FuelingPlan, onSave: @escaping (FuelingPlan) -> Void) {
         self.onSave = onSave
@@ -176,6 +180,10 @@ struct FuelingPlanEditorView: View {
 
     private var canSave: Bool {
         !draft.name.trimmingCharacters(in: .whitespaces).isEmpty && officialKmValid
+    }
+
+    private var garminCodeResult: Result<String, GarminConfigCodeError> {
+        GarminConfigCode.encode(draft)
     }
 
     var body: some View {
@@ -238,6 +246,41 @@ struct FuelingPlanEditorView: View {
                 } footer: {
                     Text("水站公里數請依大會最新正式公告核對。")
                 }
+
+                Section {
+                    switch garminCodeResult {
+                    case .success(let code):
+                        Button {
+                            #if canImport(UIKit)
+                            UIPasteboard.general.string = code
+                            #endif
+                            copiedGarminCode = true
+                        } label: {
+                            Label(copiedGarminCode ? "已複製 Garmin 設定碼" : "複製 Garmin 設定碼",
+                                  systemImage: copiedGarminCode ? "checkmark.circle.fill" : "doc.on.doc")
+                                .foregroundStyle(copiedGarminCode ? .green : .orange)
+                        }
+                        Text(code)
+                            .font(.caption2.monospaced())
+                            .foregroundStyle(.gray)
+                            .textSelection(.enabled)
+                    case .failure(let error):
+                        Label(error.errorMessage, systemImage: "exclamationmark.triangle")
+                            .font(.caption)
+                            .foregroundStyle(.gray)
+                    }
+                } header: {
+                    Text("Garmin 手錶設定碼")
+                } footer: {
+                    if case .success(let code) = garminCodeResult {
+                        Text("長度 \(code.utf8.count)/\(GarminConfigCode.maxByteLength) bytes；複製後貼至 Garmin Connect App 的 DataField 設定。")
+                    } else {
+                        Text("設定至少一個有效水站後即可匯出給 Garmin Forerunner 955。")
+                    }
+                }
+            }
+            .onChange(of: draft) { _, _ in
+                copiedGarminCode = false
             }
             .navigationTitle("編輯補給計畫")
             .navigationBarTitleDisplayMode(.inline)

@@ -53,6 +53,8 @@
 		AA0016002F670002004803AC /* CyclingSessionController.swift in Sources */ = {isa = PBXBuildFile; fileRef = AA0016012F670002004803AC /* CyclingSessionController.swift */; };
 		AA0017002F670002004803AC /* CyclingDashboardView.swift in Sources */ = {isa = PBXBuildFile; fileRef = AA0017012F670002004803AC /* CyclingDashboardView.swift */; };
 		AA0018002F670002004803AC /* CyclingTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = AA0018012F670002004803AC /* CyclingTests.swift */; };
+		AA0019002F670002004803AC /* GarminConfigCode.swift in Sources */ = {isa = PBXBuildFile; fileRef = AA0019012F670002004803AC /* GarminConfigCode.swift */; };
+		AA001A002F670002004803AC /* GarminConfigCodeTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = AA001A012F670002004803AC /* GarminConfigCodeTests.swift */; };
 /* End PBXBuildFile section */
 
 /* Begin PBXContainerItemProxy section */
@@ -123,6 +125,8 @@
 		AA0016012F670002004803AC /* CyclingSessionController.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = CyclingSessionController.swift; sourceTree = "<group>"; };
 		AA0017012F670002004803AC /* CyclingDashboardView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = CyclingDashboardView.swift; sourceTree = "<group>"; };
 		AA0018012F670002004803AC /* CyclingTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = CyclingTests.swift; sourceTree = "<group>"; };
+		AA0019012F670002004803AC /* GarminConfigCode.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = GarminConfigCode.swift; sourceTree = "<group>"; };
+		AA001A012F670002004803AC /* GarminConfigCodeTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = GarminConfigCodeTests.swift; sourceTree = "<group>"; };
 /* End PBXFileReference section */
 
 /* Begin PBXFrameworksBuildPhase section */
@@ -201,6 +205,7 @@
 				AA000E012F670002004803AC /* RunningSessionController.swift */,
 				AA000F012F670002004803AC /* RunningDashboardView.swift */,
 				AA0010012F670002004803AC /* FuelingPlanViews.swift */,
+				AA0019012F670002004803AC /* GarminConfigCode.swift */,
 				AA0011012F670002004803AC /* RunningSupportViews.swift */,
 				AA0013012F670002004803AC /* CyclingPowerProtocol.swift */,
 				AA0014012F670002004803AC /* CyclingMetrics.swift */,
@@ -233,6 +238,7 @@
 				AA000C012F670002004803AC /* RunningMVPTests.swift */,
 				AA0012012F670002004803AC /* RunningIntegrationTests.swift */,
 				AA0018012F670002004803AC /* CyclingTests.swift */,
+				AA001A012F670002004803AC /* GarminConfigCodeTests.swift */,
 			);
 			path = boatDashboardTests;
 			sourceTree = "<group>";
@@ -414,6 +420,7 @@
 				AA0015002F670002004803AC /* BluetoothPowerManager.swift in Sources */,
 				AA0016002F670002004803AC /* CyclingSessionController.swift in Sources */,
 				AA0017002F670002004803AC /* CyclingDashboardView.swift in Sources */,
+				AA0019002F670002004803AC /* GarminConfigCode.swift in Sources */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
@@ -425,6 +432,7 @@
 				AA000C002F670002004803AC /* RunningMVPTests.swift in Sources */,
 				AA0012002F670002004803AC /* RunningIntegrationTests.swift in Sources */,
 				AA0018002F670002004803AC /* CyclingTests.swift in Sources */,
+				AA001A002F670002004803AC /* GarminConfigCodeTests.swift in Sources */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};

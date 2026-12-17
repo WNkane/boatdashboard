@@ -1,0 +1,20 @@
+<?xml version="1.0"?>
+<iq:manifest xmlns:iq="http://www.garmin.com/xml/connectiq" version="3">
+    <!--
+      Forerunner 955 (fr955) 跑步水站補給 DataField
+      minApiLevel 3.2.0 對應 WatchUi.DataField.showAlert 最低 API 版本（fr955 實際為 4.1.x+）。
+      DataField 讀取 Activity.Info.elapsedDistance、Application.Properties 及呼叫 showAlert
+      皆不需額外宣告高權限（如 Positioning / Communications）。
+    -->
+    <iq:application entry="AidStationApp" id="6c2f4a8e9b1d4e7aa3c51f8e2d4b6a90" launcherIcon="@Drawables.LauncherIcon" minApiLevel="3.2.0" name="@Strings.AppName" type="datafield" version="1.0.0">
+        <iq:products>
+            <iq:product id="fr955"/>
+        </iq:products>
+        <iq:permissions/>
+        <iq:languages>
+            <iq:language>eng</iq:language>
+            <iq:language>zht</iq:language>
+        </iq:languages>
+        <iq:barrels/>
+    </iq:application>
+</iq:manifest>

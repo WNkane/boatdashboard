@@ -1,0 +1,8 @@
+<settings>
+    <setting propertyKey="@Properties.planCode" title="@Strings.PlanCodeTitle" prompt="@Strings.PlanCodePrompt">
+        <settingConfig type="alphaNumeric" maxLength="180" />
+    </setting>
+    <setting propertyKey="@Properties.enableAlert" title="@Strings.EnableAlertTitle" prompt="@Strings.EnableAlertPrompt">
+        <settingConfig type="boolean" />
+    </setting>
+</settings>

@@ -1,0 +1,7 @@
+<strings>
+    <string id="AppName">Aid Station</string>
+    <string id="PlanCodeTitle">Fueling Plan Code</string>
+    <string id="PlanCodePrompt">Paste config code exported from iOS (max 180 bytes, e.g. v1|p200|5000:GW#XX)</string>
+    <string id="EnableAlertTitle">Pre-Alert Popup</string>
+    <string id="EnableAlertPrompt">Try DataField.showAlert when entering pre-alert zone (falls back to field highlight if unsupported)</string>
+</strings>

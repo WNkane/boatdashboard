@@ -1,0 +1,4 @@
+project.manifest = manifest.xml
+
+# Connect IQ 預設自動載入 source/、resources/ 與語系覆寫目錄 resources-zht/
+# 若需針對 fr955 加入專屬資源，可於此延伸 fr955.resourcePath = $(fr955.resourcePath);resources-fr955
