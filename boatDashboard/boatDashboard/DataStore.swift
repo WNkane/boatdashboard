@@ -137,6 +137,7 @@ class DataStore: ObservableObject {
         activity.cardiacDriftPercent       = summary.cardiacDriftPercent
         activity.cadenceLockSuspectedCount = summary.cadenceLockSuspectedCount
         activity.isRecoveredFromCrash      = summary.isRecoveredFromCrash
+        activity.routeShadowSummaryJSON    = summary.routeShadowSummaryJSON
 
         context.insert(activity)
         var inserted: [ActivityDataPoint] = []
@@ -151,6 +152,7 @@ class DataStore: ObservableObject {
                 longitude:      p.longitude,
                 altitudeMeters: p.altitudeMeters
             )
+            dp.routeMatchedDistanceMeters = p.routeMatchedDistanceMeters
             context.insert(dp)
             dp.activity = activity
             inserted.append(dp)

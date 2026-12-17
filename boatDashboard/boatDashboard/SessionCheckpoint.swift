@@ -80,6 +80,8 @@ struct ActiveSessionCheckpoint: Codable, Equatable {
     // 累計統計與每公里報時簿記。Optional：舊版 checkpoint 無此欄位時 decode 為 nil（不需遞增 schemaVersion）
     var sessionStats: RunningSessionStats?
     var kmSplitState: KmSplitState?
+    /// GPX 路線投影 Shadow 狀態。Optional：無路線或舊版 checkpoint 為 nil
+    var routeShadowState: RouteShadowCheckpointState?
 
     init(activityUUID: UUID,
          sportMode: SportMode,
@@ -111,6 +113,51 @@ struct ActiveSessionCheckpoint: Codable, Equatable {
         self.lastFlushedSequenceIndex  = -1
         self.sessionStats              = nil
         self.kmSplitState              = nil
+        self.routeShadowState          = nil
+    }
+
+    // MARK: Codable（routeShadowState 損毀時僅捨棄，不影響主場次復原）
+
+    private enum CodingKeys: String, CodingKey {
+        case schemaVersion, activityUUID, sportModeRaw, state, startedAt, lastCheckpointAt
+        case movingDurationSec, pausedAccumulatedSec, currentPauseStartedAt
+        case startOffsetMeters, startLineZeroedAt, rawDistanceMeters, calibrationOffsetMeters
+        case gpsGapTotalSec, lastValidLocation
+        case fuelingPlanSnapshotJSON, aidStationStates, calibrationEvents, lastUndoableCalibration
+        case highHRAlertState, cadenceLockSuspectedCount, cardiacDriftBaseline
+        case lastFlushedSequenceIndex
+        case sessionStats, kmSplitState, routeShadowState
+    }
+
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        self.schemaVersion             = try c.decode(Int.self, forKey: .schemaVersion)
+        self.activityUUID              = try c.decode(UUID.self, forKey: .activityUUID)
+        self.sportModeRaw              = try c.decode(String.self, forKey: .sportModeRaw)
+        self.state                     = try c.decode(CheckpointSessionState.self, forKey: .state)
+        self.startedAt                 = try c.decode(Date.self, forKey: .startedAt)
+        self.lastCheckpointAt          = try c.decode(Date.self, forKey: .lastCheckpointAt)
+        self.movingDurationSec         = try c.decode(Double.self, forKey: .movingDurationSec)
+        self.pausedAccumulatedSec      = try c.decode(Double.self, forKey: .pausedAccumulatedSec)
+        self.currentPauseStartedAt     = try c.decodeIfPresent(Date.self, forKey: .currentPauseStartedAt)
+        self.startOffsetMeters         = try c.decode(Double.self, forKey: .startOffsetMeters)
+        self.startLineZeroedAt         = try c.decodeIfPresent(Date.self, forKey: .startLineZeroedAt)
+        self.rawDistanceMeters         = try c.decode(Double.self, forKey: .rawDistanceMeters)
+        self.calibrationOffsetMeters   = try c.decode(Double.self, forKey: .calibrationOffsetMeters)
+        self.gpsGapTotalSec            = try c.decode(Double.self, forKey: .gpsGapTotalSec)
+        self.lastValidLocation         = try c.decodeIfPresent(CheckpointLocation.self, forKey: .lastValidLocation)
+        self.fuelingPlanSnapshotJSON   = try c.decodeIfPresent(Data.self, forKey: .fuelingPlanSnapshotJSON)
+        self.aidStationStates          = try c.decode([UUID: AidStationRuntimeState].self, forKey: .aidStationStates)
+        self.calibrationEvents         = try c.decode([CalibrationEvent].self, forKey: .calibrationEvents)
+        self.lastUndoableCalibration   = try c.decodeIfPresent(UndoableCalibration.self, forKey: .lastUndoableCalibration)
+        self.highHRAlertState          = try c.decode(HighHRAlertPersistedState.self, forKey: .highHRAlertState)
+        self.cadenceLockSuspectedCount = try c.decode(Int.self, forKey: .cadenceLockSuspectedCount)
+        self.cardiacDriftBaseline      = try c.decode(CardiacDriftBaselineState.self, forKey: .cardiacDriftBaseline)
+        self.lastFlushedSequenceIndex  = try c.decode(Int.self, forKey: .lastFlushedSequenceIndex)
+        self.sessionStats              = try c.decodeIfPresent(RunningSessionStats.self, forKey: .sessionStats)
+        self.kmSplitState              = try c.decodeIfPresent(KmSplitState.self, forKey: .kmSplitState)
+        // Shadow 狀態僅供背景比對；欄位損毀時以 try? 捨棄，不可拖垮主場次崩潰復原
+        self.routeShadowState          = try? c.decodeIfPresent(RouteShadowCheckpointState.self, forKey: .routeShadowState)
     }
 
     var sportMode: SportMode? { SportMode(rawValue: sportModeRaw) }

@@ -62,6 +62,8 @@ struct RunningSessionSummary: Equatable {
     var maxSpeedKmh: Double
     var averageHeartRate: Int
     var maxHeartRate: Int
+    /// GPX 路線投影 Shadow 統計（`RouteShadowSummary` JSON）；計畫未附路線時為 nil
+    var routeShadowSummaryJSON: Data? = nil
 
     /// 由 checkpoint 補結案（「結束並儲存目前進度」/「補結案封存」）
     static func fromCheckpoint(_ cp: ActiveSessionCheckpoint, now: Date) -> RunningSessionSummary {
@@ -86,7 +88,8 @@ struct RunningSessionSummary: Equatable {
             isRecoveredFromCrash:      true,
             maxSpeedKmh:               stats.maxSpeedKmh,
             averageHeartRate:          stats.averageHeartRate,
-            maxHeartRate:              stats.maxHeartRate
+            maxHeartRate:              stats.maxHeartRate,
+            routeShadowSummaryJSON:    cp.routeShadowState.flatMap { $0.summary.encodedJSON() }
         )
     }
 }
@@ -171,6 +174,13 @@ final class RunningSessionController: ObservableObject {
     private var schedule   = CheckpointWriteSchedule()
     private var planSnapshotJSON: Data?
 
+    /// GPX 路線投影（Shadow）：只記錄，不得影響水站 / 校正 / 報時 / UI 主距離
+    private var routeEngine: RouteProjectionEngine?
+    private(set) var routeShadowSummary: RouteShadowSummary?
+    /// 目前路線投影距離（公尺，已乘 scaleFactor）；計畫未附可用路線時為 nil。刻意不 `@Published`，不驅動 UI
+    var routeShadowDistanceMeters: Double? { routeEngine?.distanceMeters }
+    var routeShadowMode: RouteMatchMode? { routeEngine?.mode }
+
     /// 每公里報時簿記
     private(set) var split = KmSplitState()
     /// 最近一次已套用校正前的報時簿記；Undo 成功時還原，避免單圈從 Undo 當下重算
@@ -226,6 +236,7 @@ final class RunningSessionController: ObservableObject {
         fuelingPlan           = plan
         planSnapshotJSON      = plan?.snapshotJSON()
         aidEngine             = runPlan.map { AidStationAlertEngine(plan: $0) }
+        setUpRouteShadow(plan: plan, restored: nil)
         phase                 = .running
         refreshPublished(now: now)
         writeCheckpoint(now: now)
@@ -249,6 +260,7 @@ final class RunningSessionController: ObservableObject {
         fuelingPlan           = plan
         aidEngine             = plan.flatMap { p -> FuelingPlan? in p.stations.isEmpty ? nil : p }
                                     .map { AidStationAlertEngine(plan: $0, restoredStates: cp.aidStationStates) }
+        setUpRouteShadow(plan: plan, restored: cp.routeShadowState)
         pipeline = DistancePipeline.restored(config: DistancePipelineConfig(sportMode: .running),
                                              rawDistanceMeters: max(0, cp.rawDistanceMeters - cp.startOffsetMeters),
                                              gpsGapTotalSec: cp.gpsGapTotalSec,
@@ -289,6 +301,7 @@ final class RunningSessionController: ObservableObject {
         pipeline.resetReference()
         hrEngine.resetWindow()
         drift.resumeAfterPause()
+        routeEngine?.resetMotionHistory()
         clearAlertFlags()
         paceSamples.removeAll()
         lastTickRaw = nil
@@ -334,7 +347,8 @@ final class RunningSessionController: ObservableObject {
             isRecoveredFromCrash:      isRecoveredFromCrash,
             maxSpeedKmh:               stats.maxSpeedKmh,
             averageHeartRate:          stats.averageHeartRate,
-            maxHeartRate:              stats.maxHeartRate
+            maxHeartRate:              stats.maxHeartRate,
+            routeShadowSummaryJSON:    routeShadowSummary?.encodedJSON()
         )
         phase = .idle
         clearTransientFlags()
@@ -360,13 +374,15 @@ final class RunningSessionController: ObservableObject {
     // MARK: - Inputs
 
     /// GPS 定位（暫停中 / 未進行時不輸入，回傳 nil）。回傳管線判定，供呼叫端決定是否記錄軌跡。
+    /// - Parameter course: 裝置航向（僅供路線投影 Shadow 使用，不影響距離管線）
     @discardableResult
-    func ingest(fix: DistanceFix, now: Date) -> DistanceFixOutcome? {
+    func ingest(fix: DistanceFix, course: RouteCourse? = nil, now: Date) -> DistanceFixOutcome? {
         guard phase == .running else { return nil }
         let outcome = pipeline.process(fix)
         if pipeline.gpsGapNoticePending != gpsGapNoticePending {
             gpsGapNoticePending = pipeline.gpsGapNoticePending
         }
+        feedRouteShadow(fix: fix, course: course, outcome: outcome)
         if case .accepted = outcome {
             if fix.hasValidSpeed {
                 stats.recordSpeed(fix.speedMps, cap: pipeline.config.maxReasonableSpeedMps)
@@ -433,6 +449,13 @@ final class RunningSessionController: ObservableObject {
         // 配速視窗
         paceSamples.append((t: moving, d: raw))
         paceSamples.removeAll { moving - $0.t > Self.paceWindowSec }
+
+        // 路線投影 Shadow：只記錄偏差，不回寫任何主距離狀態
+        if let engine = routeEngine {
+            routeShadowSummary?.record(routeMatchedMeters: engine.distanceMeters,
+                                       effectiveMeters: currentEffectiveDistance,
+                                       mode: engine.mode)
+        }
 
         announceKmSplitIfNeeded(moving: moving)
         refreshPublished(now: now)
@@ -603,6 +626,8 @@ final class RunningSessionController: ObservableObject {
         highHRThresholdBpm = preferences.highHRThresholdBpm
         split                  = KmSplitState()
         splitBeforeCalibration = nil
+        routeEngine            = nil
+        routeShadowSummary     = nil
         paceSamples.removeAll()
         lastTickRaw    = nil
         lastTickMoving = nil
@@ -669,6 +694,52 @@ final class RunningSessionController: ObservableObject {
                 break
             }
         }
+    }
+
+    // MARK: Route shadow
+
+    /// 依計畫路線建立投影引擎（start / restore）。scaleFactor = official / gpxTotal（無公告距離為 1）
+    private func setUpRouteShadow(plan: FuelingPlan?, restored: RouteShadowCheckpointState?) {
+        guard let plan, let route = plan.gpxRoute, route.isUsable else {
+            routeEngine = nil
+            routeShadowSummary = nil
+            return
+        }
+        let scale = GPXRouteScale.factor(officialMeters: plan.officialDistanceMeters,
+                                         routeMeters: route.totalDistanceMeters)
+        routeEngine = RouteProjectionEngine(route: route, scaleFactor: scale, restored: restored?.engine)
+        guard let engine = routeEngine else {
+            routeShadowSummary = nil
+            return
+        }
+        routeShadowSummary = restored?.summary
+            ?? RouteShadowSummary(routeName: route.name,
+                                  routeLengthMeters: engine.routeLengthMeters,
+                                  scaleFactor: engine.scaleFactor)
+    }
+
+    /// 只輸入通過座標 / 時間 / 跳點驗證的定位；GPS 增量取距離管線實際累加的 Δd（參考點重設 / 中斷為 0）
+    private func feedRouteShadow(fix: DistanceFix, course: RouteCourse?, outcome: DistanceFixOutcome) {
+        guard routeEngine != nil else { return }
+        let delta: Double
+        switch outcome {
+        case let .accepted(d, _):
+            delta = d
+        case .gpsGap:
+            // 長中斷前後的定位不可拿來推算位移航向
+            routeEngine?.resetMotionHistory()
+            delta = 0
+        case .referenceSet, .shortGapNotInterpolated:
+            delta = 0
+        case .rejectedInvalidCoordinate, .rejectedAccuracy, .rejectedTimestamp,
+             .rejectedOutlier, .rejectedStationary:
+            return
+        }
+        routeEngine?.ingest(RouteMatchInput(timestamp: fix.timestamp,
+                                            latitude: fix.latitude,
+                                            longitude: fix.longitude,
+                                            course: course,
+                                            gpsDeltaMeters: delta))
     }
 
     private func announceKmSplitIfNeeded(moving: Double) {
@@ -759,6 +830,9 @@ final class RunningSessionController: ObservableObject {
         cp.cardiacDriftBaseline      = drift.persistedState
         cp.sessionStats              = stats
         cp.kmSplitState              = split
+        if let engine = routeEngine, let summary = routeShadowSummary {
+            cp.routeShadowState = RouteShadowCheckpointState(engine: engine.persistedState, summary: summary)
+        }
         return cp
     }
 

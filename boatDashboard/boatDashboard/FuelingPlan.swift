@@ -62,25 +62,29 @@ struct FuelingPlan: Identifiable, Codable, Equatable {
     /// 計畫層級的預告距離，為所有水站共用的唯一預告觸發基準
     var preAlertMeters: Int
     var stations: [AidStation]
+    /// 選填 GPX 路線（路線投影 Shadow 模式用）。舊資料無此欄位時為 nil（decodeIfPresent，不需遞增 storage key 版本）
+    var gpxRoute: GPXRoute?
 
     init(id: UUID = UUID(),
          name: String,
          sportMode: SportMode = .running,
          officialDistanceMeters: Double? = nil,
          preAlertMeters: Int = FuelingPlan.defaultPreAlertMeters,
-         stations: [AidStation] = []) {
+         stations: [AidStation] = [],
+         gpxRoute: GPXRoute? = nil) {
         self.id                     = id
         self.name                   = name
         self.sportMode              = sportMode
         self.officialDistanceMeters = officialDistanceMeters
         self.preAlertMeters         = FuelingPlan.normalizedPreAlertMeters(preAlertMeters)
         self.stations               = stations
+        self.gpxRoute               = gpxRoute
     }
 
     // MARK: Codable（decode 時正規化 preAlertMeters）
 
     private enum CodingKeys: String, CodingKey {
-        case id, name, sportMode, officialDistanceMeters, preAlertMeters, stations
+        case id, name, sportMode, officialDistanceMeters, preAlertMeters, stations, gpxRoute
     }
 
     /// 自訂解碼：外部或舊版資料的 preAlertMeters 可能超出 100–500m 或未對齊 50m，
@@ -96,6 +100,8 @@ struct FuelingPlan: Identifiable, Codable, Equatable {
                                       ?? FuelingPlan.defaultPreAlertMeters
         self.preAlertMeters         = FuelingPlan.normalizedPreAlertMeters(rawPreAlert)
         self.stations               = try c.decode([AidStation].self, forKey: .stations)
+        // 路線資料損毀時只捨棄路線，不可連帶讓整份計畫（與 Store 內所有計畫）解碼失敗
+        self.gpxRoute               = try? c.decodeIfPresent(GPXRoute.self, forKey: .gpxRoute)
     }
 
     /// 依距離由近到遠排序的水站

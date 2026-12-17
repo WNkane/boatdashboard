@@ -348,6 +348,7 @@ class LocationManager: NSObject, ObservableObject, CLLocationManagerDelegate {
         var pointHeartRate = heartRate
         var pointCadence   = cadence
         var pointPower: Int? = nil
+        var pointRouteMatched: Double? = nil
         if cyclingSession.isActive {
             #if targetEnvironment(simulator)
             if !cyclingSession.isPaused { injectSimulatedFix(now: now, stepMeters: 8.33) }   // ≈ 30 km/h
@@ -373,6 +374,8 @@ class LocationManager: NSObject, ObservableObject, CLLocationManagerDelegate {
             mirrorRunningStats()
             // 暫停期間不寫入資料點
             if runningSession.isPaused { return }
+            // 路線投影 Shadow（只記錄；無路線為 nil）
+            pointRouteMatched = runningSession.routeShadowDistanceMeters
         }
 
         let loc = lastKnownLocation
@@ -384,7 +387,8 @@ class LocationManager: NSObject, ObservableObject, CLLocationManagerDelegate {
             latitude:       loc?.coordinate.latitude  ?? 0,
             longitude:      loc?.coordinate.longitude ?? 0,
             altitudeMeters: loc?.altitude             ?? 0,
-            powerWatts:     pointPower
+            powerWatts:     pointPower,
+            routeMatchedDistanceMeters: pointRouteMatched
         )
         pendingDataPoints.append(point)
     }
@@ -491,7 +495,9 @@ class LocationManager: NSObject, ObservableObject, CLLocationManagerDelegate {
                               longitude:          location.coordinate.longitude,
                               horizontalAccuracy: location.horizontalAccuracy,
                               speedMps:           location.speed)
-        guard let outcome = runningSession.ingest(fix: fix, now: now) else { return }
+        // 航向僅供路線投影 Shadow；course / courseAccuracy < 0 由引擎判為無效
+        let course = RouteCourse(degrees: location.course, accuracyDegrees: location.courseAccuracy)
+        guard let outcome = runningSession.ingest(fix: fix, course: course, now: now) else { return }
 
         switch outcome {
         case .accepted:

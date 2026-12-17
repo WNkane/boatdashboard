@@ -1,4 +1,5 @@
 import SwiftUI
+import UniformTypeIdentifiers
 #if canImport(UIKit)
 import UIKit
 #endif
@@ -150,6 +151,9 @@ struct FuelingPlanRow: View {
                 if let d = plan.officialDistanceMeters {
                     Label("\(RunFormat.kmLabel(d)) km", systemImage: "flag.checkered")
                 }
+                if plan.gpxRoute != nil {
+                    Label("GPX", systemImage: "map")
+                }
             }
             .font(.caption).foregroundStyle(.gray)
         }
@@ -167,6 +171,11 @@ struct FuelingPlanEditorView: View {
     @State private var officialKmText: String
     @State private var editingStation: AidStation?
     @State private var copiedGarminCode = false
+    @State private var showGPXImporter = false
+    @State private var isImportingGPX = false
+    @State private var gpxImportError: String?
+    /// 與公告距離差異 > 5% 時待使用者確認的路線
+    @State private var pendingGPXRoute: GPXRoute?
 
     init(plan: FuelingPlan, onSave: @escaping (FuelingPlan) -> Void) {
         self.onSave = onSave
@@ -247,6 +256,8 @@ struct FuelingPlanEditorView: View {
                     Text("水站公里數請依大會最新正式公告核對。")
                 }
 
+                gpxRouteSection
+
                 Section {
                     switch garminCodeResult {
                     case .success(let code):
@@ -309,14 +320,178 @@ struct FuelingPlanEditorView: View {
                     }
                 }
             }
+            .fileImporter(isPresented: $showGPXImporter,
+                          allowedContentTypes: GPXFileType.importTypes,
+                          allowsMultipleSelection: false) { result in
+                handleGPXImport(result)
+            }
+            .alert("GPX 匯入失敗",
+                   isPresented: Binding(get: { gpxImportError != nil },
+                                        set: { if !$0 { gpxImportError = nil } })) {
+                Button("確定", role: .cancel) { gpxImportError = nil }
+            } message: {
+                Text(gpxImportError ?? "")
+            }
+            .alert("GPX 距離與賽事距離不符",
+                   isPresented: Binding(get: { pendingGPXRoute != nil },
+                                        set: { if !$0 { pendingGPXRoute = nil } })) {
+                Button("仍要使用") {
+                    draft.gpxRoute = pendingGPXRoute
+                    pendingGPXRoute = nil
+                }
+                Button("取消", role: .cancel) { pendingGPXRoute = nil }
+            } message: {
+                Text(pendingGPXRoute.map(mismatchMessage) ?? "")
+            }
         }
         .preferredColorScheme(.dark)
+    }
+
+    // MARK: GPX Route
+
+    /// 編輯中的公告距離（公尺）：以輸入框為準，尚未按「儲存」也能即時比對
+    private var editingOfficialMeters: Double? {
+        KmInput.parse(officialKmText).map { $0 * 1000 }
+    }
+
+    @ViewBuilder
+    private var gpxRouteSection: some View {
+        Section {
+            if let route = draft.gpxRoute {
+                VStack(alignment: .leading, spacing: 4) {
+                    Text(route.name ?? "未命名路線").foregroundStyle(.white)
+                    Text("\(RunFormat.kmLabel(route.totalDistanceMeters)) km・\(route.sourcePointCount) 點")
+                        .font(.caption).foregroundStyle(.gray)
+                    let scale = GPXRouteScale.factor(officialMeters: editingOfficialMeters,
+                                                     routeMeters: route.totalDistanceMeters)
+                    Text(String(format: "距離比例 %.4f", scale))
+                        .font(.caption.monospacedDigit()).foregroundStyle(.gray)
+                    if GPXRouteScale.requiresConfirmation(officialMeters: editingOfficialMeters,
+                                                          routeMeters: route.totalDistanceMeters) {
+                        Label("與賽事距離差異超過 5%，投影距離會依比例縮放", systemImage: "exclamationmark.triangle.fill")
+                            .font(.caption).foregroundStyle(.yellow)
+                    }
+                }
+                Button(role: .destructive) {
+                    draft.gpxRoute = nil
+                } label: {
+                    Label("移除路線", systemImage: "trash")
+                }
+            }
+            Button {
+                showGPXImporter = true
+            } label: {
+                if isImportingGPX {
+                    HStack { ProgressView(); Text("解析中…") }
+                } else {
+                    Label(draft.gpxRoute == nil ? "匯入 GPX" : "更換 GPX", systemImage: "map")
+                }
+            }
+            .disabled(isImportingGPX)
+        } header: {
+            Text("GPX 路線（測試）")
+        } footer: {
+            Text("目前僅於背景記錄路線投影距離供紀錄比對，不影響水站預告、校正與畫面主距離。檔案上限 5 MB、至少 10 個軌跡點。")
+        }
+    }
+
+    private func mismatchMessage(_ route: GPXRoute) -> String {
+        let ratio = GPXRouteScale.deviationRatio(officialMeters: editingOfficialMeters,
+                                                 routeMeters: route.totalDistanceMeters) ?? 0
+        let official = editingOfficialMeters.map { RunFormat.kmLabel($0) } ?? "-"
+        return String(format: "GPX 總長 %@ km，賽事距離 %@ km（差異 %+.1f%%）。使用後投影距離將依賽事距離等比例縮放。",
+                      RunFormat.kmLabel(route.totalDistanceMeters), official, ratio * 100)
+    }
+
+    private func handleGPXImport(_ result: Result<[URL], Error>) {
+        guard case .success(let urls) = result, let url = urls.first else {
+            if case .failure(let error) = result { gpxImportError = error.localizedDescription }
+            return
+        }
+        isImportingGPX = true
+        Task {
+            let outcome = await Task.detached(priority: .userInitiated) {
+                GPXFileLoader.load(url: url)
+            }.value
+            await MainActor.run {
+                isImportingGPX = false
+                switch outcome {
+                case .failure(let error):
+                    gpxImportError = error.message
+                case .success(let parsed):
+                    guard let route = GPXRoute.make(from: parsed, importedAt: Date()) else {
+                        gpxImportError = "無法建立路線：軌跡有效長度為 0"
+                        return
+                    }
+                    if GPXRouteScale.requiresConfirmation(officialMeters: editingOfficialMeters,
+                                                          routeMeters: route.totalDistanceMeters) {
+                        pendingGPXRoute = route
+                    } else {
+                        draft.gpxRoute = route
+                    }
+                }
+            }
+        }
     }
 
     private func deleteStations(at offsets: IndexSet) {
         let sorted = draft.sortedStations
         let ids = Set(offsets.map { sorted[$0].id })
         draft.stations.removeAll { ids.contains($0.id) }
+    }
+}
+
+// MARK: - GPX File
+
+enum GPXFileType {
+    /// `.gpx` 無系統內建 UTType：以副檔名動態型別 + 常見宣告 `com.topografix.gpx` + XML 涵蓋
+    static var importTypes: [UTType] {
+        var types: [UTType] = []
+        if let byExt = UTType(filenameExtension: "gpx") { types.append(byExt) }
+        if let topografix = UTType("com.topografix.gpx") { types.append(topografix) }
+        types.append(.xml)
+        return types
+    }
+
+    static var exportType: UTType {
+        UTType(filenameExtension: "gpx", conformingTo: .xml) ?? .xml
+    }
+}
+
+enum GPXFileLoader {
+    /// 讀取 security-scoped 檔案：先以檔案屬性擋下超過 5 MB 的檔案，再以有界讀取（上限 maxFileBytes + 1）
+    /// 避免 `fileSizeKey` 缺漏或檔案變動時一次將過大檔案載入記憶體。
+    static func load(url: URL) -> Result<GPXParseResult, GPXParseError> {
+        let scoped = url.startAccessingSecurityScopedResource()
+        defer { if scoped { url.stopAccessingSecurityScopedResource() } }
+        if let size = try? url.resourceValues(forKeys: [.fileSizeKey]).fileSize, size > GPXParser.maxFileBytes {
+            return .failure(.fileTooLarge(bytes: size))
+        }
+        guard let data = readBounded(url: url, limit: GPXParser.maxFileBytes + 1) else {
+            return .failure(.malformed)
+        }
+        return GPXParser.parse(data: data)
+    }
+
+    /// 最多讀取 `limit` bytes；若檔案超過上限，由 `GPXParser.parse` 以 `.fileTooLarge` 拒收。
+    static func readBounded(url: URL, limit: Int) -> Data? {
+        guard limit >= 0 else { return nil }
+        do {
+            let handle = try FileHandle(forReadingFrom: url)
+            defer { try? handle.close() }
+            var buffer = Data()
+            let chunkSize = 64 * 1024
+            while buffer.count < limit {
+                let remaining = limit - buffer.count
+                guard let chunk = try handle.read(upToCount: min(chunkSize, remaining)), !chunk.isEmpty else {
+                    break
+                }
+                buffer.append(chunk)
+            }
+            return buffer
+        } catch {
+            return nil
+        }
     }
 }
 

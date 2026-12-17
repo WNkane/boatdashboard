@@ -2,6 +2,7 @@ import SwiftUI
 import SwiftData
 import Charts
 import MapKit
+import UniformTypeIdentifiers
 
 // MARK: - Moving Average (Task 5.3)
 
@@ -51,6 +52,26 @@ struct ActivityDetailView: View {
             }
     }
 
+    // Route shadow summary (running with GPX route only)
+    private var routeShadowSummary: RouteShadowSummary? {
+        RouteShadowSummary.decode(activity.routeShadowSummaryJSON)
+    }
+
+    // Exportable GPX document (nil when no valid GPS points)
+    private var gpxExportDocument: GPXExportDocument? {
+        let trackPoints = points.map {
+            GPXTrackPoint(latitude: $0.latitude,
+                          longitude: $0.longitude,
+                          elevationMeters: $0.altitudeMeters,
+                          time: $0.timestamp)
+        }
+        let exportable = GPXWriter.exportablePoints(trackPoints)
+        guard !exportable.isEmpty else { return nil }
+        return GPXExportDocument(name: activity.name,
+                                 startTime: activity.startTime,
+                                 points: exportable)
+    }
+
     var body: some View {
         ScrollView {
             VStack(spacing: 0) {
@@ -65,6 +86,12 @@ struct ActivityDetailView: View {
 
                 if activity.sportMode == .roadCycling {
                     PowerSummaryStrip(activity: activity)
+                        .padding(.horizontal, 16)
+                        .padding(.bottom, 10)
+                }
+
+                if let shadow = routeShadowSummary {
+                    RouteShadowSummaryCard(summary: shadow)
                         .padding(.horizontal, 16)
                         .padding(.bottom, 10)
                 }
@@ -115,6 +142,17 @@ struct ActivityDetailView: View {
         .navigationTitle(activity.dateFormatted)
         .navigationBarTitleDisplayMode(.inline)
         .toolbarColorScheme(.dark, for: .navigationBar)
+        .toolbar {
+            if let gpxDoc = gpxExportDocument {
+                ToolbarItem(placement: .topBarTrailing) {
+                    ShareLink(item: gpxDoc,
+                              preview: SharePreview(gpxDoc.fileName, image: Image(systemName: "map"))) {
+                        Label("匯出 GPX", systemImage: "square.and.arrow.up")
+                    }
+                    .tint(.orange)
+                }
+            }
+        }
     }
 }
 
@@ -459,6 +497,77 @@ struct PowerChartView: View {
                 .chartPlotStyle { $0.background(Color(white: 0.08)) }
                 .overlay { ScrubGestureOverlay(timestamps: smoothed.map(\.ts), scrub: scrub) }
             }
+        }
+    }
+}
+
+// MARK: - Route Shadow Summary & GPX Export
+
+struct RouteShadowSummaryCard: View {
+    let summary: RouteShadowSummary
+
+    private var avgDevText: String {
+        summary.averageAbsDeviationMeters.map { String(format: "%.0f", $0) } ?? "--"
+    }
+
+    private var maxDevText: String {
+        summary.sampleCount > 0 ? String(format: "%.0f", summary.maxAbsDeviationMeters) : "--"
+    }
+
+    private var lockedText: String {
+        summary.lockedRatio.map { String(format: "%.0f", $0 * 100) } ?? "--"
+    }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            HStack {
+                Label("路線投影（Shadow）", systemImage: "map")
+                    .font(.caption.bold())
+                    .foregroundStyle(.orange)
+                Spacer()
+                Text(String(format: "比例 %.4f", summary.scaleFactor))
+                    .font(.caption2.monospacedDigit())
+                    .foregroundStyle(.gray)
+            }
+
+            HStack(spacing: 0) {
+                StatPill(label: "投影距離", value: RunFormat.km(summary.finalRouteMatchedMeters), unit: "km", color: .cyan)
+                StatPill(label: "平均偏差", value: avgDevText, unit: "m", color: .orange)
+                StatPill(label: "最大偏差", value: maxDevText, unit: "m", color: .white)
+                StatPill(label: "鎖定率", value: lockedText, unit: "%", color: .green)
+            }
+
+            HStack(spacing: 8) {
+                if let name = summary.routeName, !name.isEmpty {
+                    Text(name).lineLimit(1)
+                    Text("·")
+                }
+                Text("路線 \(RunFormat.kmLabel(summary.routeLengthMeters)) km")
+                Text("·")
+                Text("終點差 \(RunFormat.signedMeters(summary.finalDeviationMeters))")
+            }
+            .font(.caption2.monospacedDigit())
+            .foregroundStyle(.gray)
+        }
+        .padding(12)
+        .background(RoundedRectangle(cornerRadius: 10).fill(Color(white: 0.08)))
+    }
+}
+
+/// 活動軌跡 GPX 匯出項目（供 SwiftUI `ShareLink` 使用；點擊分享時才產生暫存 `.gpx` 檔）
+struct GPXExportDocument: Transferable {
+    let name: String
+    let startTime: Date?
+    let points: [GPXTrackPoint]
+
+    var fileName: String { GPXWriter.fileName(for: name) }
+
+    static var transferRepresentation: some TransferRepresentation {
+        FileRepresentation(exportedContentType: GPXFileType.exportType) { doc in
+            let url = try GPXWriter.writeTemporaryFile(name: doc.name,
+                                                       startTime: doc.startTime,
+                                                       points: doc.points)
+            return SentTransferredFile(url)
         }
     }
 }
