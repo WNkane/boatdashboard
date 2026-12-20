@@ -57,6 +57,11 @@ struct ActivityDetailView: View {
         RouteShadowSummary.decode(activity.routeShadowSummaryJSON)
     }
 
+    // Workout execution summary (running / cycling executed from a workout plan only)
+    private var workoutSummary: WorkoutExecutionSummary? {
+        WorkoutExecutionSummary.decode(activity.workoutSummaryJSON)
+    }
+
     // Exportable GPX document (nil when no valid GPS points)
     private var gpxExportDocument: GPXExportDocument? {
         let trackPoints = points.map {
@@ -86,6 +91,12 @@ struct ActivityDetailView: View {
 
                 if activity.sportMode == .roadCycling {
                     PowerSummaryStrip(activity: activity)
+                        .padding(.horizontal, 16)
+                        .padding(.bottom, 10)
+                }
+
+                if let workout = workoutSummary {
+                    WorkoutSummaryCard(summary: workout)
                         .padding(.horizontal, 16)
                         .padding(.bottom, 10)
                 }

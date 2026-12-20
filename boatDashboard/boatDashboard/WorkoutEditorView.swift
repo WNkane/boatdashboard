@@ -67,7 +67,7 @@ struct WorkoutEditorView: View {
 
                 Section {
                     ForEach($intervals) { $interval in
-                        IntervalEditorRow(interval: $interval)
+                        IntervalEditorRow(interval: $interval, showsDistance: copy.supportsDistanceIntervals)
                             .listRowBackground(Color(white: 0.12))
                             .listRowSeparatorTint(Color.gray.opacity(0.3))
                     }
@@ -127,11 +127,15 @@ struct WorkoutEditorView: View {
 
 // MARK: - Editor Copy (per sport mode)
 
-/// 編輯器依運動模式調整的文案。區間模型只有「時間 + 目標心率」，
-/// 跑步配速、公路車功率 / 踏頻僅以提示文字引導寫入名稱或備註，不新增區間欄位。
+/// 編輯器依運動模式調整的文案。區間模型為「時間（或距離）+ 目標心率」；
+/// 距離欄位僅跑步 / 公路車顯示，龍舟編輯器維持「時間 + 目標心率」。
+/// 跑步配速、公路車功率 / 踏頻僅以提示文字引導寫入名稱或備註。
 struct WorkoutEditorCopy {
     let mode: SportMode
     var ftpWatts: Int? = nil
+
+    /// 是否顯示每段距離欄位（龍舟執行流程不支援距離段）
+    var supportsDistanceIntervals: Bool { mode != .dragonBoat }
 
     var defaultName: String {
         switch mode {
@@ -152,8 +156,8 @@ struct WorkoutEditorCopy {
     var intervalsHeader: String {
         switch mode {
         case .dragonBoat:  return "訓練區間"
-        case .running:     return "訓練區間（時間 · 目標心率）"
-        case .roadCycling: return "訓練區間（時間 · 目標心率）"
+        case .running:     return "訓練區間（時間或距離 · 目標心率）"
+        case .roadCycling: return "訓練區間（時間或距離 · 目標心率）"
         }
     }
 
@@ -162,9 +166,9 @@ struct WorkoutEditorCopy {
         case .dragonBoat:
             return nil
         case .running:
-            return "區間僅支援時間與目標心率。距離型間歇（如 400m）請以目標配速換算時間，例：400m @ 4:00/km ≈ 96 秒。"
+            return "每段可設距離（公尺），填 0 或留空則依時間切換。距離段的時間僅供預覽估算，例：400m @ 4:00/km 配速 ≈ 96 秒。"
         case .roadCycling:
-            return "區間僅支援時間與目標心率。功率（%FTP）與踏頻目標請寫在備註。"
+            return "每段可設距離（公尺），填 0 或留空則依時間切換。功率（%FTP）與踏頻目標請寫在備註。"
         }
     }
 
@@ -195,9 +199,57 @@ struct WorkoutEditorCopy {
 
 struct IntervalEditorRow: View {
     @Binding var interval: WorkoutInterval
+    /// 顯示每段距離欄位（僅跑步 / 公路車）；龍舟為 false，畫面與既有相同
+    var showsDistance: Bool = false
+
+    /// 距離欄位上限（公尺）
+    static let maxDistanceMeters = 1_000_000
+
+    /// 模型 → 欄位文字：nil / 非有限 / ≤0 為空白；先 clamp 再轉 Int，避免極大值溢位崩潰
+    static func distanceText(from meters: Double?) -> String {
+        guard let d = meters, d.isFinite, d > 0 else { return "" }
+        let clamped = min(d.rounded(), Double(maxDistanceMeters))
+        let v = Int(clamped)
+        return v > 0 ? String(v) : ""
+    }
+
+    /// 欄位文字 → 模型：只保留 0–9 數字；空白或 0 → nil（依時間觸發）；超過上限 clamp
+    static func distanceMeters(fromText text: String) -> Double? {
+        let digits = text.filter { $0.isASCII && $0.isNumber }
+        let trimmed = String(digits.drop(while: { $0 == "0" }))
+        guard !trimmed.isEmpty else { return nil }
+        // 位數過多時 Int(_:) 回 nil（溢位），直接視為上限
+        let v = trimmed.count > 9 ? maxDistanceMeters : min(Int(trimmed) ?? maxDistanceMeters, maxDistanceMeters)
+        return Double(v)
+    }
+
+    /// 距離（公尺）輸入：String 即時綁定，每次按鍵立即寫回 `interval.targetDistanceMeters`
+    /// （不依賴失焦提交，直接點「儲存」也不會遺失輸入）。0 或空白 = 依時間觸發（存 nil）。
+    private var distanceBinding: Binding<String> {
+        Binding(
+            get: { Self.distanceText(from: interval.targetDistanceMeters) },
+            set: { interval.targetDistanceMeters = Self.distanceMeters(fromText: $0) }
+        )
+    }
 
     var body: some View {
         VStack(spacing: 10) {
+            if showsDistance {
+                HStack(spacing: 8) {
+                    Label("距離", systemImage: "ruler")
+                        .font(.caption).foregroundStyle(.gray).frame(width: 56, alignment: .leading)
+
+                    TextField("0", text: distanceBinding)
+                        .keyboardType(.numberPad).frame(width: 72).multilineTextAlignment(.center)
+                        .foregroundStyle(.white)
+
+                    Text("公尺").font(.caption).foregroundStyle(.gray)
+                    Spacer()
+                    Text(interval.isDistanceBased ? "依距離切換" : "依時間切換")
+                        .font(.caption).foregroundStyle(interval.isDistanceBased ? .cyan : .gray)
+                }
+            }
+
             // Duration
             HStack(spacing: 8) {
                 Label("時間", systemImage: "timer")

@@ -182,12 +182,15 @@ class LocationManager: NSObject, ObservableObject, CLLocationManagerDelegate {
 
     /// 開始跑步。下列情況回傳 false 且不啟動：已有進行中的龍舟 / 跑步場次（互斥），
     /// 或存在未處理的 checkpoint（避免覆寫未保存紀錄，呼叫端應改顯示復原提示）。
+    /// - Parameter workoutPlan: 依課表執行；非跑步模式的課表由控制器忽略
     @discardableResult
-    func startRun(plan: FuelingPlan?, preferences: RunningPreferences) -> Bool {
+    func startRun(plan: FuelingPlan?, preferences: RunningPreferences,
+                  workoutPlan: WorkoutPlan? = nil) -> Bool {
         guard !isRiding, !runningSession.isActive, !cyclingSession.isActive,
               !runningSession.hasPendingCheckpoint else { return false }
         let now = Date()
-        guard runningSession.start(plan: plan, preferences: preferences, now: now) else { return false }
+        guard runningSession.start(plan: plan, preferences: preferences, now: now,
+                                   workoutPlan: workoutPlan) else { return false }
         beginRunRecording(now: now)
         return true
     }
@@ -239,19 +242,37 @@ class LocationManager: NSObject, ObservableObject, CLLocationManagerDelegate {
     // MARK: - Cycling session control
     // 公路車沿用 1Hz DataPoint timer、軌跡與 HealthKit 背景傳遞；距離 / 極速 / 心率統計以 CyclingSessionController 為準。
 
-    /// 開始騎乘。已有進行中的龍舟 / 跑步 / 公路車場次時回傳 false 且不啟動。
+    /// 開始騎乘。下列情況回傳 false 且不啟動：已有進行中的龍舟 / 跑步 / 公路車場次（互斥），
+    /// 或存在未處理的公路車 checkpoint（避免覆寫未保存紀錄，呼叫端應改顯示復原提示）。
+    /// - Parameter workoutPlan: 依課表執行；非公路車模式的課表由控制器忽略
     @discardableResult
-    func startCycling(preferences: CyclingPreferences) -> Bool {
+    func startCycling(preferences: CyclingPreferences, workoutPlan: WorkoutPlan? = nil) -> Bool {
+        guard !isRiding, !runningSession.isActive, !cyclingSession.isActive,
+              !cyclingSession.hasPendingCheckpoint else { return false }
+        let now = Date()
+        guard cyclingSession.start(preferences: preferences, now: now,
+                                   workoutPlan: workoutPlan) else { return false }
+        beginCyclingRecording(now: now)
+        return true
+    }
+
+    /// 公路車 checkpoint 復原「繼續記錄」：復原後為暫停狀態。已有進行中場次時回傳 false。
+    @discardableResult
+    func resumeCycling(from checkpoint: CyclingSessionCheckpoint, preferences: CyclingPreferences) -> Bool {
         guard !isRiding, !runningSession.isActive, !cyclingSession.isActive else { return false }
         let now = Date()
-        guard cyclingSession.start(preferences: preferences, now: now) else { return false }
+        guard cyclingSession.restore(from: checkpoint, preferences: preferences, now: now) else { return false }
+        beginCyclingRecording(now: now)
+        return true
+    }
+
+    private func beginCyclingRecording(now: Date) {
         beginRecording()
         sessionFixNotBefore = now
         mirrorCyclingStats()
         #if targetEnvironment(simulator)
         simulatedRunCoordinate = Self.bitanCoordinate
         #endif
-        return true
     }
 
     func pauseCycling() {

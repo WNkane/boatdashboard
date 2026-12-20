@@ -59,6 +59,9 @@
 		AA001C002F670002004803AC /* RouteProjection.swift in Sources */ = {isa = PBXBuildFile; fileRef = AA001C012F670002004803AC /* RouteProjection.swift */; };
 		AA001D002F670002004803AC /* GPXRouteProjectionTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = AA001D012F670002004803AC /* GPXRouteProjectionTests.swift */; };
 		AA001E002F670002004803AC /* WorkoutPlanTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = AA001E012F670002004803AC /* WorkoutPlanTests.swift */; };
+		AA001F002F670002004803AC /* WorkoutIntervalEngine.swift in Sources */ = {isa = PBXBuildFile; fileRef = AA001F012F670002004803AC /* WorkoutIntervalEngine.swift */; };
+		AA0020002F670002004803AC /* WorkoutProgressView.swift in Sources */ = {isa = PBXBuildFile; fileRef = AA0020012F670002004803AC /* WorkoutProgressView.swift */; };
+		AA0021002F670002004803AC /* WorkoutIntervalEngineTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = AA0021012F670002004803AC /* WorkoutIntervalEngineTests.swift */; };
 /* End PBXBuildFile section */
 
 /* Begin PBXContainerItemProxy section */
@@ -135,6 +138,9 @@
 		AA001C012F670002004803AC /* RouteProjection.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = RouteProjection.swift; sourceTree = "<group>"; };
 		AA001D012F670002004803AC /* GPXRouteProjectionTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = GPXRouteProjectionTests.swift; sourceTree = "<group>"; };
 		AA001E012F670002004803AC /* WorkoutPlanTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = WorkoutPlanTests.swift; sourceTree = "<group>"; };
+		AA001F012F670002004803AC /* WorkoutIntervalEngine.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = WorkoutIntervalEngine.swift; sourceTree = "<group>"; };
+		AA0020012F670002004803AC /* WorkoutProgressView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = WorkoutProgressView.swift; sourceTree = "<group>"; };
+		AA0021012F670002004803AC /* WorkoutIntervalEngineTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = WorkoutIntervalEngineTests.swift; sourceTree = "<group>"; };
 /* End PBXFileReference section */
 
 /* Begin PBXFrameworksBuildPhase section */
@@ -222,6 +228,8 @@
 				AA0015012F670002004803AC /* BluetoothPowerManager.swift */,
 				AA0016012F670002004803AC /* CyclingSessionController.swift */,
 				AA0017012F670002004803AC /* CyclingDashboardView.swift */,
+				AA001F012F670002004803AC /* WorkoutIntervalEngine.swift */,
+				AA0020012F670002004803AC /* WorkoutProgressView.swift */,
 				AA0003012F670002004803AC /* boatDashboard.entitlements */,
 				5A0EC4C42F66FF0A004803AC /* ContentView.swift */,
 				5A0EC4C52F66FF0A004803AC /* LocationManager.swift */,
@@ -251,6 +259,7 @@
 				AA001A012F670002004803AC /* GarminConfigCodeTests.swift */,
 				AA001D012F670002004803AC /* GPXRouteProjectionTests.swift */,
 				AA001E012F670002004803AC /* WorkoutPlanTests.swift */,
+				AA0021012F670002004803AC /* WorkoutIntervalEngineTests.swift */,
 			);
 			path = boatDashboardTests;
 			sourceTree = "<group>";
@@ -435,6 +444,8 @@
 				AA0019002F670002004803AC /* GarminConfigCode.swift in Sources */,
 				AA001B002F670002004803AC /* GPXRoute.swift in Sources */,
 				AA001C002F670002004803AC /* RouteProjection.swift in Sources */,
+				AA001F002F670002004803AC /* WorkoutIntervalEngine.swift in Sources */,
+				AA0020002F670002004803AC /* WorkoutProgressView.swift in Sources */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
@@ -449,6 +460,7 @@
 				AA001A002F670002004803AC /* GarminConfigCodeTests.swift in Sources */,
 				AA001D002F670002004803AC /* GPXRouteProjectionTests.swift in Sources */,
 				AA001E002F670002004803AC /* WorkoutPlanTests.swift in Sources */,
+				AA0021002F670002004803AC /* WorkoutIntervalEngineTests.swift in Sources */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};

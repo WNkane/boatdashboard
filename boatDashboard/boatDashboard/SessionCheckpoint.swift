@@ -82,6 +82,8 @@ struct ActiveSessionCheckpoint: Codable, Equatable {
     var kmSplitState: KmSplitState?
     /// GPX 路線投影 Shadow 狀態。Optional：無路線或舊版 checkpoint 為 nil
     var routeShadowState: RouteShadowCheckpointState?
+    /// 課表間歇引擎狀態。Optional：未依課表執行或舊版 checkpoint 為 nil
+    var workoutState: WorkoutIntervalEngineSnapshot?
 
     init(activityUUID: UUID,
          sportMode: SportMode,
@@ -114,9 +116,10 @@ struct ActiveSessionCheckpoint: Codable, Equatable {
         self.sessionStats              = nil
         self.kmSplitState              = nil
         self.routeShadowState          = nil
+        self.workoutState              = nil
     }
 
-    // MARK: Codable（routeShadowState 損毀時僅捨棄，不影響主場次復原）
+    // MARK: Codable（routeShadowState / workoutState 損毀時僅捨棄，不影響主場次復原）
 
     private enum CodingKeys: String, CodingKey {
         case schemaVersion, activityUUID, sportModeRaw, state, startedAt, lastCheckpointAt
@@ -127,6 +130,7 @@ struct ActiveSessionCheckpoint: Codable, Equatable {
         case highHRAlertState, cadenceLockSuspectedCount, cardiacDriftBaseline
         case lastFlushedSequenceIndex
         case sessionStats, kmSplitState, routeShadowState
+        case workoutState
     }
 
     init(from decoder: Decoder) throws {
@@ -158,6 +162,8 @@ struct ActiveSessionCheckpoint: Codable, Equatable {
         self.kmSplitState              = try c.decodeIfPresent(KmSplitState.self, forKey: .kmSplitState)
         // Shadow 狀態僅供背景比對；欄位損毀時以 try? 捨棄，不可拖垮主場次崩潰復原
         self.routeShadowState          = try? c.decodeIfPresent(RouteShadowCheckpointState.self, forKey: .routeShadowState)
+        // 課表狀態同理：損毀時只捨棄課表進度（場次照常復原，之後不再執行課表）
+        self.workoutState              = try? c.decodeIfPresent(WorkoutIntervalEngineSnapshot.self, forKey: .workoutState)
     }
 
     var sportMode: SportMode? { SportMode(rawValue: sportModeRaw) }
@@ -256,6 +262,115 @@ final class SessionCheckpointStore {
 
     static func isStale(_ cp: ActiveSessionCheckpoint, now: Date) -> Bool {
         now.timeIntervalSince(cp.lastCheckpointAt) >= staleInterval
+    }
+
+    private static func makeEncoder() -> JSONEncoder {
+        let e = JSONEncoder()
+        e.dateEncodingStrategy = .millisecondsSince1970
+        return e
+    }
+
+    private static func makeDecoder() -> JSONDecoder {
+        let d = JSONDecoder()
+        d.dateDecodingStrategy = .millisecondsSince1970
+        return d
+    }
+}
+
+// MARK: - Cycling Session Checkpoint
+
+/// 公路車進行中場次的輕量 checkpoint（與跑步分開存放，互不影響）。
+/// 只保存可接續的距離 / 移動時間 / 累計統計 / 課表段落；功率累計（3 秒視窗、NP、TSS）不保存，
+/// 復原後功率指標從復原時刻重新累計。
+struct CyclingSessionCheckpoint: Codable, Equatable {
+    static let currentSchemaVersion = 1
+
+    var schemaVersion: Int
+    var activityUUID: UUID
+    var startedAt: Date
+    var state: CheckpointSessionState
+    var movingDurationSec: Double
+    var pausedAccumulatedSec: Double
+    var distanceMeters: Double
+    /// 課表間歇引擎狀態；未依課表執行為 nil。損毀時僅捨棄此欄位
+    var workoutState: WorkoutIntervalEngineSnapshot?
+    var lastCheckpointAt: Date
+    /// 累計極速 / 心率統計與 GPS 中斷總秒數（Optional：缺少時復原後從 0 累計）
+    var sessionStats: RunningSessionStats?
+    var gpsGapTotalSec: Double?
+
+    init(activityUUID: UUID, startedAt: Date, state: CheckpointSessionState = .running) {
+        self.schemaVersion        = Self.currentSchemaVersion
+        self.activityUUID         = activityUUID
+        self.startedAt            = startedAt
+        self.state                = state
+        self.movingDurationSec    = 0
+        self.pausedAccumulatedSec = 0
+        self.distanceMeters       = 0
+        self.workoutState         = nil
+        self.lastCheckpointAt     = startedAt
+        self.sessionStats         = nil
+        self.gpsGapTotalSec       = nil
+    }
+
+    private enum CodingKeys: String, CodingKey {
+        case schemaVersion, activityUUID, startedAt, state
+        case movingDurationSec, pausedAccumulatedSec, distanceMeters
+        case workoutState, lastCheckpointAt, sessionStats, gpsGapTotalSec
+    }
+
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        self.schemaVersion        = try c.decode(Int.self, forKey: .schemaVersion)
+        self.activityUUID         = try c.decode(UUID.self, forKey: .activityUUID)
+        self.startedAt            = try c.decode(Date.self, forKey: .startedAt)
+        self.state                = try c.decode(CheckpointSessionState.self, forKey: .state)
+        self.movingDurationSec    = try c.decode(Double.self, forKey: .movingDurationSec)
+        self.pausedAccumulatedSec = try c.decode(Double.self, forKey: .pausedAccumulatedSec)
+        self.distanceMeters       = try c.decode(Double.self, forKey: .distanceMeters)
+        self.lastCheckpointAt     = try c.decode(Date.self, forKey: .lastCheckpointAt)
+        // 附屬狀態損毀時只捨棄該欄位，不拖垮主場次復原
+        self.workoutState         = try? c.decodeIfPresent(WorkoutIntervalEngineSnapshot.self, forKey: .workoutState)
+        self.sessionStats         = try? c.decodeIfPresent(RunningSessionStats.self, forKey: .sessionStats)
+        self.gpsGapTotalSec       = try? c.decodeIfPresent(Double.self, forKey: .gpsGapTotalSec)
+    }
+}
+
+/// 公路車 checkpoint 讀寫（獨立 UserDefaults key；整份 encode 後單一 key 寫入，encode 失敗不覆寫既有資料）
+final class CyclingCheckpointStore {
+    static let storageKey = "cyclingSessionCheckpoint_v1"
+
+    private let defaults: UserDefaults
+    private let key: String
+
+    init(defaults: UserDefaults = .standard, key: String = CyclingCheckpointStore.storageKey) {
+        self.defaults = defaults
+        self.key      = key
+    }
+
+    /// 寫入 checkpoint，並將 `lastCheckpointAt` 更新為 `now`。回傳實際寫入的內容。
+    @discardableResult
+    func save(_ checkpoint: CyclingSessionCheckpoint, now: Date = Date()) throws -> CyclingSessionCheckpoint {
+        var cp = checkpoint
+        cp.lastCheckpointAt = now
+        let data = try Self.makeEncoder().encode(cp)
+        defaults.set(data, forKey: key)
+        return cp
+    }
+
+    /// 無資料、無法解碼或 schema 版本不合法時為 nil（可用 `hasStoredData` 區分「無資料」與「無法讀取」）
+    func load() -> CyclingSessionCheckpoint? {
+        guard let data = defaults.data(forKey: key),
+              let cp = try? Self.makeDecoder().decode(CyclingSessionCheckpoint.self, from: data),
+              (1...CyclingSessionCheckpoint.currentSchemaVersion).contains(cp.schemaVersion) else { return nil }
+        return cp
+    }
+
+    var hasStoredData: Bool { defaults.data(forKey: key) != nil }
+
+    /// 僅在 SwiftData `save()` 成功後或使用者放棄時呼叫
+    func clear() {
+        defaults.removeObject(forKey: key)
     }
 
     private static func makeEncoder() -> JSONEncoder {

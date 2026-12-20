@@ -625,7 +625,8 @@ final class CyclingSessionControllerTests: XCTestCase {
     }
 
     private func makeController() -> CyclingSessionController {
-        let c = CyclingSessionController()
+        // 每個測試使用獨立 checkpoint 儲存，避免殘留 checkpoint 擋下下一場開始
+        let c = CyclingSessionController(checkpointStore: CyclingCheckpointStore(defaults: makeDefaults()))
         c.onAnnouncement = { [weak self] in self?.spoken.append($0) }
         c.onStopAnnouncements = {}
         return c

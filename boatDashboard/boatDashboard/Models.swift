@@ -75,6 +75,9 @@ class DragonBoatActivity {
     /// 計算 IF / TSS 時使用的 FTP 快照
     var ftpWattsSnapshot: Int? = nil
 
+    /// 課表執行摘要（`WorkoutExecutionSummary` JSON）；未依課表執行或既有紀錄為 nil（輕量遷移）
+    var workoutSummaryJSON: Data? = nil
+
     init(id: UUID = UUID(), name: String, startTime: Date,
          endTime: Date? = nil, totalDistanceMeters: Double,
          averageSpeedKmh: Double, maxSpeedKmh: Double,
@@ -231,6 +234,16 @@ struct WorkoutInterval: Identifiable, Codable, Equatable {
     var id = UUID()
     var durationSeconds: Int
     var targetHeartRate: Int   // bpm
+    /// 距離觸發門檻（公尺）。> 0 表示本段依距離切換，否則依 `durationSeconds` 切換。
+    /// Optional：舊 JSON 無此欄位時 decode 為 nil（時間觸發），不需遞增課表儲存 key 版本。
+    /// 僅跑步 / 公路車使用；龍舟執行流程不讀取此欄位。
+    var targetDistanceMeters: Double? = nil
+
+    /// 本段是否依距離觸發
+    var isDistanceBased: Bool {
+        guard let d = targetDistanceMeters else { return false }
+        return d.isFinite && d > 0
+    }
 
     var durationFormatted: String {
         let m = durationSeconds / 60

@@ -15,9 +15,15 @@ struct WorkoutListView: View {
 
     private var plans: [WorkoutPlan] { dataStore.workoutPlans(for: mode) }
 
-    /// 目前只有龍舟儀表板接上課表執行（間歇計時 / 語音 / Live Activity）。
-    /// 跑步 / 公路車儀表板尚未接線，不提供「執行」以免誤用龍舟儀表板記錄成龍舟活動。
-    private var canExecute: Bool { mode == .dragonBoat }
+    /// 依課表所屬模式導向對應儀表板（龍舟沿用既有 `.live`；跑步 / 公路車各自的儀表板），
+    /// 不會把跑步 / 公路車課表送進龍舟儀表板記錄成龍舟活動。
+    static func executeRoute(for plan: WorkoutPlan) -> AppRoute {
+        switch plan.sportMode {
+        case .dragonBoat:  return .live(plan)
+        case .running:     return .runningLive(plan)
+        case .roadCycling: return .cyclingLive(plan)
+        }
+    }
 
     var body: some View {
         Group {
@@ -38,7 +44,7 @@ struct WorkoutListView: View {
                     Section {
                         ForEach(plans) { plan in
                             WorkoutRow(plan: plan,
-                                       onExecute: canExecute ? { currentRoute = .live(plan) } : nil,
+                                       onExecute: { currentRoute = Self.executeRoute(for: plan) },
                                        onEdit: {
                                            editingPlan = plan
                                            showEditor = true
@@ -47,12 +53,6 @@ struct WorkoutListView: View {
                             .listRowSeparatorTint(Color.gray.opacity(0.3))
                         }
                         .onDelete(perform: deletePlans)
-                    } footer: {
-                        if !canExecute {
-                            Text("\(mode.displayName)儀表板尚未支援依課表執行（間歇計時與語音提示），目前課表僅供建立與參考。")
-                                .font(.caption2)
-                                .foregroundStyle(.gray)
-                        }
                     }
                 }
                 .listStyle(.plain)
@@ -94,7 +94,7 @@ struct WorkoutListView: View {
 
 struct WorkoutRow: View {
     let plan: WorkoutPlan
-    /// nil = 此模式尚未支援執行，不顯示「執行」按鈕
+    /// nil = 不顯示「執行」按鈕
     let onExecute: (() -> Void)?
     let onEdit: () -> Void
 

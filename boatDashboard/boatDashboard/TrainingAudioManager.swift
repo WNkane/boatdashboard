@@ -367,11 +367,20 @@ enum RunningAnnouncement: Equatable {
     case highHeartRate(bpm: Int)
     /// splitSec == nil：本公里跨越未量測區段（崩潰停機等），只報總時間
     case kmSplit(km: Int, splitSec: Double?, totalSec: Double)
+    /// 依課表開始跑步：取代 `.start`，合併「開始跑步」與第 1 段說明，
+    /// 避免高優先級的第 1 段播報在佇列中打斷低優先級的「開始跑步」
+    case workoutStarted(total: Int, first: WorkoutInterval)
+    /// 進入課表第 index 段（1-based）
+    case workoutSegment(index: Int, total: Int, interval: WorkoutInterval)
+    case workoutCompleted
+    case workoutEndedEarly
 
     var priority: AnnouncementPriority {
         switch self {
-        case .aidPreAlert, .aidArrival, .highHeartRate: return .high
-        case .start, .finish, .kmSplit:                 return .low
+        case .aidPreAlert, .aidArrival, .highHeartRate:   return .high
+        case .workoutStarted, .workoutSegment,
+             .workoutCompleted, .workoutEndedEarly:       return .high
+        case .start, .finish, .kmSplit:                   return .low
         }
     }
 }
@@ -394,6 +403,14 @@ enum RunningAnnouncementText {
         case let .kmSplit(km, split, total):
             guard let split else { return "第\(km)公里，總時間\(spokenDuration(total))" }
             return "第\(km)公里，本公里\(spokenDuration(split))，總時間\(spokenDuration(total))"
+        case let .workoutStarted(total, first):
+            return "開始跑步，" + WorkoutAnnouncementText.segment(index: 1, total: total, interval: first)
+        case let .workoutSegment(index, total, interval):
+            return WorkoutAnnouncementText.segment(index: index, total: total, interval: interval)
+        case .workoutCompleted:
+            return WorkoutAnnouncementText.completed
+        case .workoutEndedEarly:
+            return WorkoutAnnouncementText.endedEarly
         }
     }
 

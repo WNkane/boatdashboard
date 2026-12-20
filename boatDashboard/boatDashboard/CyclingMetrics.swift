@@ -436,11 +436,19 @@ enum CyclingAnnouncement: Equatable {
     case finish
     case overPower(watts: Int, thresholdWatts: Int)
     case fueling([CyclingFuelingKind])
+    /// 依課表開始騎乘：取代 `.start`，合併「開始騎乘」與第 1 段說明（避免高優先級打斷低優先級開始播報）
+    case workoutStarted(total: Int, first: WorkoutInterval)
+    /// 進入課表第 index 段（1-based）
+    case workoutSegment(index: Int, total: Int, interval: WorkoutInterval)
+    case workoutCompleted
+    case workoutEndedEarly
 
     var priority: AnnouncementPriority {
         switch self {
-        case .overPower, .fueling: return .high
-        case .start, .finish:      return .low
+        case .overPower, .fueling:                  return .high
+        case .workoutStarted, .workoutSegment,
+             .workoutCompleted, .workoutEndedEarly: return .high
+        case .start, .finish:                       return .low
         }
     }
 
@@ -460,6 +468,14 @@ enum CyclingAnnouncement: Equatable {
             case (true, false): return "補水時間，請喝水"
             default:            return ""
             }
+        case let .workoutStarted(total, first):
+            return "開始騎乘，" + WorkoutAnnouncementText.segment(index: 1, total: total, interval: first)
+        case let .workoutSegment(index, total, interval):
+            return WorkoutAnnouncementText.segment(index: index, total: total, interval: interval)
+        case .workoutCompleted:
+            return WorkoutAnnouncementText.completed
+        case .workoutEndedEarly:
+            return WorkoutAnnouncementText.endedEarly
         }
     }
 }

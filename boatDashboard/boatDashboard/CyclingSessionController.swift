@@ -25,6 +25,9 @@ struct CyclingSessionSummary: Equatable {
     var trainingStressScore: Double?
     /// 有功率資料的秒數（TSS 以此為時長）
     var powerSampleSec: Int
+    /// 依課表執行時的課表名稱與執行摘要（`WorkoutExecutionSummary` JSON）；未依課表執行為 nil
+    var workoutPlanName: String? = nil
+    var workoutSummaryJSON: Data? = nil
 }
 
 /// 每秒 tick 輸入（由 `LocationManager` 依感測器狀態組出）
@@ -41,7 +44,8 @@ struct CyclingTickInput: Equatable {
 /// 公路車場次控制器：距離（`DistancePipeline` roadCycling 設定）、移動時間、功率指標（3 秒平均 / NP / IF / TSS）、
 /// 爬坡超功率警戒與定時補給提醒。
 ///
-/// - 不寫 checkpoint（崩潰復原僅跑步模式支援；公路車未在本次範圍）
+/// - checkpoint：輕量 `CyclingSessionCheckpoint`（距離 / 移動時間 / 累計統計 / 課表段落），
+///   於開始、暫停、繼續、跳段、提前結束課表、結束時與 tick 每 30 秒寫入；功率累計（NP / TSS）不保存。
 /// - 執行緒：主執行緒專用（見 `LocationManager` 說明）。由 `LocationManager` 擁有並以 1Hz tick 驅動。
 final class CyclingSessionController: ObservableObject {
 
@@ -80,6 +84,8 @@ final class CyclingSessionController: ObservableObject {
     @Published private(set) var ftpWatts: Int = CyclingPreferences.defaultFTPWatts
     @Published private(set) var overPowerThresholdWatts: Double = 0
     @Published private(set) var overPowerAlertEnabled = true
+    /// 課表進度；nil = 本場未依課表執行
+    @Published private(set) var workoutProgress: WorkoutProgress?
     /// 靜音：切到 true 時立即停止目前播報並清空佇列
     @Published var isMuted = false {
         didSet { if isMuted && !oldValue { stopAnnouncements() } }
@@ -115,6 +121,11 @@ final class CyclingSessionController: ObservableObject {
     private(set) var np      = NormalizedPowerCalculator()
     private var overPower    = PowerOverThresholdAlertEngine(config: CyclingPreferences().overPowerAlertConfig)
     private var fueling      = CyclingFuelingReminder(config: CyclingPreferences().fuelingReminderConfig)
+    /// 課表間歇引擎（距離段以距離管線累計距離計算）
+    private(set) var workoutEngine: WorkoutIntervalEngine?
+    private var schedule     = CheckpointWriteSchedule()
+
+    private let checkpointStore: CyclingCheckpointStore
 
     /// 播報出口。預設送進動態壓低的 TTS；測試可替換以擷取事件。
     var onAnnouncement: ((CyclingAnnouncement) -> Void)?
@@ -128,7 +139,8 @@ final class CyclingSessionController: ObservableObject {
         return a
     }
 
-    init() {
+    init(checkpointStore: CyclingCheckpointStore = CyclingCheckpointStore()) {
+        self.checkpointStore = checkpointStore
         self.onAnnouncement = { [weak self] announcement in
             guard let self, !self.isMuted else { return }
             self.audio.announce(announcement)
@@ -140,15 +152,67 @@ final class CyclingSessionController: ObservableObject {
 
     // MARK: - Lifecycle
 
+    /// 是否已有未處理的 checkpoint（未保存或未放棄的上一場騎乘）
+    var hasPendingCheckpoint: Bool { checkpointStore.hasStoredData }
+
+    /// 開始新場次。已在進行中，或存在未處理的 checkpoint（避免覆寫未保存紀錄）時回傳 false 且不變更狀態。
+    /// - Parameter workoutPlan: 依課表執行。課表所屬模式不是公路車時忽略課表：
+    ///   場次照常開始，但不執行其他模式的課表。
     @discardableResult
-    func start(preferences: CyclingPreferences, now: Date) -> Bool {
-        guard !isActive else { return false }
+    func start(preferences: CyclingPreferences, now: Date, workoutPlan: WorkoutPlan? = nil) -> Bool {
+        guard !isActive, !checkpointStore.hasStoredData else { return false }
         resetSessionState(preferences: preferences)
         activityUUID = UUID()
         startedAt    = now
+        // 模式不符（含舊資料 nil = 龍舟）的課表不執行
+        workoutEngine = workoutPlan
+            .flatMap { p -> WorkoutPlan? in p.sportMode == .roadCycling ? p : nil }
+            .flatMap { p -> WorkoutIntervalEngine? in
+                WorkoutIntervalEngine(plan: p, movingSec: 0, totalDistanceMeters: 0)
+            }
         phase        = .running
+        var workoutEvents: [WorkoutEngineEvent] = []
+        if var engine = workoutEngine {
+            workoutEvents = engine.begin()
+            workoutEngine = engine
+        }
         refreshPublished(now: now)
-        announce(.start)
+        writeCheckpoint(now: now)
+        if workoutEngine != nil {
+            // 合併「開始騎乘」與第 1 段（避免高優先級段落播報打斷低優先級開始播報）
+            announceWorkout(workoutEvents, isStart: true)
+        } else {
+            announce(.start)
+        }
+        return true
+    }
+
+    /// 由 checkpoint 復原：距離、移動時間、累計統計與課表段落接續，復原後一律為暫停狀態
+    /// （停機期間計為暫停，不灌入移動時間）。功率累計（3 秒視窗、NP / IF / TSS、平均 / 最大功率）不還原，
+    /// 從復原時刻重新累計；定時補給提醒以復原的移動時間對齊下一次提醒，不補發已過期的提醒。
+    /// 已在進行中時回傳 false。
+    @discardableResult
+    func restore(from cp: CyclingSessionCheckpoint, preferences: CyclingPreferences, now: Date) -> Bool {
+        guard !isActive else { return false }
+        resetSessionState(preferences: preferences)
+        activityUUID = cp.activityUUID
+        startedAt    = cp.startedAt
+        let moving   = cp.movingDurationSec.isFinite ? max(0, cp.movingDurationSec) : 0
+        let elapsed  = max(0, now.timeIntervalSince(cp.startedAt))
+        // 以「復原時刻起暫停」重建：now 時的移動時間 = checkpoint 的移動時間
+        pausedAccumulatedSec  = max(0, elapsed - moving)
+        currentPauseStartedAt = now
+        let distance = cp.distanceMeters.isFinite ? max(0, cp.distanceMeters) : 0
+        pipeline = DistancePipeline.restored(config: DistancePipelineConfig(sportMode: .roadCycling),
+                                             rawDistanceMeters: distance,
+                                             gpsGapTotalSec: max(0, cp.gpsGapTotalSec ?? 0),
+                                             lastValidFix: nil)
+        stats = cp.sessionStats ?? RunningSessionStats()
+        _ = fueling.ingest(movingSec: moving)
+        workoutEngine = cp.workoutState.flatMap { WorkoutIntervalEngine(snapshot: $0) }
+        phase = .paused
+        refreshPublished(now: now)
+        writeCheckpoint(now: now)
         return true
     }
 
@@ -160,6 +224,7 @@ final class CyclingSessionController: ObservableObject {
         threeSec.reset()
         isOverPowerSustained  = false
         refreshPublished(now: now)
+        writeCheckpoint(now: now)
     }
 
     func resume(now: Date) {
@@ -174,9 +239,11 @@ final class CyclingSessionController: ObservableObject {
         overPower.resetWindow()
         threeSec.reset()
         refreshPublished(now: now)
+        writeCheckpoint(now: now)
     }
 
     /// 結束並回傳摘要。未在進行中（含重複呼叫）時回傳 nil。
+    /// checkpoint 保留至呼叫端 SwiftData `save()` 成功後才 `clearCheckpoint()`。
     func finish(now: Date) -> CyclingSessionSummary? {
         guard isActive, !isFinishing else { return nil }
         isFinishing = true
@@ -187,6 +254,11 @@ final class CyclingSessionController: ObservableObject {
             currentPauseStartedAt = nil
         }
         refreshPublished(now: now)
+        // 最後一次 checkpoint 以「自結束時刻起暫停」寫入：儲存失敗後復原時，停機時間不計入移動時間
+        phase                 = .paused
+        currentPauseStartedAt = now
+        writeCheckpoint(now: now)
+        currentPauseStartedAt = nil
         let elapsed = max(0, now.timeIntervalSince(startedAt))
         let summary = makeSummary(endedAt: now, elapsed: elapsed)
         phase = .idle
@@ -197,10 +269,40 @@ final class CyclingSessionController: ObservableObject {
         return summary
     }
 
+    /// 放棄：停止播報、清除 checkpoint 並重置場次狀態
     func discard() {
         stopAnnouncements()
         phase = .idle
+        clearCheckpoint()
         resetSessionState(preferences: preferences)
+    }
+
+    func clearCheckpoint() {
+        checkpointStore.clear()
+    }
+
+    // MARK: - Workout
+
+    /// 跳過目前課表段（跳最後一段 = 課表完成）。暫停中亦可操作。
+    func skipWorkoutSegment(now: Date) {
+        guard isActive, var engine = workoutEngine, !engine.isFinished else { return }
+        let events = engine.skip(movingSec: movingDuration(at: now),
+                                 totalDistanceMeters: pipeline.rawDistanceMeters)
+        workoutEngine = engine
+        announceWorkout(events, isStart: false)
+        refreshWorkoutProgress(now: now)
+        writeCheckpoint(now: now)
+    }
+
+    /// 提前結束課表（場次繼續記錄）
+    func endWorkoutEarly(now: Date) {
+        guard isActive, var engine = workoutEngine, !engine.isFinished else { return }
+        let events = engine.endEarly(movingSec: movingDuration(at: now),
+                                     totalDistanceMeters: pipeline.rawDistanceMeters)
+        workoutEngine = engine
+        announceWorkout(events, isStart: false)
+        refreshWorkoutProgress(now: now)
+        writeCheckpoint(now: now)
     }
 
     // MARK: - Inputs
@@ -217,6 +319,7 @@ final class CyclingSessionController: ObservableObject {
                 stats.recordSpeed(fix.speedMps, cap: pipeline.config.maxReasonableSpeedMps)
             }
             distanceMeters = pipeline.rawDistanceMeters
+            advanceWorkout(now: now)
         }
         return outcome
     }
@@ -230,6 +333,7 @@ final class CyclingSessionController: ObservableObject {
 
         guard phase == .running else {
             refreshPublished(now: now)
+            writeCheckpointIfDue(now: now)
             return
         }
 
@@ -256,7 +360,9 @@ final class CyclingSessionController: ObservableObject {
         let due = fueling.ingest(movingSec: movingDuration(at: now))
         if !due.isEmpty { announce(.fueling(due)) }
 
+        advanceWorkout(now: now)
         refreshPublished(now: now)
+        writeCheckpointIfDue(now: now)
     }
 
     func acknowledgeGpsGapNotice() {
@@ -304,6 +410,9 @@ final class CyclingSessionController: ObservableObject {
         nextDrinkInSec        = nil
         nextGelInSec          = nil
         gpsGapNoticePending   = false
+        workoutEngine         = nil
+        workoutProgress       = nil
+        schedule              = CheckpointWriteSchedule()
     }
 
     private func refreshPublished(now: Date) {
@@ -326,11 +435,15 @@ final class CyclingSessionController: ObservableObject {
 
         nextDrinkInSec = fueling.remainingSec(.drink, movingSec: moving)
         nextGelInSec   = fueling.remainingSec(.gel, movingSec: moving)
+        refreshWorkoutProgress(now: now)
     }
 
     private func makeSummary(endedAt: Date, elapsed: Double) -> CyclingSessionSummary {
         let npValue = np.normalizedPower
         let hasPower = np.sampleCount > 0
+        // 課表尚未結束時，目前段以實際量記為提前結束
+        let workoutSummary = workoutEngine?.finalSummary(movingSec: max(0, elapsed - pausedAccumulatedSec),
+                                                         totalDistanceMeters: pipeline.rawDistanceMeters)
         return CyclingSessionSummary(
             activityUUID:         activityUUID,
             startedAt:            startedAt,
@@ -349,12 +462,98 @@ final class CyclingSessionController: ObservableObject {
             intensityFactor:      TrainingLoad.intensityFactor(normalizedPower: npValue, ftpWatts: ftpWatts),
             trainingStressScore:  TrainingLoad.trainingStressScore(durationSec: Double(np.sampleCount),
                                                                    normalizedPower: npValue, ftpWatts: ftpWatts),
-            powerSampleSec:       np.sampleCount
+            powerSampleSec:       np.sampleCount,
+            workoutPlanName:      workoutEngine?.planName,
+            workoutSummaryJSON:   workoutSummary?.encodedJSON()
         )
     }
 
     private func announce(_ a: CyclingAnnouncement) {
         onAnnouncement?(a)
+    }
+
+    // MARK: Workout
+
+    /// 僅騎乘中推進（暫停時移動時間凍結且不推進，段落剩餘量不流失）。有事件時立即落盤。
+    private func advanceWorkout(now: Date) {
+        guard phase == .running, var engine = workoutEngine, !engine.isFinished else { return }
+        let events = engine.advance(movingSec: movingDuration(at: now),
+                                    totalDistanceMeters: pipeline.rawDistanceMeters)
+        workoutEngine = engine
+        guard !events.isEmpty else { return }
+        announceWorkout(events, isStart: false)
+        refreshWorkoutProgress(now: now)
+        writeCheckpoint(now: now)
+    }
+
+    /// 引擎事件轉播報。一次跨越多段時只播最後進入的段落；課表完成 / 提前結束優先於段落播報。
+    /// 開始時（isStart）若首段為 0 秒立即推進，只播高優先級的段落 / 完成文案，
+    /// 不先播低優先級「開始騎乘」再被打斷。
+    private func announceWorkout(_ events: [WorkoutEngineEvent], isStart: Bool) {
+        guard let engine = workoutEngine else { return }
+        let total = engine.intervals.count
+        if events.contains(.workoutEndedEarly) {
+            announce(.workoutEndedEarly)
+            return
+        }
+        if events.contains(.workoutCompleted) {
+            announce(.workoutCompleted)
+            return
+        }
+        let lastStarted = events.reversed().compactMap { event -> Int? in
+            if case let .segmentStarted(index) = event { return index }
+            return nil
+        }.first
+        guard let index = lastStarted, engine.intervals.indices.contains(index) else {
+            if isStart { announce(.start) }
+            return
+        }
+        let interval = engine.intervals[index]
+        if isStart && index == 0 {
+            announce(.workoutStarted(total: total, first: interval))
+        } else {
+            announce(.workoutSegment(index: index + 1, total: total, interval: interval))
+        }
+    }
+
+    private func refreshWorkoutProgress(now: Date) {
+        guard let engine = workoutEngine else {
+            if workoutProgress != nil { workoutProgress = nil }
+            return
+        }
+        let p = engine.progress(movingSec: movingDuration(at: now),
+                                totalDistanceMeters: pipeline.rawDistanceMeters)
+        if p != workoutProgress { workoutProgress = p }
+    }
+
+    // MARK: Checkpoint
+
+    private func makeCheckpoint(now: Date) -> CyclingSessionCheckpoint {
+        var cp = CyclingSessionCheckpoint(activityUUID: activityUUID,
+                                          startedAt: startedAt,
+                                          state: phase == .paused ? .paused : .running)
+        cp.movingDurationSec    = movingDuration(at: now)
+        cp.pausedAccumulatedSec = pausedAccumulatedSec
+        cp.distanceMeters       = pipeline.rawDistanceMeters
+        cp.workoutState         = workoutEngine?.snapshot
+        cp.sessionStats         = stats
+        cp.gpsGapTotalSec       = pipeline.gpsGapTotalSec
+        return cp
+    }
+
+    private func writeCheckpoint(now: Date) {
+        guard isActive else { return }
+        do {
+            try checkpointStore.save(makeCheckpoint(now: now), now: now)
+            schedule.markWritten(at: now)
+        } catch {
+            // encode 失敗時保留舊 checkpoint；下一個 tick 會再嘗試
+            print("Cycling checkpoint write failed: \(error.localizedDescription)")
+        }
+    }
+
+    private func writeCheckpointIfDue(now: Date) {
+        if schedule.isDue(now: now) { writeCheckpoint(now: now) }
     }
 
     private func stopAnnouncements() {

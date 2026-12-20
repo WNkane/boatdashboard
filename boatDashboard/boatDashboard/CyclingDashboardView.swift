@@ -53,6 +53,10 @@ struct CyclingDashboardView: View {
     @EnvironmentObject var session: CyclingSessionController
     @EnvironmentObject var sportSettings: SportSettingsStore
     @Binding var currentRoute: AppRoute
+    /// 從課表清單帶入的課表（待機可移除的副本）；只在「開始騎乘」時傳給控制器。
+    /// 已有進行中場次或走 checkpoint 復原流程時不套用（不覆寫進行中 / 復原場次的課表狀態）。
+    /// 待機時可移除，移除後即為自由騎；場次進行中不顯示待機卡，無法移除。
+    @State private var workoutPlan: WorkoutPlan?
 
     @State private var showHRPicker = false
     @State private var showCadencePicker = false
@@ -61,12 +65,27 @@ struct CyclingDashboardView: View {
     @State private var showEndDialog = false
     @State private var showSavedSheet = false
     @State private var pendingSave: PendingSave?
+    @State private var recovery: CyclingRecovery?
+    /// 「繼續記錄」復原失敗（checkpoint 保留）
+    @State private var resumeFailed = false
 
-    /// 儲存失敗時保留結果供重試（公路車未實作 checkpoint，關閉提示即遺失）
+    init(currentRoute: Binding<AppRoute>, workoutPlan: WorkoutPlan? = nil) {
+        self._currentRoute = currentRoute
+        self._workoutPlan  = State(initialValue: workoutPlan)
+    }
+
+    /// 儲存失敗時保留結果供重試。checkpoint 會保留到儲存成功或使用者放棄為止。
     struct PendingSave: Identifiable {
         let id = UUID()
         let points: [PendingDataPoint]
         let summary: CyclingSessionSummary
+    }
+
+    /// 未處理的公路車 checkpoint（上一場未儲存 / 未放棄）
+    struct CyclingRecovery: Identifiable {
+        let id = UUID()
+        /// nil = 資料存在但無法讀取
+        let checkpoint: CyclingSessionCheckpoint?
     }
 
     var body: some View {
@@ -105,7 +124,75 @@ struct CyclingDashboardView: View {
             Alert(title: Text("儲存失敗"),
                   message: Text("紀錄尚未寫入。放棄後將無法復原。"),
                   primaryButton: .default(Text("重試")) { retrySave(pending) },
-                  secondaryButton: .destructive(Text("放棄")))
+                  secondaryButton: .destructive(Text("放棄")) { session.clearCheckpoint() })
+        }
+        .background(
+            // 與儲存失敗提示分開掛載，避免同一 view 上兩個 alert 互相吞掉
+            Color.clear.alert(item: $recovery) { item in
+                recoveryAlert(item)
+            }
+        )
+        .overlay(
+            // 復原失敗提示：獨立掛載；checkpoint 保留，可重試或放棄
+            Color.clear
+                .allowsHitTesting(false)
+                .alert("無法繼續上次的騎乘", isPresented: $resumeFailed) {
+                    Button("重試") { retryResume() }
+                    Button("放棄紀錄", role: .destructive) { CyclingCheckpointStore().clear() }
+                    Button("稍後", role: .cancel) {}
+                } message: {
+                    Text("目前可能有其他運動場次進行中。上次的騎乘紀錄仍保留，可稍後重試或放棄。")
+                }
+        )
+        .onAppear { checkPendingCheckpoint() }
+    }
+
+    // MARK: - Checkpoint recovery
+
+    /// 進入儀表板時：未在騎乘中且有未處理的 checkpoint → 提示「繼續記錄 / 放棄」（不覆寫）
+    private func checkPendingCheckpoint() {
+        guard !session.isActive, !locationManager.isRiding else { return }
+        let store = CyclingCheckpointStore()
+        guard store.hasStoredData else { return }
+        recovery = CyclingRecovery(checkpoint: store.load())
+    }
+
+    private func recoveryAlert(_ item: CyclingRecovery) -> Alert {
+        guard let cp = item.checkpoint else {
+            return Alert(title: Text("無法讀取上次的騎乘紀錄"),
+                         message: Text("上次未完成的騎乘資料已損毀，無法復原。清除後才能開始新的騎乘。"),
+                         primaryButton: .destructive(Text("清除")) { CyclingCheckpointStore().clear() },
+                         secondaryButton: .cancel(Text("稍後")))
+        }
+        let fmt = DateFormatter()
+        fmt.dateStyle = .medium
+        fmt.timeStyle = .short
+        fmt.locale = Locale(identifier: "zh_TW")
+        var message = "開始於 \(fmt.string(from: cp.startedAt))，距離 \(RunFormat.km(cp.distanceMeters)) km，"
+            + "移動時間 \(RunFormat.duration(cp.movingDurationSec))。"
+        if let name = cp.workoutState?.plan.planName {
+            message += "\n課表「\(name)」將接續目前段落。"
+        }
+        message += "\n繼續後為暫停狀態；功率統計（NP / TSS）從復原時重新累計。"
+        return Alert(title: Text("發現未完成的騎乘"),
+                     message: Text(message),
+                     primaryButton: .default(Text("繼續記錄")) { resumeFromCheckpoint(cp) },
+                     secondaryButton: .destructive(Text("放棄")) { CyclingCheckpointStore().clear() })
+    }
+
+    /// 復原失敗（例如有其他運動場次進行中）時不清 checkpoint，提示使用者可重試或放棄
+    private func resumeFromCheckpoint(_ cp: CyclingSessionCheckpoint) {
+        guard !locationManager.resumeCycling(from: cp, preferences: sportSettings.cycling) else { return }
+        // 等復原提示收起後再顯示，避免連續 alert 被吞掉
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.4) { resumeFailed = true }
+    }
+
+    /// 重試：重新讀取 checkpoint 後再走一次復原提示
+    private func retryResume() {
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.4) {
+            let store = CyclingCheckpointStore()
+            guard store.hasStoredData else { return }
+            recovery = CyclingRecovery(checkpoint: store.load())
         }
     }
 
@@ -149,6 +236,13 @@ struct CyclingDashboardView: View {
     private var standbyContent: some View {
         ScrollView {
             VStack(spacing: 16) {
+                if let plan = workoutPlan {
+                    WorkoutPlanStandbyCard(plan: plan, dashboardMode: .roadCycling) {
+                        // 只在待機（無進行中場次）可移除
+                        if !session.isActive { workoutPlan = nil }
+                    }
+                }
+
                 VStack(alignment: .leading, spacing: 10) {
                     Label("感測器", systemImage: "sensor.fill")
                         .font(.caption.bold()).foregroundStyle(.green)
@@ -234,6 +328,13 @@ struct CyclingDashboardView: View {
                     }
                     .padding(10)
                     .background(RoundedRectangle(cornerRadius: 10).fill(Color.yellow))
+                }
+
+                if let progress = session.workoutProgress {
+                    WorkoutProgressView(progress: progress,
+                                        isSessionActive: session.isActive,
+                                        onSkip: { session.skipWorkoutSegment(now: Date()) },
+                                        onEndEarly: { session.endWorkoutEarly(now: Date()) })
                 }
 
                 // 計時
@@ -418,7 +519,18 @@ struct CyclingDashboardView: View {
     // MARK: - Actions
 
     private func startRide() {
-        locationManager.startCycling(preferences: sportSettings.cycling)
+        // 開始前檢查是否有未處理的 checkpoint，避免覆寫未保存紀錄
+        let store = CyclingCheckpointStore()
+        if store.hasStoredData {
+            recovery = CyclingRecovery(checkpoint: store.load())
+            return
+        }
+        // 課表只在新場次套用；模式不符的課表由控制器忽略
+        if !locationManager.startCycling(preferences: sportSettings.cycling, workoutPlan: workoutPlan),
+           store.hasStoredData {
+            // 檢查後到啟動前出現 checkpoint：改走復原提示，不覆寫
+            recovery = CyclingRecovery(checkpoint: store.load())
+        }
     }
 
     private func finishAndSave() {
@@ -433,6 +545,8 @@ struct CyclingDashboardView: View {
 
     private func save(_ pending: PendingSave) {
         if dataStore.saveCyclingActivity(points: pending.points, summary: pending.summary) {
+            // 先持久化再清 checkpoint（比照跑步）
+            session.clearCheckpoint()
             showSavedSheet = true
         } else {
             pendingSave = PendingSave(points: pending.points, summary: pending.summary)

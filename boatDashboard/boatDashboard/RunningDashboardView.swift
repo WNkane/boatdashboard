@@ -11,6 +11,15 @@ struct RunningDashboardView: View {
     @EnvironmentObject var sportSettings: SportSettingsStore
     @EnvironmentObject var fuelingStore: FuelingPlanStore
     @Binding var currentRoute: AppRoute
+    /// 從課表清單帶入的課表（待機可移除的副本）；只在「開始跑步」時傳給控制器。
+    /// 已有進行中場次或走復原流程時不套用（不覆寫進行中 / 復原場次的課表狀態）。
+    /// 待機時可移除，移除後即為自由跑；場次進行中不顯示待機卡，無法移除。
+    @State private var workoutPlan: WorkoutPlan?
+
+    init(currentRoute: Binding<AppRoute>, workoutPlan: WorkoutPlan? = nil) {
+        self._currentRoute = currentRoute
+        self._workoutPlan  = State(initialValue: workoutPlan)
+    }
 
     @State private var showHRPicker = false
     @State private var showEndDialog = false
@@ -141,6 +150,13 @@ struct RunningDashboardView: View {
     private var standbyContent: some View {
         ScrollView {
             VStack(spacing: 16) {
+                if let plan = workoutPlan {
+                    WorkoutPlanStandbyCard(plan: plan, dashboardMode: .running) {
+                        // 只在待機（無進行中場次）可移除
+                        if !session.isActive { workoutPlan = nil }
+                    }
+                }
+
                 VStack(alignment: .leading, spacing: 10) {
                     Label("補給計畫", systemImage: "drop.fill")
                         .font(.caption.bold()).foregroundStyle(.orange)
@@ -234,6 +250,13 @@ struct RunningDashboardView: View {
                     }
                     .padding(10)
                     .background(RoundedRectangle(cornerRadius: 10).fill(Color.yellow))
+                }
+
+                if let progress = session.workoutProgress {
+                    WorkoutProgressView(progress: progress,
+                                        isSessionActive: session.isActive,
+                                        onSkip: { session.skipWorkoutSegment(now: Date()) },
+                                        onEndEarly: { session.endWorkoutEarly(now: Date()) })
                 }
 
                 // 計時
@@ -463,7 +486,9 @@ struct RunningDashboardView: View {
             sportSettings.running.selectedFuelingPlanID = nil
             plan = nil
         }
-        if !locationManager.startRun(plan: plan, preferences: sportSettings.running) {
+        // 課表只在新場次套用；模式不符的課表由控制器忽略
+        if !locationManager.startRun(plan: plan, preferences: sportSettings.running,
+                                     workoutPlan: workoutPlan) {
             // 檢查後到啟動前出現 checkpoint（或已有進行中場次）：改走復原提示，不覆寫
             let latest = SessionCheckpointStore().recoveryDecision()
             if latest != .none { recoveryDecision = latest }

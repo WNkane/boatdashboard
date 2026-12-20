@@ -64,6 +64,9 @@ struct RunningSessionSummary: Equatable {
     var maxHeartRate: Int
     /// GPX 路線投影 Shadow 統計（`RouteShadowSummary` JSON）；計畫未附路線時為 nil
     var routeShadowSummaryJSON: Data? = nil
+    /// 依課表執行時的課表名稱與執行摘要（`WorkoutExecutionSummary` JSON）；未依課表執行為 nil
+    var workoutPlanName: String? = nil
+    var workoutSummaryJSON: Data? = nil
 
     /// 由 checkpoint 補結案（「結束並儲存目前進度」/「補結案封存」）
     static func fromCheckpoint(_ cp: ActiveSessionCheckpoint, now: Date) -> RunningSessionSummary {
@@ -71,6 +74,12 @@ struct RunningSessionSummary: Equatable {
         let end   = max(cp.lastCheckpointAt, cp.startedAt)
         let stats = cp.sessionStats ?? RunningSessionStats()
         let distance = cp.effectiveDistanceMeters
+        // 課表：以 checkpoint 當下的進度結案（未結束的目前段記為提前結束）
+        let workout = cp.workoutState.flatMap { WorkoutIntervalEngine(snapshot: $0) }
+        let workoutSummary = workout.map {
+            $0.finalSummary(movingSec: $0.snapshot.lastMovingSec,
+                            totalDistanceMeters: $0.snapshot.lastDistanceMeters)
+        }
         return RunningSessionSummary(
             activityUUID:              cp.activityUUID,
             startedAt:                 cp.startedAt,
@@ -89,7 +98,9 @@ struct RunningSessionSummary: Equatable {
             maxSpeedKmh:               stats.maxSpeedKmh,
             averageHeartRate:          stats.averageHeartRate,
             maxHeartRate:              stats.maxHeartRate,
-            routeShadowSummaryJSON:    cp.routeShadowState.flatMap { $0.summary.encodedJSON() }
+            routeShadowSummaryJSON:    cp.routeShadowState.flatMap { $0.summary.encodedJSON() },
+            workoutPlanName:           workout?.planName,
+            workoutSummaryJSON:        workoutSummary?.encodedJSON()
         )
     }
 }
@@ -143,6 +154,8 @@ final class RunningSessionController: ObservableObject {
     @Published private(set) var isHighHeartRateSustained = false
     @Published private(set) var fuelingPlan: FuelingPlan?
     @Published private(set) var highHRThresholdBpm: Int = RunningPreferences.defaultHighHRThresholdBpm
+    /// 課表進度；nil = 本場未依課表執行
+    @Published private(set) var workoutProgress: WorkoutProgress?
     /// 靜音：切到 true 時立即停止目前播報並清空佇列（不會為此初始化語音引擎）
     @Published var isMuted = false {
         didSet { if isMuted && !oldValue { stopAnnouncements() } }
@@ -177,6 +190,10 @@ final class RunningSessionController: ObservableObject {
     /// GPX 路線投影（Shadow）：只記錄，不得影響水站 / 校正 / 報時 / UI 主距離
     private var routeEngine: RouteProjectionEngine?
     private(set) var routeShadowSummary: RouteShadowSummary?
+
+    /// 課表間歇引擎。距離段以距離管線的 rawDistance 計算（不含里程牌校正 offset），
+    /// 避免校正 / Undo 的距離跳變誤觸發換段。
+    private(set) var workoutEngine: WorkoutIntervalEngine?
     /// 目前路線投影距離（公尺，已乘 scaleFactor）；計畫未附可用路線時為 nil。刻意不 `@Published`，不驅動 UI
     var routeShadowDistanceMeters: Double? { routeEngine?.distanceMeters }
     var routeShadowMode: RouteMatchMode? { routeEngine?.mode }
@@ -226,8 +243,11 @@ final class RunningSessionController: ObservableObject {
     var hasPendingCheckpoint: Bool { checkpointStore.hasStoredData }
 
     /// 開始新場次。已在進行中，或存在未處理的 checkpoint（避免覆寫未保存紀錄）時回傳 false 且不變更狀態。
+    /// - Parameter workoutPlan: 依課表執行（間歇段落切換與語音）。課表所屬模式不是跑步時忽略課表：
+    ///   場次照常開始，但不執行其他模式的課表（避免把龍舟 / 公路車課表套到跑步上）。
     @discardableResult
-    func start(plan: FuelingPlan?, preferences: RunningPreferences, now: Date) -> Bool {
+    func start(plan: FuelingPlan?, preferences: RunningPreferences, now: Date,
+               workoutPlan: WorkoutPlan? = nil) -> Bool {
         guard !isActive, !checkpointStore.hasStoredData else { return false }
         resetSessionState(preferences: preferences)
         activityUUID          = UUID()
@@ -237,10 +257,26 @@ final class RunningSessionController: ObservableObject {
         planSnapshotJSON      = plan?.snapshotJSON()
         aidEngine             = runPlan.map { AidStationAlertEngine(plan: $0) }
         setUpRouteShadow(plan: plan, restored: nil)
+        // 模式不符（含舊資料 nil = 龍舟）的課表不執行
+        workoutEngine         = workoutPlan
+            .flatMap { p -> WorkoutPlan? in p.sportMode == .running ? p : nil }
+            .flatMap { p -> WorkoutIntervalEngine? in
+                WorkoutIntervalEngine(plan: p, movingSec: 0, totalDistanceMeters: 0)
+            }
         phase                 = .running
+        var workoutEvents: [WorkoutEngineEvent] = []
+        if var engine = workoutEngine {
+            workoutEvents = engine.begin()
+            workoutEngine = engine
+        }
         refreshPublished(now: now)
         writeCheckpoint(now: now)
-        announce(.start)
+        if workoutEngine != nil {
+            // 合併「開始跑步」與第 1 段（避免高優先級段落播報打斷低優先級開始播報）
+            announceWorkout(workoutEvents, isStart: true)
+        } else {
+            announce(.start)
+        }
         return true
     }
 
@@ -272,6 +308,12 @@ final class RunningSessionController: ObservableObject {
         drift           = CardiacDriftTracker(targetPaceSecPerKm: preferences.targetPaceSecPerKm,
                                               restored: cp.cardiacDriftBaseline)
         stats           = cp.sessionStats ?? RunningSessionStats()
+        // 課表：由 checkpoint 錨點接續同一段（快照內容不合法時捨棄課表，場次照常復原）。restore 本身不播段落。
+        // 注意：checkpoint 狀態為 .running（崩潰時正在跑）時，依既有決策停機時間計入移動時間
+        // （movingDuration = 經過時間 − 暫停累計，停機期間不算暫停），課表進度也隨之推進：
+        // 復原後第一個 tick 可能一次跨越一或多段，並照常播報最後進入的段落 / 課表完成。
+        // 狀態為 .paused 時移動時間凍結，接續同一段的剩餘量。
+        workoutEngine   = cp.workoutState.flatMap { WorkoutIntervalEngine(snapshot: $0) }
         phase           = cp.state == .running ? .running : .paused
         if phase == .paused && currentPauseStartedAt == nil { currentPauseStartedAt = cp.lastCheckpointAt }
         // 復原後不補播已越過的整數公里；單圈起點沿用 checkpoint，停機造成距離缺口時標記不可靠
@@ -331,6 +373,9 @@ final class RunningSessionController: ObservableObject {
         writeCheckpoint(now: now)
         currentPauseStartedAt = nil
         let elapsed = max(0, now.timeIntervalSince(startedAt))
+        // 課表尚未結束時，目前段以實際量記為提前結束
+        let workoutSummary = workoutEngine?.finalSummary(movingSec: movingDurationSec,
+                                                         totalDistanceMeters: pipeline.rawDistanceMeters)
         let summary = RunningSessionSummary(
             activityUUID:              activityUUID,
             startedAt:                 startedAt,
@@ -348,7 +393,9 @@ final class RunningSessionController: ObservableObject {
             maxSpeedKmh:               stats.maxSpeedKmh,
             averageHeartRate:          stats.averageHeartRate,
             maxHeartRate:              stats.maxHeartRate,
-            routeShadowSummaryJSON:    routeShadowSummary?.encodedJSON()
+            routeShadowSummaryJSON:    routeShadowSummary?.encodedJSON(),
+            workoutPlanName:           workoutEngine?.planName,
+            workoutSummaryJSON:        workoutSummary?.encodedJSON()
         )
         phase = .idle
         clearTransientFlags()
@@ -389,6 +436,7 @@ final class RunningSessionController: ObservableObject {
             }
             evaluateAidStations(now: now)
             refreshDistance()
+            advanceWorkout(now: now)
         }
         return outcome
     }
@@ -458,6 +506,7 @@ final class RunningSessionController: ObservableObject {
         }
 
         announceKmSplitIfNeeded(moving: moving)
+        advanceWorkout(now: now)
         refreshPublished(now: now)
         writeCheckpointIfDue(now: now)
     }
@@ -465,6 +514,30 @@ final class RunningSessionController: ObservableObject {
     func acknowledgeGpsGapNotice() {
         pipeline.acknowledgeGapNotice()
         gpsGapNoticePending = false
+    }
+
+    // MARK: - Workout
+
+    /// 跳過目前課表段（跳最後一段 = 課表完成）。暫停中亦可操作（移動時間凍結，不影響下一段剩餘量）。
+    func skipWorkoutSegment(now: Date) {
+        guard isActive, var engine = workoutEngine, !engine.isFinished else { return }
+        let events = engine.skip(movingSec: movingDuration(at: now),
+                                 totalDistanceMeters: pipeline.rawDistanceMeters)
+        workoutEngine = engine
+        announceWorkout(events, isStart: false)
+        refreshWorkoutProgress(now: now)
+        writeCheckpoint(now: now)
+    }
+
+    /// 提前結束課表（場次繼續記錄）
+    func endWorkoutEarly(now: Date) {
+        guard isActive, var engine = workoutEngine, !engine.isFinished else { return }
+        let events = engine.endEarly(movingSec: movingDuration(at: now),
+                                     totalDistanceMeters: pipeline.rawDistanceMeters)
+        workoutEngine = engine
+        announceWorkout(events, isStart: false)
+        refreshWorkoutProgress(now: now)
+        writeCheckpoint(now: now)
     }
 
     // MARK: - Calibration
@@ -651,6 +724,8 @@ final class RunningSessionController: ObservableObject {
         averagePaceSecPerKm     = nil
         nextStation             = nil
         stationStates           = [:]
+        workoutEngine           = nil
+        workoutProgress         = nil
     }
 
     /// 心率警報暫態（暫停 / 繼續 / 心率斷線時重設）
@@ -758,6 +833,60 @@ final class RunningSessionController: ObservableObject {
         onAnnouncement?(a)
     }
 
+    // MARK: Workout
+
+    /// 僅跑步中推進（暫停時移動時間凍結且不推進，段落剩餘量不流失）。有事件時立即落盤。
+    private func advanceWorkout(now: Date) {
+        guard phase == .running, var engine = workoutEngine, !engine.isFinished else { return }
+        let events = engine.advance(movingSec: movingDuration(at: now),
+                                    totalDistanceMeters: pipeline.rawDistanceMeters)
+        workoutEngine = engine
+        guard !events.isEmpty else { return }
+        announceWorkout(events, isStart: false)
+        refreshWorkoutProgress(now: now)
+        writeCheckpoint(now: now)
+    }
+
+    /// 引擎事件轉播報。一次跨越多段時只播最後進入的段落；課表完成 / 提前結束優先於段落播報。
+    /// 開始時（isStart）若首段為 0 秒立即推進，只播高優先級的段落 / 完成文案，
+    /// 不先播低優先級「開始跑步」再被打斷。
+    private func announceWorkout(_ events: [WorkoutEngineEvent], isStart: Bool) {
+        guard let engine = workoutEngine else { return }
+        let total = engine.intervals.count
+        if events.contains(.workoutEndedEarly) {
+            announce(.workoutEndedEarly)
+            return
+        }
+        if events.contains(.workoutCompleted) {
+            announce(.workoutCompleted)
+            return
+        }
+        let lastStarted = events.reversed().compactMap { event -> Int? in
+            if case let .segmentStarted(index) = event { return index }
+            return nil
+        }.first
+        guard let index = lastStarted, engine.intervals.indices.contains(index) else {
+            if isStart { announce(.start) }
+            return
+        }
+        let interval = engine.intervals[index]
+        if isStart && index == 0 {
+            announce(.workoutStarted(total: total, first: interval))
+        } else {
+            announce(.workoutSegment(index: index + 1, total: total, interval: interval))
+        }
+    }
+
+    private func refreshWorkoutProgress(now: Date) {
+        guard let engine = workoutEngine else {
+            if workoutProgress != nil { workoutProgress = nil }
+            return
+        }
+        let p = engine.progress(movingSec: movingDuration(at: now),
+                                totalDistanceMeters: pipeline.rawDistanceMeters)
+        if p != workoutProgress { workoutProgress = p }
+    }
+
     private func stopAnnouncements() {
         onStopAnnouncements?()
     }
@@ -803,6 +932,7 @@ final class RunningSessionController: ObservableObject {
         averagePaceSecPerKm = (eff > 50 && movingDurationSec > 0) ? movingDurationSec / (eff / 1000) : nil
 
         refreshStations(now: now)
+        refreshWorkoutProgress(now: now)
         let newUndo = calibrator.pendingUndo.flatMap {
             DistanceCalibrator.isUndoWindowOpen($0, now: now) ? $0.expiresAt : nil
         }
@@ -833,6 +963,7 @@ final class RunningSessionController: ObservableObject {
         if let engine = routeEngine, let summary = routeShadowSummary {
             cp.routeShadowState = RouteShadowCheckpointState(engine: engine.persistedState, summary: summary)
         }
+        cp.workoutState              = workoutEngine?.snapshot
         return cp
     }
 

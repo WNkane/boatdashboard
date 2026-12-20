@@ -133,9 +133,11 @@ class DataStore: ObservableObject {
             maxCadence:          maxCadence,
             averageHeartRate:    summary.averageHeartRate,
             maxHeartRate:        summary.maxHeartRate,
-            workoutName:         summary.fuelingPlanName
+            // 依課表執行時以課表名稱為準；否則沿用補給計畫名稱（既有行為）
+            workoutName:         summary.workoutPlanName ?? summary.fuelingPlanName
         )
         activity.sportModeRaw              = SportMode.running.rawValue
+        activity.workoutSummaryJSON        = summary.workoutSummaryJSON
         activity.movingDurationSec         = summary.movingDurationSec
         activity.gpsGapTotalSec            = summary.gpsGapTotalSec
         activity.calibrationEventsJSON     = summary.calibrationEventsJSON
@@ -221,9 +223,10 @@ class DataStore: ObservableObject {
             maxCadence:          maxCadence,
             averageHeartRate:    summary.averageHeartRate,
             maxHeartRate:        summary.maxHeartRate,
-            workoutName:         nil
+            workoutName:         summary.workoutPlanName
         )
         activity.sportModeRaw         = SportMode.roadCycling.rawValue
+        activity.workoutSummaryJSON   = summary.workoutSummaryJSON
         activity.movingDurationSec    = summary.movingDurationSec
         activity.gpsGapTotalSec       = summary.gpsGapTotalSec
         activity.averagePowerWatts    = summary.averagePowerWatts

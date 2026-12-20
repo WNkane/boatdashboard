@@ -9,13 +9,15 @@ enum AppRoute: Equatable {
     case records
     case live(WorkoutPlan?)
     /// 跑步儀表板（待機 + 運動中）。獨立 route 不與龍舟 `.live` / `.dashboard` 共用，確保龍舟畫面零回歸。
-    case runningLive
+    /// 帶課表時於開始跑步時依課表執行；nil = 不依課表
+    case runningLive(WorkoutPlan?)
     /// 賽事補給與水站
     case fuelingPlans
     /// 跑步設定（高心率門檻、每公里報時）
     case settings
     /// 公路車儀表板（待機 + 騎乘中）。獨立 route，不影響龍舟 / 跑步畫面。
-    case cyclingLive
+    /// 帶課表時於開始騎乘時依課表執行；nil = 不依課表
+    case cyclingLive(WorkoutPlan?)
     /// 公路車設定（FTP、超功率警戒、定時補給）
     case cyclingSettings
 }
@@ -50,7 +52,7 @@ struct AppView: View {
         }
         .checkpointRecoveryPrompt($recoveryDecision) {
             // 復原成功：運動模式已由提示同步為跑步，再切到跑步儀表板
-            currentRoute = .runningLive
+            currentRoute = .runningLive(nil)
         }
         .environmentObject(dataStore)
         .environmentObject(dataStore.locationManager)
@@ -110,8 +112,8 @@ struct AppView: View {
     private var routeView: some View {
         switch currentRoute {
         case .dashboard:
-            DashboardHomeView(onOpenRunning: { currentRoute = .runningLive },
-                              onOpenCycling: { currentRoute = .cyclingLive })
+            DashboardHomeView(onOpenRunning: { currentRoute = .runningLive(nil) },
+                              onOpenCycling: { currentRoute = .cyclingLive(nil) })
         case .workout:
             WorkoutListView(currentRoute: $currentRoute)
         case .records:
@@ -119,15 +121,15 @@ struct AppView: View {
         case .live(let plan):
             LiveDashboardView(currentRoute: $currentRoute, workoutPlan: plan)
                 .toolbar(.hidden, for: .navigationBar)
-        case .runningLive:
-            RunningDashboardView(currentRoute: $currentRoute)
+        case .runningLive(let plan):
+            RunningDashboardView(currentRoute: $currentRoute, workoutPlan: plan)
                 .toolbar(.hidden, for: .navigationBar)
         case .fuelingPlans:
             FuelingPlanListView()
         case .settings:
             RunningSettingsView()
-        case .cyclingLive:
-            CyclingDashboardView(currentRoute: $currentRoute)
+        case .cyclingLive(let plan):
+            CyclingDashboardView(currentRoute: $currentRoute, workoutPlan: plan)
                 .toolbar(.hidden, for: .navigationBar)
         case .cyclingSettings:
             CyclingSettingsView()
@@ -150,17 +152,17 @@ struct SideMenuView: View {
         let icon: String
     }
 
-    /// 「開始」與「設定」項目依運動模式切換：龍舟 → `.live(nil)`（既有）；跑步 → `.runningLive`；
-    /// 公路車 → `.cyclingLive` / `.cyclingSettings`
+    /// 「開始」與「設定」項目依運動模式切換：龍舟 → `.live(nil)`（既有）；跑步 → `.runningLive(nil)`；
+    /// 公路車 → `.cyclingLive(nil)` / `.cyclingSettings`
     private var items: [MenuItem] {
         let start: MenuItem
         let settings: MenuItem
         switch sportSettings.sportMode {
         case .running:
-            start    = MenuItem(id: "start", route: .runningLive, title: "開始跑步", icon: "figure.run")
+            start    = MenuItem(id: "start", route: .runningLive(nil), title: "開始跑步", icon: "figure.run")
             settings = MenuItem(id: "settings", route: .settings, title: "跑步設定", icon: "gearshape.fill")
         case .roadCycling:
-            start    = MenuItem(id: "start", route: .cyclingLive, title: "開始騎乘", icon: "bicycle")
+            start    = MenuItem(id: "start", route: .cyclingLive(nil), title: "開始騎乘", icon: "bicycle")
             settings = MenuItem(id: "settings", route: .cyclingSettings, title: "公路車設定", icon: "gearshape.fill")
         case .dragonBoat:
             start    = MenuItem(id: "start", route: .live(nil), title: "開始划槳", icon: "oar.2.crossed")
