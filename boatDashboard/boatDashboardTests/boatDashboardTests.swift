@@ -313,7 +313,7 @@ final class boatDashboardTests: XCTestCase {
         // HeartRateSource is computed: BLE connected → .ble regardless of HK value
         locationManager.healthKitManager.heartRate = 120  // HealthKit has a value
         // Without BLE connected, source should be .appleWatch
-        if case .none = locationManager.hrManager.connectionState {
+        if case .idle = locationManager.hrManager.connectionState {
             XCTAssertEqual(locationManager.heartRateSource, .appleWatch)
         }
     }
