@@ -1,158 +1,84 @@
 import SwiftUI
 
-// MARK: - Dragon Boat Icon
-// Scalable SwiftUI vector icon — works from 20pt to 1024pt
-// Design: dark-gray bg · orange circle · minimal dragon head · 4 nav mini-icons · text label
+// MARK: - App Logo（耐力羅盤，三棲）
+// Scalable SwiftUI vector logo — works from 20pt to 1024pt
+// Design: deep navy bg · three-segment ring（青=龍舟 / 橘=跑步 / 萊姆綠=公路車）
+//         · white checkpoint dots · central aero delta arrow
+// 與 AppIcon（三棲耐力羅盤）同一視覺系統；舊龍頭圖已退役。
 
 struct DragonBoatIcon: View {
     var size: CGFloat = 100
     var showLabel: Bool = true
 
-    private let orange   = Color(red: 1.00, green: 0.60, blue: 0.05)
-    private let bgColor  = Color(red: 0.10, green: 0.10, blue: 0.10)
-    private let headDark = Color(red: 0.09, green: 0.04, blue: 0.00)
+    private let navy   = Color(red: 0.043, green: 0.071, blue: 0.125) // #0B1220
+    private let cyan   = Color(red: 0.000, green: 0.831, blue: 0.910) // #00D4E8 龍舟
+    private let orange = Color(red: 1.000, green: 0.420, blue: 0.169) // #FF6B2B 跑步
+    private let lime   = Color(red: 0.639, green: 0.941, blue: 0.000) // #A3F000 公路車
 
     var body: some View {
         ZStack {
-            // Background
             RoundedRectangle(cornerRadius: size * 0.22)
-                .fill(bgColor)
+                .fill(navy)
 
             Canvas { ctx, sz in
-                let w = sz.width, h = sz.height
+                let w = sz.width
                 let cx = w * 0.50
-                let cy = h * 0.42
-                let r  = w * 0.36
+                let cy = sz.height * (showLabel ? 0.44 : 0.50)
+                let ringR = w * (showLabel ? 0.31 : 0.345)
+                let lineW = w * 0.095
+                let center = CGPoint(x: cx, y: cy)
 
-                // ── 1. Orange circle ────────────────────────────────────
-                ctx.fill(
-                    Path(ellipseIn: CGRect(x: cx - r, y: cy - r, width: r * 2, height: r * 2)),
-                    with: .color(Color(red: 1.00, green: 0.60, blue: 0.05))
-                )
-
-                // ── 2. Dragon head silhouette (dark on orange) ──────────
-                var head = Path()
-                // chin / neck base
-                head.move(to: CGPoint(x: cx - r*0.18, y: cy + r*0.22))
-                // underside of jaw → snout bottom
-                head.addCurve(
-                    to:       CGPoint(x: cx + r*0.62, y: cy + r*0.14),
-                    control1: CGPoint(x: cx + r*0.15, y: cy + r*0.46),
-                    control2: CGPoint(x: cx + r*0.52, y: cy + r*0.34)
-                )
-                // snout right face
-                head.addCurve(
-                    to:       CGPoint(x: cx + r*0.60, y: cy - r*0.26),
-                    control1: CGPoint(x: cx + r*0.84, y: cy + r*0.10),
-                    control2: CGPoint(x: cx + r*0.84, y: cy - r*0.18)
-                )
-                // brow ridge
-                head.addCurve(
-                    to:       CGPoint(x: cx + r*0.15, y: cy - r*0.54),
-                    control1: CGPoint(x: cx + r*0.52, y: cy - r*0.42),
-                    control2: CGPoint(x: cx + r*0.38, y: cy - r*0.60)
-                )
-                // horn: left slope → tip → right slope
-                head.addLine(to: CGPoint(x: cx + r*0.08, y: cy - r*0.60))
-                head.addLine(to: CGPoint(x: cx + r*0.16, y: cy - r*0.97))
-                head.addLine(to: CGPoint(x: cx - r*0.04, y: cy - r*0.62))
-                // back of skull
-                head.addCurve(
-                    to:       CGPoint(x: cx - r*0.42, y: cy - r*0.40),
-                    control1: CGPoint(x: cx - r*0.18, y: cy - r*0.72),
-                    control2: CGPoint(x: cx - r*0.40, y: cy - r*0.64)
-                )
-                // neck back curve → chin
-                head.addCurve(
-                    to:       CGPoint(x: cx - r*0.18, y: cy + r*0.22),
-                    control1: CGPoint(x: cx - r*0.52, y: cy - r*0.16),
-                    control2: CGPoint(x: cx - r*0.48, y: cy + r*0.12)
-                )
-                head.closeSubpath()
-                ctx.fill(head, with: .color(Color(red: 0.09, green: 0.04, blue: 0.00)))
-
-                // eye
-                let eyeR  = r * 0.08
-                let eyePt = CGPoint(x: cx + r*0.30, y: cy - r*0.10)
-                ctx.fill(
-                    Path(ellipseIn: CGRect(x: eyePt.x - eyeR, y: eyePt.y - eyeR,
-                                          width: eyeR * 2, height: eyeR * 2)),
-                    with: .color(Color(red: 1.00, green: 0.60, blue: 0.05))
-                )
-
-                // mane — 3 curved strokes behind head
-                for i in 0 ..< 3 {
-                    let baseY = cy - r*0.30 + CGFloat(i) * r*0.22
-                    var mane = Path()
-                    mane.move(to: CGPoint(x: cx - r*0.38, y: baseY))
-                    mane.addCurve(
-                        to:       CGPoint(x: cx - r*0.68, y: baseY + r*0.12),
-                        control1: CGPoint(x: cx - r*0.48, y: baseY - r*0.06),
-                        control2: CGPoint(x: cx - r*0.60, y: baseY + r*0.04)
-                    )
-                    ctx.stroke(mane,
-                               with: .color(Color(red: 0.09, green: 0.04, blue: 0.00)),
-                               lineWidth: w * 0.028)
+                // ── 三段環（每段 84°，缺口 36°，缺口置於 12 / 4 / 8 點）──
+                // Canvas 角度：0° = 3 點方向，順時針為正
+                let segments: [(start: Double, color: Color)] = [
+                    (start: -192, color: orange), // 左上：跑步
+                    (start: -72,  color: lime),   // 右上：公路車
+                    (start: 48,   color: cyan),   // 底部：龍舟
+                ]
+                for seg in segments {
+                    var arc = Path()
+                    arc.addArc(center: center, radius: ringR,
+                               startAngle: .degrees(seg.start),
+                               endAngle: .degrees(seg.start + 84),
+                               clockwise: false)
+                    ctx.stroke(arc, with: .color(seg.color),
+                               style: StrokeStyle(lineWidth: lineW, lineCap: .round))
                 }
 
-                // ── 3. Four mini-icons (bottom row of circle) ───────────
-                let iconY = cy + r * 0.68
-                let iS    = r * 0.18
-                let white = Color.white.opacity(0.90)
-                let acc   = Color(red: 1.00, green: 0.60, blue: 0.05)
-                let xs    = [cx - r*0.56, cx - r*0.19, cx + r*0.19, cx + r*0.56]
-
-                // [0] Hamburger — 3 horizontal lines
-                for i in 0 ..< 3 {
-                    var l = Path()
-                    let ly = iconY - iS*0.50 + CGFloat(i) * iS*0.50
-                    l.move(to:    CGPoint(x: xs[0] - iS*0.60, y: ly))
-                    l.addLine(to: CGPoint(x: xs[0] + iS*0.60, y: ly))
-                    ctx.stroke(l, with: .color(white), lineWidth: w * 0.016)
+                // ── 缺口白點（補給站 / 隊友節點）：12 / 4 / 8 點 ──
+                for deg in [-90.0, 30.0, 150.0] {
+                    let rad = deg * Double.pi / 180
+                    let p = CGPoint(x: cx + ringR * cos(rad), y: cy + ringR * sin(rad))
+                    let dotR = lineW * 0.30
+                    ctx.fill(Path(ellipseIn: CGRect(x: p.x - dotR, y: p.y - dotR,
+                                                    width: dotR * 2, height: dotR * 2)),
+                             with: .color(.white))
                 }
 
-                // [1] House — triangle roof + wall rect + door cutout
-                var roof = Path()
-                roof.move(to:    CGPoint(x: xs[1],             y: iconY - iS*0.85))
-                roof.addLine(to: CGPoint(x: xs[1] - iS*0.62,  y: iconY - iS*0.10))
-                roof.addLine(to: CGPoint(x: xs[1] + iS*0.62,  y: iconY - iS*0.10))
-                roof.closeSubpath()
-                ctx.fill(roof, with: .color(white))
-                let wall = CGRect(x: xs[1] - iS*0.42, y: iconY - iS*0.10,
-                                  width: iS*0.84, height: iS*0.78)
-                ctx.fill(Path(wall), with: .color(white))
-                let door = CGRect(x: xs[1] - iS*0.18, y: iconY + iS*0.22,
-                                  width: iS*0.36, height: iS*0.46)
-                ctx.fill(Path(door), with: .color(acc))
+                // ── 中央破風箭頭（船首 / GPS 游標 / 領騎）──
+                let aw = w * 0.20   // 半寬
+                let top = cy - w * 0.215
+                let bot = cy + w * 0.195
+                let notch = cy + w * 0.075
+                var left = Path()
+                left.move(to: CGPoint(x: cx, y: top))
+                left.addLine(to: CGPoint(x: cx - aw, y: bot))
+                left.addLine(to: CGPoint(x: cx, y: notch))
+                left.closeSubpath()
+                ctx.fill(left, with: .color(.white))
 
-                // [2] Notebook — rounded rect + 3 ruled lines
-                let nb = CGRect(x: xs[2] - iS*0.52, y: iconY - iS*0.72,
-                                width: iS*1.04, height: iS*1.42)
-                ctx.fill(Path(roundedRect: nb, cornerRadius: iS*0.12), with: .color(white))
-                for i in 0 ..< 3 {
-                    var nl = Path()
-                    let ly2 = iconY - iS*0.38 + CGFloat(i) * iS*0.34
-                    nl.move(to:    CGPoint(x: xs[2] - iS*0.32, y: ly2))
-                    nl.addLine(to: CGPoint(x: xs[2] + iS*0.32, y: ly2))
-                    ctx.stroke(nl, with: .color(acc.opacity(0.85)), lineWidth: w * 0.013)
-                }
-
-                // [3] Bar chart — 4 bars of varying height
-                let barHs: [CGFloat] = [0.50, 0.90, 0.65, 1.00]
-                for (i, bh) in barHs.enumerated() {
-                    let bx  = xs[3] - iS*0.56 + CGFloat(i) * iS*0.38
-                    let bH  = iS * bh
-                    let bR  = CGRect(x: bx, y: iconY + iS*0.10 - bH, width: iS*0.30, height: bH)
-                    ctx.fill(Path(roundedRect: bR, cornerRadius: iS*0.05), with: .color(white))
-                }
+                var right = Path()
+                right.move(to: CGPoint(x: cx, y: top))
+                right.addLine(to: CGPoint(x: cx + aw, y: bot))
+                right.addLine(to: CGPoint(x: cx, y: notch))
+                right.closeSubpath()
+                ctx.fill(right, with: .color(Color(red: 0.839, green: 0.886, blue: 0.941))) // #D6E2F0
             }
-            .padding(size * 0.02)
 
-            // ── "Dragon Boat Pro" text ───────────────────────────────────
             if showLabel {
                 VStack {
                     Spacer()
-                    Text("Dragon Boat Pro")
+                    Text("Endurance Compass")
                         .font(.system(size: size * 0.082, weight: .bold, design: .rounded))
                         .foregroundStyle(.white)
                         .lineLimit(1)
@@ -176,13 +102,13 @@ struct AppIconExportView: View {
 
 // MARK: - Previews
 
-#Preview("Icon — Large") {
+#Preview("Logo — Large") {
     DragonBoatIcon(size: 300)
         .padding()
         .background(Color.gray.opacity(0.15))
 }
 
-#Preview("Icon — Small") {
+#Preview("Logo — Small") {
     HStack(spacing: 16) {
         DragonBoatIcon(size: 80)
         DragonBoatIcon(size: 60, showLabel: false)
@@ -190,9 +116,4 @@ struct AppIconExportView: View {
     }
     .padding()
     .background(Color.black)
-}
-
-#Preview("App Icon Export 1024pt") {
-    AppIconExportView()
-        .frame(width: 1024, height: 1024)
 }
