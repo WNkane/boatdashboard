@@ -159,7 +159,7 @@ final class boatDashboardTests: XCTestCase {
         ctx.insert(newer)
         try ctx.save()
 
-        var desc = FetchDescriptor<DragonBoatActivity>(sortBy: [SortDescriptor(\.startTime, order: .reverse)])
+        let desc = FetchDescriptor<DragonBoatActivity>(sortBy: [SortDescriptor(\.startTime, order: .reverse)])
         let fetched = try ctx.fetch(desc)
         XCTAssertEqual(fetched.count, 2)
         XCTAssertGreaterThan(fetched[0].startTime, fetched[1].startTime)

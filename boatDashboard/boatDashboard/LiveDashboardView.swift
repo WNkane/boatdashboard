@@ -324,7 +324,7 @@ struct LiveDashboardView: View {
         #if canImport(ActivityKit)
         guard let activity = liveActivity else { return }
         Task {
-            await activity.end(dismissalPolicy: .immediate)
+            await activity.end(.init(state: activity.content.state, staleDate: nil), dismissalPolicy: .immediate)
         }
         liveActivity = nil
         #endif
