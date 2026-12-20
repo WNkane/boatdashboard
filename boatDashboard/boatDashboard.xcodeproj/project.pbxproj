@@ -610,9 +610,10 @@
 				DEVELOPMENT_TEAM = 9WDY93MS5V;
 				ENABLE_PREVIEWS = YES;
 				GENERATE_INFOPLIST_FILE = YES;
+				INFOPLIST_KEY_CFBundleDisplayName = "零撞牆";
 				INFOPLIST_KEY_NSBluetoothAlwaysUsageDescription = "需要藍牙以連接 Garmin 手錶讀取即時心率數據。";
-				INFOPLIST_KEY_NSHealthShareUsageDescription = "龍舟訓練儀表板需要讀取您的心率資料，以便在訓練時顯示即時心跳與心率區間。";
-				INFOPLIST_KEY_NSHealthUpdateUsageDescription = "龍舟訓練儀表板不會寫入健康資料。";
+				INFOPLIST_KEY_NSHealthShareUsageDescription = "零撞牆需要讀取您的心率資料，以便在訓練時顯示即時心跳與心率區間。";
+				INFOPLIST_KEY_NSHealthUpdateUsageDescription = "零撞牆不會寫入健康資料。";
 				INFOPLIST_KEY_NSLocationAlwaysAndWhenInUseUsageDescription = "需要持續定位以追蹤划槳路線與計算距離。";
 				INFOPLIST_KEY_NSLocationWhenInUseUsageDescription = "需要存取您的位置以顯示地圖和即時速度資訊。";
 				INFOPLIST_KEY_NSPhotoLibraryAddUsageDescription = "儲存訓練總結截圖至相簿。";
@@ -649,9 +650,10 @@
 				DEVELOPMENT_TEAM = 9WDY93MS5V;
 				ENABLE_PREVIEWS = YES;
 				GENERATE_INFOPLIST_FILE = YES;
+				INFOPLIST_KEY_CFBundleDisplayName = "零撞牆";
 				INFOPLIST_KEY_NSBluetoothAlwaysUsageDescription = "需要藍牙以連接 Garmin 手錶讀取即時心率數據。";
-				INFOPLIST_KEY_NSHealthShareUsageDescription = "龍舟訓練儀表板需要讀取您的心率資料，以便在訓練時顯示即時心跳與心率區間。";
-				INFOPLIST_KEY_NSHealthUpdateUsageDescription = "龍舟訓練儀表板不會寫入健康資料。";
+				INFOPLIST_KEY_NSHealthShareUsageDescription = "零撞牆需要讀取您的心率資料，以便在訓練時顯示即時心跳與心率區間。";
+				INFOPLIST_KEY_NSHealthUpdateUsageDescription = "零撞牆不會寫入健康資料。";
 				INFOPLIST_KEY_NSLocationAlwaysAndWhenInUseUsageDescription = "需要持續定位以追蹤划槳路線與計算距離。";
 				INFOPLIST_KEY_NSLocationWhenInUseUsageDescription = "需要存取您的位置以顯示地圖和即時速度資訊。";
 				INFOPLIST_KEY_NSPhotoLibraryAddUsageDescription = "儲存訓練總結截圖至相簿。";

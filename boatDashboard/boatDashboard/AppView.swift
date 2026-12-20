@@ -183,10 +183,10 @@ struct SideMenuView: View {
                 // App header with DragonBoatIcon
                 VStack(alignment: .leading, spacing: 6) {
                     DragonBoatIcon(size: 64, showLabel: false)
-                    Text("龍舟儀表板")
+                    Text("零撞牆")
                         .font(.title3.bold())
                         .foregroundStyle(.white)
-                    Text("Dragon Boat Pro")
+                    Text("BonkFree")
                         .font(.caption)
                         .foregroundStyle(.gray)
                 }
@@ -240,7 +240,7 @@ struct SideMenuView: View {
 
                 Spacer()
 
-                Text("v1.0  ·  Dragon Boat Pro")
+                Text("v1.0  ·  BonkFree")
                     .font(.caption2)
                     .foregroundStyle(.gray.opacity(0.5))
                     .padding(.horizontal, 24)

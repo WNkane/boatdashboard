@@ -78,7 +78,7 @@ struct DragonBoatIcon: View {
             if showLabel {
                 VStack {
                     Spacer()
-                    Text("Endurance Compass")
+                    Text("BonkFree")
                         .font(.system(size: size * 0.082, weight: .bold, design: .rounded))
                         .foregroundStyle(.white)
                         .lineLimit(1)
