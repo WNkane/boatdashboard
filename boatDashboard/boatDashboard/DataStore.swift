@@ -2,7 +2,8 @@ import Foundation
 import SwiftData
 
 class DataStore: ObservableObject {
-    @Published var workouts: [WorkoutPlan] = []
+    /// 全部模式的課表（畫面請改用 `workoutPlans(for:)` 取得單一模式清單）
+    @Published private(set) var workouts: [WorkoutPlan] = []
     @Published var records: [TrainingRecord] = []
 
     let locationManager = LocationManager()
@@ -10,13 +11,18 @@ class DataStore: ObservableObject {
     // SwiftData context — injected after ModelContainer is available
     var modelContext: ModelContext?
 
-    private let workoutsKey = "savedWorkouts_v3"   // HR-based intervals
     private let recordsKey  = "savedRecords_v2"    // HR fields added
 
+    /// 課表儲存與預設課表種子狀態（UserDefaults）。`workouts` 為其 `plans` 的發布鏡像。
+    private var catalog = WorkoutCatalog()
+    private let workoutDefaults: UserDefaults = .standard
+
     init() {
-        loadWorkouts()
+        catalog  = WorkoutCatalog.loadMigrating(from: workoutDefaults)
+        workouts = catalog.plans
         loadRecords()
-        if workouts.isEmpty { seedDefaultWorkouts() }
+        // 維持既有行為：首次啟動即備妥龍舟預設課表；其他模式於課表頁切到該模式時才種子
+        ensureDefaultWorkouts(for: .dragonBoat)
     }
 
     // MARK: - SwiftData Activity
@@ -259,18 +265,31 @@ class DataStore: ObservableObject {
 
     // MARK: - Workouts
 
+    /// 單一運動模式的課表清單（舊資料無模式標記者歸龍舟）
+    func workoutPlans(for mode: SportMode) -> [WorkoutPlan] {
+        catalog.filteredPlans(for: mode)
+    }
+
+    /// 新增或更新（以 id 比對）。所屬模式由呼叫端建立課表時決定，此處不改動。
     func saveWorkout(_ plan: WorkoutPlan) {
-        if let idx = workouts.firstIndex(where: { $0.id == plan.id }) {
-            workouts[idx] = plan
-        } else {
-            workouts.append(plan)
-        }
-        persist(workouts, key: workoutsKey)
+        catalog.upsert(plan)
+        commitCatalog()
     }
 
     func deleteWorkout(_ plan: WorkoutPlan) {
-        workouts.removeAll { $0.id == plan.id }
-        persist(workouts, key: workoutsKey)
+        catalog.delete(id: plan.id)
+        commitCatalog()
+    }
+
+    /// 該模式尚未種子過時加入預設課表（每個模式僅一次；使用者刪除後不會復活）
+    func ensureDefaultWorkouts(for mode: SportMode) {
+        guard catalog.seedDefaultsIfNeeded(for: mode) else { return }
+        commitCatalog()
+    }
+
+    private func commitCatalog() {
+        catalog.save(to: workoutDefaults)
+        workouts = catalog.plans
     }
 
     // MARK: - Records
@@ -288,22 +307,185 @@ class DataStore: ObservableObject {
         }
     }
 
-    private func loadWorkouts() {
-        guard let data = UserDefaults.standard.data(forKey: workoutsKey),
-              let decoded = try? JSONDecoder().decode([WorkoutPlan].self, from: data)
-        else { return }
-        workouts = decoded
-    }
-
     private func loadRecords() {
         guard let data = UserDefaults.standard.data(forKey: recordsKey),
               let decoded = try? JSONDecoder().decode([TrainingRecord].self, from: data)
         else { return }
         records = decoded
     }
+}
 
-    private func seedDefaultWorkouts() {
-        workouts = [
+// MARK: - Workout Catalog
+
+/// 課表清單與「各模式預設課表是否已種子」的純值型別（可注入 UserDefaults 單元測試）。
+///
+/// - 課表沿用 `savedWorkouts_v3`：`WorkoutPlan` 新欄位皆為 Optional，舊 JSON 可直接解碼，不遞增 key 版本。
+/// - 種子旗標 `seededWorkoutModes_v1`（`[String]` rawValue）：模式一旦種子過就不再加入預設課表，
+///   使用者刪除的預設課表不會復活，也不會重複加入。
+/// - 升級路徑：旗標尚不存在但舊課表成功解碼 → 舊版每次啟動都會確保龍舟預設課表存在，
+///   因此將龍舟視為已種子（即使清單已被清空也不復活）；跑步 / 公路車首次進入課表頁時才種子。
+struct WorkoutCatalog {
+    static let storageKey     = "savedWorkouts_v3"   // HR-based intervals
+    static let seededModesKey = "seededWorkoutModes_v1"
+
+    private(set) var plans: [WorkoutPlan]
+    private(set) var seededModes: Set<SportMode>
+
+    init(plans: [WorkoutPlan] = [], seededModes: Set<SportMode> = []) {
+        self.plans       = plans
+        self.seededModes = seededModes
+    }
+
+    // MARK: Load / Save
+
+    /// 讀取課表與種子旗標；旗標不存在時執行一次升級遷移並寫回旗標。
+    static func loadMigrating(from defaults: UserDefaults) -> WorkoutCatalog {
+        let decoded = defaults.data(forKey: storageKey).flatMap(decodePlans)
+        let seeded: Set<SportMode>
+        if let raw = defaults.stringArray(forKey: seededModesKey) {
+            seeded = Set(raw.compactMap(SportMode.init(rawValue:)))
+        } else {
+            // 解碼失敗（資料損毀）時比照舊版：視為未種子，之後重新種子龍舟並覆寫
+            seeded = decoded != nil ? [.dragonBoat] : []
+            defaults.set(seeded.map(\.rawValue).sorted(), forKey: seededModesKey)
+        }
+        return WorkoutCatalog(plans: decoded ?? [], seededModes: seeded)
+    }
+
+    static func decodePlans(_ data: Data) -> [WorkoutPlan]? {
+        try? JSONDecoder().decode([WorkoutPlan].self, from: data)
+    }
+
+    func save(to defaults: UserDefaults) {
+        if let data = try? JSONEncoder().encode(plans) {
+            defaults.set(data, forKey: Self.storageKey)
+        }
+        defaults.set(seededModes.map(\.rawValue).sorted(), forKey: Self.seededModesKey)
+    }
+
+    // MARK: Query / Mutation
+
+    func filteredPlans(for mode: SportMode) -> [WorkoutPlan] {
+        plans.filter { $0.sportMode == mode }
+    }
+
+    mutating func upsert(_ plan: WorkoutPlan) {
+        if let idx = plans.firstIndex(where: { $0.id == plan.id }) {
+            plans[idx] = plan
+        } else {
+            plans.append(plan)
+        }
+    }
+
+    mutating func delete(id: UUID) {
+        plans.removeAll { $0.id == id }
+    }
+
+    /// 模式未種子過：標記已種子；若該模式目前沒有任何課表才加入預設課表。
+    /// 回傳是否有變更（需持久化）。
+    @discardableResult
+    mutating func seedDefaultsIfNeeded(for mode: SportMode) -> Bool {
+        guard !seededModes.contains(mode) else { return false }
+        seededModes.insert(mode)
+        if filteredPlans(for: mode).isEmpty {
+            plans.append(contentsOf: Self.defaultPlans(for: mode))
+        }
+        return true
+    }
+
+    // MARK: Default Plans
+
+    /// 各模式預設課表。區間僅能表達「時間 + 目標心率」，配速 / 功率 / 踏頻提示寫在名稱與備註。
+    static func defaultPlans(for mode: SportMode) -> [WorkoutPlan] {
+        switch mode {
+        case .dragonBoat:  return dragonBoatDefaults()
+        case .running:     return runningDefaults()
+        case .roadCycling: return roadCyclingDefaults()
+        }
+    }
+
+    private static func runningDefaults() -> [WorkoutPlan] {
+        var intervals400: [WorkoutInterval] = [
+            WorkoutInterval(durationSeconds: 600, targetHeartRate: 125),     // 暖身慢跑 10min  Z2
+        ]
+        for i in 0..<8 {
+            intervals400.append(WorkoutInterval(durationSeconds: 95, targetHeartRate: 172))  // 400m ≈ 95s  Z5
+            if i < 7 {
+                intervals400.append(WorkoutInterval(durationSeconds: 90, targetHeartRate: 120)) // 組間慢跑 90s
+            }
+        }
+        intervals400.append(WorkoutInterval(durationSeconds: 600, targetHeartRate: 118))     // 緩和 10min
+
+        return [
+            WorkoutPlan(name: "400m×8 間歇（3:50–4:00/km）",
+                        intervals: intervals400,
+                        sportMode: .running,
+                        note: "每趟 400m 目標配速 3:50–4:00/km（約 92–96 秒），區間以 95 秒估算；組間慢跑 90 秒。距離請以跑道或手錶圈數為準。"),
+
+            WorkoutPlan(name: "節奏跑 20 分鐘",
+                        intervals: [
+                            WorkoutInterval(durationSeconds: 600,  targetHeartRate: 125), // 暖身 10min  Z2
+                            WorkoutInterval(durationSeconds: 1200, targetHeartRate: 160), // 節奏 20min  Z4
+                            WorkoutInterval(durationSeconds: 600,  targetHeartRate: 118), // 緩和 10min
+                        ],
+                        sportMode: .running,
+                        note: "節奏段配速約比半馬目標配速快 5–10 秒/km（例：半馬 4:58/km → 4:48–4:53/km），吃力但可維持。"),
+
+            WorkoutPlan(name: "輕鬆跑 40 分鐘（Z2）",
+                        intervals: [
+                            WorkoutInterval(durationSeconds: 2400, targetHeartRate: 130), // 40min  Z2
+                        ],
+                        sportMode: .running,
+                        note: "以心率為準，配速約比半馬目標配速慢 60–90 秒/km，可完整對話。"),
+        ]
+    }
+
+    private static func roadCyclingDefaults() -> [WorkoutPlan] {
+        var vo2: [WorkoutInterval] = [
+            WorkoutInterval(durationSeconds: 900, targetHeartRate: 125),      // 暖身 15min
+        ]
+        for i in 0..<5 {
+            vo2.append(WorkoutInterval(durationSeconds: 180, targetHeartRate: 172))           // 3min  106–120% FTP
+            if i < 4 {
+                vo2.append(WorkoutInterval(durationSeconds: 180, targetHeartRate: 118))       // 恢復 3min
+            }
+        }
+        vo2.append(WorkoutInterval(durationSeconds: 600, targetHeartRate: 115))               // 緩和 10min
+
+        return [
+            WorkoutPlan(name: "2×20min FTP（91–100% FTP）",
+                        intervals: [
+                            WorkoutInterval(durationSeconds: 900,  targetHeartRate: 125), // 暖身 15min
+                            WorkoutInterval(durationSeconds: 1200, targetHeartRate: 158), // 20min  91–100% FTP
+                            WorkoutInterval(durationSeconds: 300,  targetHeartRate: 120), // 恢復 5min
+                            WorkoutInterval(durationSeconds: 1200, targetHeartRate: 158), // 20min  91–100% FTP
+                            WorkoutInterval(durationSeconds: 600,  targetHeartRate: 115), // 緩和 10min
+                        ],
+                        sportMode: .roadCycling,
+                        note: "主課 91–100% FTP，踏頻 85–95 rpm；組間 5 分鐘輕踩（< 55% FTP）。功率以公路車設定的 FTP 換算。"),
+
+            WorkoutPlan(name: "VO2max 5×3min（106–120% FTP）",
+                        intervals: vo2,
+                        sportMode: .roadCycling,
+                        note: "每趟 3 分鐘 106–120% FTP，踏頻 95–105 rpm；組間 3 分鐘輕踩（< 55% FTP）。"),
+
+            WorkoutPlan(name: "甜蜜點 3×12min（88–94% FTP）",
+                        intervals: [
+                            WorkoutInterval(durationSeconds: 600, targetHeartRate: 125), // 暖身 10min
+                            WorkoutInterval(durationSeconds: 720, targetHeartRate: 152), // 12min  88–94% FTP
+                            WorkoutInterval(durationSeconds: 240, targetHeartRate: 120), // 恢復 4min
+                            WorkoutInterval(durationSeconds: 720, targetHeartRate: 152), // 12min
+                            WorkoutInterval(durationSeconds: 240, targetHeartRate: 120), // 恢復 4min
+                            WorkoutInterval(durationSeconds: 720, targetHeartRate: 152), // 12min
+                            WorkoutInterval(durationSeconds: 600, targetHeartRate: 115), // 緩和 10min
+                        ],
+                        sportMode: .roadCycling,
+                        note: "主課 88–94% FTP，踏頻 85–95 rpm；組間 4 分鐘輕踩（< 55% FTP）。"),
+        ]
+    }
+
+    private static func dragonBoatDefaults() -> [WorkoutPlan] {
+        [
             // ── 200m 衝刺 (3組) ─────────────────────────────────────────
             // Z1 暖身 → Z5 衝刺30s × 3（中間 Z1 恢復）→ Z1 緩和
             WorkoutPlan(name: "200m 衝刺 (3組)", intervals: [
@@ -314,7 +496,7 @@ class DataStore: ObservableObject {
                 WorkoutInterval(durationSeconds: 120, targetHeartRate: 100), // 恢復 2min  Z1
                 WorkoutInterval(durationSeconds:  30, targetHeartRate: 178), // 衝刺 #3   Z5
                 WorkoutInterval(durationSeconds: 300, targetHeartRate: 108), // 緩和 5min  Z1
-            ]),
+            ], sportMode: .dragonBoat),
 
             // ── 1000m 耐力划 ────────────────────────────────────────────
             // Z1 暖身 → Z3 穩定有氧 → Z4 衝刺收尾 → Z1 緩和
@@ -323,7 +505,7 @@ class DataStore: ObservableObject {
                 WorkoutInterval(durationSeconds: 1200, targetHeartRate: 148), // 穩定 20min  Z3
                 WorkoutInterval(durationSeconds: 300,  targetHeartRate: 163), // 收尾 5min   Z4
                 WorkoutInterval(durationSeconds: 300,  targetHeartRate: 108), // 緩和 5min   Z1
-            ]),
+            ], sportMode: .dragonBoat),
 
             // ── 3-2-1 金字塔訓練 ────────────────────────────────────────
             // 強度逐步上升再下降，訓練乳酸耐受力
@@ -339,8 +521,7 @@ class DataStore: ObservableObject {
                 WorkoutInterval(durationSeconds:  60, targetHeartRate:  95), // 休息 1min
                 WorkoutInterval(durationSeconds: 180, targetHeartRate: 158), // 3min       Z4
                 WorkoutInterval(durationSeconds: 300, targetHeartRate: 108), // 緩和 5min  Z1
-            ]),
+            ], sportMode: .dragonBoat),
         ]
-        persist(workouts, key: workoutsKey)
     }
 }

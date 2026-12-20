@@ -243,7 +243,39 @@ struct WorkoutPlan: Identifiable, Codable, Equatable {
     var id = UUID()
     var name: String
     var intervals: [WorkoutInterval]
+    /// 所屬運動模式 rawValue（JSON key `sportMode`）。
+    /// 舊資料（`savedWorkouts_v3` 無此欄位）解碼為 nil，一律視為龍舟；以 String 儲存而非 `SportMode?`，
+    /// 未來出現未知模式值時只影響該筆的歸屬，不會讓整份課表清單解碼失敗。
+    var sportModeRaw: String?
+    /// 課表備註（配速 / 功率 / 踏頻等區間模型無法表達的提示）。舊資料為 nil。
+    var note: String?
 
+    init(id: UUID = UUID(),
+         name: String,
+         intervals: [WorkoutInterval],
+         sportMode: SportMode? = nil,
+         note: String? = nil) {
+        self.id           = id
+        self.name         = name
+        self.intervals    = intervals
+        self.sportModeRaw = sportMode?.rawValue
+        self.note         = note
+    }
+
+    private enum CodingKeys: String, CodingKey {
+        case id, name, intervals
+        case sportModeRaw = "sportMode"
+        case note
+    }
+
+    /// 運動模式：未標記（舊資料）或無法辨識的值視為龍舟
+    var sportMode: SportMode {
+        get { sportModeRaw.flatMap(SportMode.init(rawValue:)) ?? .dragonBoat }
+        set { sportModeRaw = newValue.rawValue }
+    }
+
+    /// 相等性只比 `id`（既有行為）：課表建立後不會變更所屬模式（編輯器沿用原課表模式），
+    /// 因此 `sportMode` 不納入比較不會造成同 id 不同模式的歧義。
     static func == (lhs: WorkoutPlan, rhs: WorkoutPlan) -> Bool { lhs.id == rhs.id }
 
     var totalDurationSeconds: Int { intervals.reduce(0) { $0 + $1.durationSeconds } }
