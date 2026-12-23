@@ -317,6 +317,7 @@ struct CheckpointRecoveryPrompt: ViewModifier {
         let ok = dataStore.saveRunningActivity(points: [], summary: summary)
         if ok {
             SessionCheckpointStore().clear()
+            locationManager.cleanupOrphanLiveActivities()
         } else {
             saveFailed = true
         }
@@ -325,6 +326,7 @@ struct CheckpointRecoveryPrompt: ViewModifier {
     private func clear() {
         decision = .none
         SessionCheckpointStore().clear()
+        locationManager.cleanupOrphanLiveActivities()
     }
 }
 

@@ -49,6 +49,7 @@ class LocationManager: NSObject, ObservableObject, CLLocationManagerDelegate {
 
     // MARK: - Running session（跑步模式專用；龍舟模式不啟動，isActive 恆為 false）
     let runningSession = RunningSessionController()
+    let runningLiveActivity = RunningLiveActivityManager()
 
     // MARK: - Cycling session（公路車模式專用；其他模式不啟動，isActive 恆為 false）
     let cyclingSession = CyclingSessionController()
@@ -209,24 +210,48 @@ class LocationManager: NSObject, ObservableObject, CLLocationManagerDelegate {
         beginRecording()
         sessionFixNotBefore = now
         mirrorRunningStats()
+        runningLiveActivity.startOrAdopt(
+            sessionID: runningSession.activityUUID.uuidString,
+            planName: runningSession.fuelingPlan?.name,
+            startTime: runningSession.startedAt,
+            snapshot: runningLiveActivitySnapshot(heartRate: validHeartRate(now: now)),
+            now: now
+        )
         #if targetEnvironment(simulator)
         simulatedRunCoordinate = Self.bitanCoordinate
         #endif
     }
 
     func pauseRun() {
-        runningSession.pause(now: Date())
+        guard runningSession.phase == .running else { return }
+        let now = Date()
+        runningSession.pause(now: now)
+        runningLiveActivity.update(
+            snapshot: runningLiveActivitySnapshot(heartRate: validHeartRate(now: now)),
+            now: now,
+            force: true
+        )
     }
 
     func resumeRunAfterPause() {
+        guard runningSession.isPaused else { return }
         previousLocation = nil   // 爬升累計同樣不跨暫停
-        runningSession.resume(now: Date())
+        let now = Date()
+        runningSession.resume(now: now)
+        runningLiveActivity.update(
+            snapshot: runningLiveActivitySnapshot(heartRate: validHeartRate(now: now)),
+            now: now,
+            force: true
+        )
     }
 
     /// 結束跑步：回傳資料點與摘要；checkpoint 由呼叫端於 SwiftData 儲存成功後清除。
     /// 重複呼叫（控制器已非進行中）回傳 nil。
     func finishRun() -> (points: [PendingDataPoint], summary: RunningSessionSummary)? {
-        guard let summary = runningSession.finish(now: Date()) else { return nil }
+        let now = Date()
+        guard let summary = runningSession.finish(now: now) else { return nil }
+        let finalSnapshot = runningLiveActivitySnapshot(summary: summary, heartRate: validHeartRate(now: now))
+        runningLiveActivity.end(finalSnapshot: finalSnapshot, now: now)
         let points = stopRide()
         sessionFixNotBefore = nil
         return (points, summary)
@@ -234,9 +259,52 @@ class LocationManager: NSObject, ObservableObject, CLLocationManagerDelegate {
 
     func discardRun() {
         guard runningSession.isActive else { return }
+        let now = Date()
         runningSession.discard()
+        runningLiveActivity.end(finalSnapshot: nil, now: now)
         _ = stopRide()
         sessionFixNotBefore = nil
+    }
+
+    /// 清理無對應進行中場次的殘留 Live Activity（例如啟動無 checkpoint、或復原提示選儲存/清除後）。
+    func cleanupOrphanLiveActivities(includeDragonBoat: Bool = false) {
+        guard !runningSession.isActive else { return }
+        runningLiveActivity.endAllOrphans(includeDragonBoat: includeDragonBoat && !isRiding)
+    }
+
+    /// 組裝進行中跑步 Live Activity 快照。
+    /// 配速取 `currentPaceSecPerKm ?? averagePaceSecPerKm`：
+    /// `RunningSessionController.refreshPublished` 在暫停時已將 `currentPaceSecPerKm` 清為 nil，
+    /// 故暫停期間鎖屏自動退回顯示全程平均配速（未滿 50 m 則為 `--:--`），不會殘留暫停前瞬間配速。
+    func runningLiveActivitySnapshot(heartRate: Int?) -> RunningLiveActivitySnapshot {
+        RunningLiveActivitySnapshot.make(
+            paceSecPerKm: runningSession.currentPaceSecPerKm ?? runningSession.averagePaceSecPerKm,
+            distanceMeters: runningSession.effectiveDistanceMeters,
+            heartRate: heartRate,
+            nextStationRemainMeters: runningSession.nextStation?.remainMeters,
+            nextStationName: runningSession.nextStation?.station.name,
+            isPaused: runningSession.isPaused,
+            movingDurationSec: runningSession.movingDurationSec
+        )
+    }
+
+    /// 組裝跑步結束前最終 Live Activity 快照（以結案摘要的最終距離與移動時間為準）。
+    func runningLiveActivitySnapshot(
+        summary: RunningSessionSummary,
+        heartRate: Int?
+    ) -> RunningLiveActivitySnapshot {
+        let avgPace: Double? = (summary.effectiveDistanceMeters > 50 && summary.movingDurationSec > 0)
+            ? summary.movingDurationSec / (summary.effectiveDistanceMeters / 1000)
+            : nil
+        return RunningLiveActivitySnapshot.make(
+            paceSecPerKm: avgPace,
+            distanceMeters: summary.effectiveDistanceMeters,
+            heartRate: heartRate,
+            nextStationRemainMeters: runningSession.nextStation?.remainMeters,
+            nextStationName: runningSession.nextStation?.station.name,
+            isPaused: false,
+            movingDurationSec: summary.movingDurationSec
+        )
     }
 
     // MARK: - Cycling session control
@@ -393,6 +461,12 @@ class LocationManager: NSObject, ObservableObject, CLLocationManagerDelegate {
             // 心率統計只在控制器「移動中」累計；暫停期間不累計
             runningSession.tick(now: now, heartRateBpm: runHeartRate, cadenceSpm: cadenceValue)
             mirrorRunningStats()
+            // 暫停期間亦節流更新 Live Activity（例如心率變動），故於 paused early return 前呼叫
+            runningLiveActivity.update(
+                snapshot: runningLiveActivitySnapshot(heartRate: runHeartRate),
+                now: now,
+                force: false
+            )
             // 暫停期間不寫入資料點
             if runningSession.isPaused { return }
             // 路線投影 Shadow（只記錄；無路線為 nil）

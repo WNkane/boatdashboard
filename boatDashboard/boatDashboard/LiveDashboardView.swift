@@ -269,6 +269,8 @@ struct LiveDashboardView: View {
 
     private func startLiveActivity() {
         #if canImport(ActivityKit)
+        // 互斥保險：開始龍舟 Live Activity 前先清理任何殘留的跑步 Live Activity
+        locationManager.runningLiveActivity.endAllOrphans()
         guard ActivityAuthorizationInfo().areActivitiesEnabled else { return }
         let zone = HRZone.zone(for: locationManager.heartRate)
         let initialState = DragonBoatActivityAttributes.ContentState(

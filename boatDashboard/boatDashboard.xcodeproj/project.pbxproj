@@ -64,6 +64,12 @@
 		AA0021002F670002004803AC /* WorkoutIntervalEngineTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = AA0021012F670002004803AC /* WorkoutIntervalEngineTests.swift */; };
 		AA0022002F670002004803AC /* FinishTimeEstimator.swift in Sources */ = {isa = PBXBuildFile; fileRef = AA0022012F670002004803AC /* FinishTimeEstimator.swift */; };
 		AA0023002F670002004803AC /* FinishTimeEstimatorTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = AA0023012F670002004803AC /* FinishTimeEstimatorTests.swift */; };
+		AA0024002F670002004803AC /* LiveActivityAttributes.swift in Sources */ = {isa = PBXBuildFile; fileRef = AA0024012F670002004803AC /* LiveActivityAttributes.swift */; };
+		AA0024022F670002004803AC /* LiveActivityAttributes.swift in Sources */ = {isa = PBXBuildFile; fileRef = AA0024012F670002004803AC /* LiveActivityAttributes.swift */; };
+		AA0025002F670002004803AC /* RunningLiveActivity.swift in Sources */ = {isa = PBXBuildFile; fileRef = AA0025012F670002004803AC /* RunningLiveActivity.swift */; };
+		AA0026002F670002004803AC /* RunningLiveActivityTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = AA0026012F670002004803AC /* RunningLiveActivityTests.swift */; };
+		AA0027002F670002004803AC /* LiveActivityView.swift in Sources */ = {isa = PBXBuildFile; fileRef = AA0027012F670002004803AC /* LiveActivityView.swift */; };
+		AA0028022F670002004803AC /* boatDashboardLiveActivity.appex in Embed App Extensions */ = {isa = PBXBuildFile; fileRef = AA0028012F670002004803AC /* boatDashboardLiveActivity.appex */; settings = {ATTRIBUTES = (RemoveHeadersOnCopy, ); }; };
 /* End PBXBuildFile section */
 
 /* Begin PBXContainerItemProxy section */
@@ -81,7 +87,28 @@
 			remoteGlobalIDString = 5A0EC4962F66FEDD004803AC;
 			remoteInfo = boatDashboard;
 		};
+		AA00280B2F670002004803AC /* PBXContainerItemProxy */ = {
+			isa = PBXContainerItemProxy;
+			containerPortal = 5A0EC48F2F66FEDD004803AC /* Project object */;
+			proxyType = 1;
+			remoteGlobalIDString = AA0028042F670002004803AC;
+			remoteInfo = boatDashboardLiveActivity;
+		};
 /* End PBXContainerItemProxy section */
+
+/* Begin PBXCopyFilesBuildPhase section */
+		AA00280D2F670002004803AC /* Embed App Extensions */ = {
+			isa = PBXCopyFilesBuildPhase;
+			buildActionMask = 2147483647;
+			dstPath = "";
+			dstSubfolderSpec = 13;
+			files = (
+				AA0028022F670002004803AC /* boatDashboardLiveActivity.appex in Embed App Extensions */,
+			);
+			name = "Embed App Extensions";
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+/* End PBXCopyFilesBuildPhase section */
 
 /* Begin PBXFileReference section */
 		5A0EC4972F66FEDD004803AC /* boatDashboard.app */ = {isa = PBXFileReference; explicitFileType = wrapper.application; includeInIndex = 0; path = boatDashboard.app; sourceTree = BUILT_PRODUCTS_DIR; };
@@ -145,6 +172,12 @@
 		AA0021012F670002004803AC /* WorkoutIntervalEngineTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = WorkoutIntervalEngineTests.swift; sourceTree = "<group>"; };
 		AA0022012F670002004803AC /* FinishTimeEstimator.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = FinishTimeEstimator.swift; sourceTree = "<group>"; };
 		AA0023012F670002004803AC /* FinishTimeEstimatorTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = FinishTimeEstimatorTests.swift; sourceTree = "<group>"; };
+		AA0024012F670002004803AC /* LiveActivityAttributes.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = LiveActivityAttributes.swift; sourceTree = "<group>"; };
+		AA0025012F670002004803AC /* RunningLiveActivity.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = RunningLiveActivity.swift; sourceTree = "<group>"; };
+		AA0026012F670002004803AC /* RunningLiveActivityTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = RunningLiveActivityTests.swift; sourceTree = "<group>"; };
+		AA0027012F670002004803AC /* LiveActivityView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = LiveActivityView.swift; sourceTree = "<group>"; };
+		AA0028012F670002004803AC /* boatDashboardLiveActivity.appex */ = {isa = PBXFileReference; explicitFileType = "wrapper.app-extension"; includeInIndex = 0; path = boatDashboardLiveActivity.appex; sourceTree = BUILT_PRODUCTS_DIR; };
+		AA00280E2F670002004803AC /* Info.plist */ = {isa = PBXFileReference; lastKnownFileType = text.plist.xml; path = Info.plist; sourceTree = "<group>"; };
 /* End PBXFileReference section */
 
 /* Begin PBXFrameworksBuildPhase section */
@@ -169,6 +202,13 @@
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
+		AA0028062F670002004803AC /* Frameworks */ = {
+			isa = PBXFrameworksBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
 /* End PBXFrameworksBuildPhase section */
 
 /* Begin PBXGroup section */
@@ -176,6 +216,7 @@
 			isa = PBXGroup;
 			children = (
 				5A0EC4992F66FEDD004803AC /* boatDashboard */,
+				AA0028032F670002004803AC /* boatDashboardLiveActivity */,
 				5A0EC4AA2F66FEDE004803AC /* boatDashboardTests */,
 				5A0EC4B42F66FEDE004803AC /* boatDashboardUITests */,
 				5A0EC4982F66FEDD004803AC /* Products */,
@@ -188,6 +229,7 @@
 				5A0EC4972F66FEDD004803AC /* boatDashboard.app */,
 				5A0EC4A72F66FEDE004803AC /* boatDashboardTests.xctest */,
 				5A0EC4B12F66FEDE004803AC /* boatDashboardUITests.xctest */,
+				AA0028012F670002004803AC /* boatDashboardLiveActivity.appex */,
 			);
 			name = Products;
 			sourceTree = "<group>";
@@ -235,6 +277,8 @@
 				AA001F012F670002004803AC /* WorkoutIntervalEngine.swift */,
 				AA0020012F670002004803AC /* WorkoutProgressView.swift */,
 				AA0022012F670002004803AC /* FinishTimeEstimator.swift */,
+				AA0024012F670002004803AC /* LiveActivityAttributes.swift */,
+				AA0025012F670002004803AC /* RunningLiveActivity.swift */,
 				AA0003012F670002004803AC /* boatDashboard.entitlements */,
 				5A0EC4C42F66FF0A004803AC /* ContentView.swift */,
 				5A0EC4C52F66FF0A004803AC /* LocationManager.swift */,
@@ -266,6 +310,7 @@
 				AA001E012F670002004803AC /* WorkoutPlanTests.swift */,
 				AA0021012F670002004803AC /* WorkoutIntervalEngineTests.swift */,
 				AA0023012F670002004803AC /* FinishTimeEstimatorTests.swift */,
+				AA0026012F670002004803AC /* RunningLiveActivityTests.swift */,
 			);
 			path = boatDashboardTests;
 			sourceTree = "<group>";
@@ -279,6 +324,15 @@
 			path = boatDashboardUITests;
 			sourceTree = "<group>";
 		};
+		AA0028032F670002004803AC /* boatDashboardLiveActivity */ = {
+			isa = PBXGroup;
+			children = (
+				AA0027012F670002004803AC /* LiveActivityView.swift */,
+				AA00280E2F670002004803AC /* Info.plist */,
+			);
+			path = boatDashboardLiveActivity;
+			sourceTree = "<group>";
+		};
 /* End PBXGroup section */
 
 /* Begin PBXNativeTarget section */
@@ -289,10 +343,12 @@
 				5A0EC4932F66FEDD004803AC /* Sources */,
 				5A0EC4942F66FEDD004803AC /* Frameworks */,
 				5A0EC4952F66FEDD004803AC /* Resources */,
+				AA00280D2F670002004803AC /* Embed App Extensions */,
 			);
 			buildRules = (
 			);
 			dependencies = (
+				AA00280C2F670002004803AC /* PBXTargetDependency */,
 			);
 			name = boatDashboard;
 			productName = boatDashboard;
@@ -335,6 +391,23 @@
 			productReference = 5A0EC4B12F66FEDE004803AC /* boatDashboardUITests.xctest */;
 			productType = "com.apple.product-type.bundle.ui-testing";
 		};
+		AA0028042F670002004803AC /* boatDashboardLiveActivity */ = {
+			isa = PBXNativeTarget;
+			buildConfigurationList = AA0028082F670002004803AC /* Build configuration list for PBXNativeTarget "boatDashboardLiveActivity" */;
+			buildPhases = (
+				AA0028052F670002004803AC /* Sources */,
+				AA0028062F670002004803AC /* Frameworks */,
+				AA0028072F670002004803AC /* Resources */,
+			);
+			buildRules = (
+			);
+			dependencies = (
+			);
+			name = boatDashboardLiveActivity;
+			productName = boatDashboardLiveActivity;
+			productReference = AA0028012F670002004803AC /* boatDashboardLiveActivity.appex */;
+			productType = "com.apple.product-type.app-extension";
+		};
 /* End PBXNativeTarget section */
 
 /* Begin PBXProject section */
@@ -356,6 +429,9 @@
 						CreatedOnToolsVersion = 15.4;
 						TestTargetID = 5A0EC4962F66FEDD004803AC;
 					};
+					AA0028042F670002004803AC = {
+						CreatedOnToolsVersion = 15.4;
+					};
 				};
 			};
 			buildConfigurationList = 5A0EC4922F66FEDD004803AC /* Build configuration list for PBXProject "boatDashboard" */;
@@ -374,6 +450,7 @@
 				5A0EC4962F66FEDD004803AC /* boatDashboard */,
 				5A0EC4A62F66FEDE004803AC /* boatDashboardTests */,
 				5A0EC4B02F66FEDE004803AC /* boatDashboardUITests */,
+				AA0028042F670002004803AC /* boatDashboardLiveActivity */,
 			);
 		};
 /* End PBXProject section */
@@ -396,6 +473,13 @@
 			runOnlyForDeploymentPostprocessing = 0;
 		};
 		5A0EC4AF2F66FEDE004803AC /* Resources */ = {
+			isa = PBXResourcesBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+		AA0028072F670002004803AC /* Resources */ = {
 			isa = PBXResourcesBuildPhase;
 			buildActionMask = 2147483647;
 			files = (
@@ -453,6 +537,8 @@
 				AA001F002F670002004803AC /* WorkoutIntervalEngine.swift in Sources */,
 				AA0020002F670002004803AC /* WorkoutProgressView.swift in Sources */,
 				AA0022002F670002004803AC /* FinishTimeEstimator.swift in Sources */,
+				AA0024002F670002004803AC /* LiveActivityAttributes.swift in Sources */,
+				AA0025002F670002004803AC /* RunningLiveActivity.swift in Sources */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
@@ -469,6 +555,7 @@
 				AA001E002F670002004803AC /* WorkoutPlanTests.swift in Sources */,
 				AA0021002F670002004803AC /* WorkoutIntervalEngineTests.swift in Sources */,
 				AA0023002F670002004803AC /* FinishTimeEstimatorTests.swift in Sources */,
+				AA0026002F670002004803AC /* RunningLiveActivityTests.swift in Sources */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
@@ -478,6 +565,15 @@
 			files = (
 				5A0EC4B62F66FEDE004803AC /* boatDashboardUITests.swift in Sources */,
 				5A0EC4B82F66FEDE004803AC /* boatDashboardUITestsLaunchTests.swift in Sources */,
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+		AA0028052F670002004803AC /* Sources */ = {
+			isa = PBXSourcesBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+				AA0027002F670002004803AC /* LiveActivityView.swift in Sources */,
+				AA0024022F670002004803AC /* LiveActivityAttributes.swift in Sources */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
@@ -493,6 +589,11 @@
 			isa = PBXTargetDependency;
 			target = 5A0EC4962F66FEDD004803AC /* boatDashboard */;
 			targetProxy = 5A0EC4B22F66FEDE004803AC /* PBXContainerItemProxy */;
+		};
+		AA00280C2F670002004803AC /* PBXTargetDependency */ = {
+			isa = PBXTargetDependency;
+			target = AA0028042F670002004803AC /* boatDashboardLiveActivity */;
+			targetProxy = AA00280B2F670002004803AC /* PBXContainerItemProxy */;
 		};
 /* End PBXTargetDependency section */
 
@@ -637,6 +738,7 @@
 				INFOPLIST_KEY_NSLocationAlwaysAndWhenInUseUsageDescription = "需要持續定位以追蹤划槳路線與計算距離。";
 				INFOPLIST_KEY_NSLocationWhenInUseUsageDescription = "需要存取您的位置以顯示地圖和即時速度資訊。";
 				INFOPLIST_KEY_NSPhotoLibraryAddUsageDescription = "儲存訓練總結截圖至相簿。";
+				INFOPLIST_KEY_NSSupportsLiveActivities = YES;
 				INFOPLIST_KEY_UIApplicationSceneManifest_Generation = YES;
 				INFOPLIST_KEY_UIApplicationSupportsIndirectInputEvents = YES;
 				INFOPLIST_KEY_UIBackgroundModes_audio = audio;
@@ -677,6 +779,7 @@
 				INFOPLIST_KEY_NSLocationAlwaysAndWhenInUseUsageDescription = "需要持續定位以追蹤划槳路線與計算距離。";
 				INFOPLIST_KEY_NSLocationWhenInUseUsageDescription = "需要存取您的位置以顯示地圖和即時速度資訊。";
 				INFOPLIST_KEY_NSPhotoLibraryAddUsageDescription = "儲存訓練總結截圖至相簿。";
+				INFOPLIST_KEY_NSSupportsLiveActivities = YES;
 				INFOPLIST_KEY_UIApplicationSceneManifest_Generation = YES;
 				INFOPLIST_KEY_UIApplicationSupportsIndirectInputEvents = YES;
 				INFOPLIST_KEY_UIBackgroundModes_audio = audio;
@@ -766,6 +869,56 @@
 			};
 			name = Release;
 		};
+		AA0028092F670002004803AC /* Debug */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				CODE_SIGN_STYLE = Automatic;
+				CURRENT_PROJECT_VERSION = 1;
+				DEVELOPMENT_TEAM = 9WDY93MS5V;
+				GENERATE_INFOPLIST_FILE = YES;
+				INFOPLIST_FILE = boatDashboardLiveActivity/Info.plist;
+				INFOPLIST_KEY_CFBundleDisplayName = boatDashboardLiveActivity;
+				IPHONEOS_DEPLOYMENT_TARGET = 17.5;
+				LD_RUNPATH_SEARCH_PATHS = (
+					"$(inherited)",
+					"@executable_path/Frameworks",
+					"@executable_path/../../Frameworks",
+				);
+				MARKETING_VERSION = 1.1;
+				PRODUCT_BUNDLE_IDENTIFIER = boatDashboard.boatDashboard.boatDashboardLiveActivity;
+				PRODUCT_NAME = "$(TARGET_NAME)";
+				SKIP_INSTALL = YES;
+				SWIFT_EMIT_LOC_STRINGS = YES;
+				SWIFT_VERSION = 5.0;
+				TARGETED_DEVICE_FAMILY = "1,2";
+			};
+			name = Debug;
+		};
+		AA00280A2F670002004803AC /* Release */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				CODE_SIGN_STYLE = Automatic;
+				CURRENT_PROJECT_VERSION = 1;
+				DEVELOPMENT_TEAM = 9WDY93MS5V;
+				GENERATE_INFOPLIST_FILE = YES;
+				INFOPLIST_FILE = boatDashboardLiveActivity/Info.plist;
+				INFOPLIST_KEY_CFBundleDisplayName = boatDashboardLiveActivity;
+				IPHONEOS_DEPLOYMENT_TARGET = 17.5;
+				LD_RUNPATH_SEARCH_PATHS = (
+					"$(inherited)",
+					"@executable_path/Frameworks",
+					"@executable_path/../../Frameworks",
+				);
+				MARKETING_VERSION = 1.1;
+				PRODUCT_BUNDLE_IDENTIFIER = boatDashboard.boatDashboard.boatDashboardLiveActivity;
+				PRODUCT_NAME = "$(TARGET_NAME)";
+				SKIP_INSTALL = YES;
+				SWIFT_EMIT_LOC_STRINGS = YES;
+				SWIFT_VERSION = 5.0;
+				TARGETED_DEVICE_FAMILY = "1,2";
+			};
+			name = Release;
+		};
 /* End XCBuildConfiguration section */
 
 /* Begin XCConfigurationList section */
@@ -801,6 +954,15 @@
 			buildConfigurations = (
 				5A0EC4C22F66FEDE004803AC /* Debug */,
 				5A0EC4C32F66FEDE004803AC /* Release */,
+			);
+			defaultConfigurationIsVisible = 0;
+			defaultConfigurationName = Release;
+		};
+		AA0028082F670002004803AC /* Build configuration list for PBXNativeTarget "boatDashboardLiveActivity" */ = {
+			isa = XCConfigurationList;
+			buildConfigurations = (
+				AA0028092F670002004803AC /* Debug */,
+				AA00280A2F670002004803AC /* Release */,
 			);
 			defaultConfigurationIsVisible = 0;
 			defaultConfigurationName = Release;

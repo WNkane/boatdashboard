@@ -73,7 +73,16 @@ struct AppView: View {
             if dataStore.modelContext == nil { dataStore.modelContext = modelContext }
             let lm = dataStore.locationManager
             guard !lm.isRiding, !lm.runningSession.isActive, !lm.cyclingSession.isActive else { return }
-            recoveryDecision = SessionCheckpointStore().recoveryDecision()
+            let decision = SessionCheckpointStore().recoveryDecision()
+            recoveryDecision = decision
+            if decision == .none {
+                // 無待復原跑步 checkpoint：清理啟動時殘留的跑步與龍舟孤兒 Live Activity
+                lm.cleanupOrphanLiveActivities(includeDragonBoat: true)
+            } else {
+                // 有待復原跑步 checkpoint：保留跑步 Live Activity 待使用者選擇（繼續時 adopt，結案/清除時結束）；
+                // 龍舟無 checkpoint 機制，啟動時若有必為孤兒，一併清理。
+                lm.runningLiveActivity.endAllDragonBoatOrphans()
+            }
         }
     }
 
