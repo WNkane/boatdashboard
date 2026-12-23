@@ -9,7 +9,7 @@ struct RunningPreferences: Codable, Equatable {
     /// 高心率警報門檻預設值。規劃文件定義為「LTHR + 3 bpm」但未給定數值，暫定 175 bpm（TBD，待使用者以實測 LTHR 校正）。
     static let defaultHighHRThresholdBpm = 175
     static let highHRThresholdRange      = 120...220
-    /// 半馬目標配速 4:58/km（供心率漂移 Shadow 計算排除低速樣本）
+    /// 半馬目標配速 4:58/km（供心率漂移計算排除低速樣本）
     static let defaultTargetPaceSecPerKm = 298
     /// 預估完賽的目標時間預設 1:45:00（半馬 sub-105）
     static let defaultTargetFinishTimeSec = 6_300
@@ -23,6 +23,10 @@ struct RunningPreferences: Codable, Equatable {
     static let targetDistanceMetersRange: ClosedRange<Double> = 1_000...100_000
     /// 目標距離設定步進（公尺）。步進只加減、不對齊整數，保留 21,097.5 的小數尾數
     static let targetDistanceStepMeters: Double = 100
+    /// 心率漂移提醒門檻預設 +10 bpm（配速校正後心率上升量）
+    static let defaultDriftAlertThresholdBpm = 10
+    /// 漂移門檻合法範圍：5 以下易受心率帶雜訊 / 溫度誤觸，25 以上已接近高心率警報的職責
+    static let driftAlertThresholdRange      = 5...25
 
     var highHRThresholdBpm: Int
     /// 每公里報時（可關）
@@ -34,24 +38,33 @@ struct RunningPreferences: Codable, Equatable {
     var targetFinishTimeSec: Int
     /// 預估完賽的目標距離（公尺）。選用的補給計畫有公告距離時，場次以計畫距離為準（見 `FinishTimeTarget.resolve`）
     var targetDistanceMeters: Double
+    /// 心率漂移語音提醒（可關）
+    var driftAlertEnabled: Bool
+    /// 心率漂移提醒門檻（配速校正後心率上升 bpm）
+    var driftAlertThresholdBpm: Int
 
     init(highHRThresholdBpm: Int = RunningPreferences.defaultHighHRThresholdBpm,
          kmSplitAnnouncementEnabled: Bool = true,
          targetPaceSecPerKm: Int = RunningPreferences.defaultTargetPaceSecPerKm,
          selectedFuelingPlanID: UUID? = nil,
          targetFinishTimeSec: Int = RunningPreferences.defaultTargetFinishTimeSec,
-         targetDistanceMeters: Double = RunningPreferences.defaultTargetDistanceMeters) {
+         targetDistanceMeters: Double = RunningPreferences.defaultTargetDistanceMeters,
+         driftAlertEnabled: Bool = true,
+         driftAlertThresholdBpm: Int = RunningPreferences.defaultDriftAlertThresholdBpm) {
         self.highHRThresholdBpm         = RunningPreferences.clampedThreshold(highHRThresholdBpm)
         self.kmSplitAnnouncementEnabled = kmSplitAnnouncementEnabled
         self.targetPaceSecPerKm         = targetPaceSecPerKm
         self.selectedFuelingPlanID      = selectedFuelingPlanID
         self.targetFinishTimeSec        = RunningPreferences.clampedTargetFinishTime(targetFinishTimeSec)
         self.targetDistanceMeters       = RunningPreferences.clampedTargetDistance(targetDistanceMeters)
+        self.driftAlertEnabled          = driftAlertEnabled
+        self.driftAlertThresholdBpm     = RunningPreferences.clampedDriftThreshold(driftAlertThresholdBpm)
     }
 
     private enum CodingKeys: String, CodingKey {
         case highHRThresholdBpm, kmSplitAnnouncementEnabled, targetPaceSecPerKm, selectedFuelingPlanID
         case targetFinishTimeSec, targetDistanceMeters
+        case driftAlertEnabled, driftAlertThresholdBpm
     }
 
     init(from decoder: Decoder) throws {
@@ -70,10 +83,18 @@ struct RunningPreferences: Codable, Equatable {
         let distance = (try? c.decodeIfPresent(Double.self, forKey: .targetDistanceMeters))
             ?? RunningPreferences.defaultTargetDistanceMeters
         self.targetDistanceMeters       = RunningPreferences.clampedTargetDistance(distance)
+        self.driftAlertEnabled          = (try? c.decodeIfPresent(Bool.self, forKey: .driftAlertEnabled)) ?? true
+        let driftThreshold = (try? c.decodeIfPresent(Int.self, forKey: .driftAlertThresholdBpm))
+            ?? RunningPreferences.defaultDriftAlertThresholdBpm
+        self.driftAlertThresholdBpm     = RunningPreferences.clampedDriftThreshold(driftThreshold)
     }
 
     static func clampedThreshold(_ value: Int) -> Int {
         min(max(value, highHRThresholdRange.lowerBound), highHRThresholdRange.upperBound)
+    }
+
+    static func clampedDriftThreshold(_ value: Int) -> Int {
+        min(max(value, driftAlertThresholdRange.lowerBound), driftAlertThresholdRange.upperBound)
     }
 
     static func clampedTargetFinishTime(_ value: Int) -> Int {

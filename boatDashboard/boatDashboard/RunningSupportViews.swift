@@ -110,6 +110,25 @@ struct RunningSettingsView: View {
             }
 
             Section {
+                Toggle("心率漂移提醒", isOn: $sportSettings.running.driftAlertEnabled)
+                Stepper(value: $sportSettings.running.driftAlertThresholdBpm,
+                        in: RunningPreferences.driftAlertThresholdRange) {
+                    HStack {
+                        Text("漂移門檻")
+                        Spacer()
+                        Text("+\(sportSettings.running.driftAlertThresholdBpm) bpm")
+                            .foregroundStyle(sportSettings.running.driftAlertEnabled ? Color.orange : Color.secondary)
+                            .monospacedDigit()
+                    }
+                }
+                .disabled(!sportSettings.running.driftAlertEnabled)
+            } header: {
+                Text("心率漂移")
+            } footer: {
+                Text("前 22 分鐘為熱身與基準建立期（第 12 分鐘起累計基準），之後才開始評估提醒。若同配速下心率上升達門檻（已依配速變化校正），且連續約 3 分鐘的評估皆達標，播報「心率漂移」提醒；冷卻 10 分鐘。配速忽快忽慢（間歇）或心率 / 速度訊號中斷時不判定；高心率警報期間不播報，回落後需重新連續達標。設定從下一場開始生效。")
+            }
+
+            Section {
                 Toggle("每公里報時", isOn: $sportSettings.running.kmSplitAnnouncementEnabled)
             } header: {
                 Text("語音")
@@ -125,7 +144,7 @@ struct RunningSettingsView: View {
                         .foregroundStyle(.gray).monospacedDigit()
                 }
             } footer: {
-                Text("僅用於心率漂移紀錄（不播報）。")
+                Text("用於心率漂移計算：低於目標配速 75% 的慢速路段不納入漂移紀錄與提醒判定。")
             }
 
             Section {

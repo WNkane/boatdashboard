@@ -9,10 +9,16 @@ import AVFoundation
 //   僅在播報前切換 `.duckOthers` 並啟用，播報佇列清空後於 didFinish / didCancel 立即
 //   `setActive(false, .notifyOthersOnDeactivation)` 並切回 `.mixWithOthers`。
 //   並以優先佇列確保「高心率警報 / 水站預告」（高）不被「每公里報時」（低）打斷。
+//
+// 播報優先級排序（高 → 低）：
+//   high   水站預告 / 進站、高心率警報、課表段落（含公路車超功率 / 補給 / 課表）
+//   medium 心率漂移提醒（賽中建議型提醒）
+//   low    每公里報時、開始 / 結束
 
 enum AnnouncementPriority: Int, Comparable {
-    case low  = 0
-    case high = 1
+    case low    = 0
+    case medium = 1
+    case high   = 2
 
     static func < (lhs: AnnouncementPriority, rhs: AnnouncementPriority) -> Bool {
         lhs.rawValue < rhs.rawValue
@@ -21,9 +27,12 @@ enum AnnouncementPriority: Int, Comparable {
 
 // MARK: - Announcement Queue（純邏輯，可單元測試）
 
-/// 動態壓低模式的優先佇列狀態機。
-/// - 高優先級進入時若正在播低優先級：清掉佇列中的低優先級並要求中斷目前播報。
-/// - 低優先級進入時若佇列已有低優先級：只保留最新一則（過期的每公里報時無意義）。
+/// 動態壓低模式的優先佇列狀態機（high > medium > low，同級 FIFO）。
+/// - low / medium 進入時：佇列中同級只保留最新一則（過期的每公里報時 / 漂移提醒無意義）。
+/// - 進入項目優先級高於目前播報時要求中斷目前播報（medium 可中斷 low；high 可中斷 low / medium）。
+/// - high 中斷時清掉佇列中的 low（既有行為）；佇列中的 medium 保留，排在 high 之後播出
+///   （漂移提醒一經判定即已消耗 10 分鐘冷卻，丟棄會讓使用者整段冷卻期都聽不到；medium 最多 1 則，不會洗版）。
+/// - medium 中斷 low 時不清佇列中的 low（被中斷的是當下那則，較新的報時仍有效）。
 struct AnnouncementQueue {
     struct Item: Equatable {
         var text: String
@@ -43,17 +52,18 @@ struct AnnouncementQueue {
     private(set) var current: Item?
 
     mutating func enqueue(_ item: Item) -> EnqueueAction {
-        if item.priority == .low {
-            pending.removeAll { $0.priority == .low }
-            pending.append(item)
-        } else {
-            // 高優先級：排在所有高優先級之後、低優先級之前
-            let insertAt = pending.firstIndex { $0.priority < item.priority } ?? pending.count
-            pending.insert(item, at: insertAt)
-            if let cur = current, cur.priority < item.priority {
+        // low / medium：同級只保留最新一則；high 之間 FIFO 全部保留
+        if item.priority != .high {
+            pending.removeAll { $0.priority == item.priority }
+        }
+        // 排在所有同級與更高優先級之後、較低優先級之前
+        let insertAt = pending.firstIndex { $0.priority < item.priority } ?? pending.count
+        pending.insert(item, at: insertAt)
+        if let cur = current, cur.priority < item.priority {
+            if item.priority == .high {
                 pending.removeAll { $0.priority == .low }
-                return .interruptCurrent
             }
+            return .interruptCurrent
         }
         return current == nil ? .playNext : .wait
     }
@@ -218,9 +228,9 @@ class TrainingAudioManager: NSObject, ObservableObject, AVSpeechSynthesizerDeleg
         speak(text, priority: announcement.priority)
     }
 
-    /// 依優先級播報。非動態模式退回既有 `speak(_:)` 行為。
-    /// - 高優先級進入時若正在播低優先級：清掉佇列中的低優先級並立即中斷目前播報。
-    /// - 低優先級進入時若佇列已有低優先級：只保留最新一則（過期的每公里報時無意義）。
+    /// 依優先級播報。非動態模式退回既有 `speak(_:)` 行為。佇列規則見 `AnnouncementQueue`：
+    /// - 進入項目優先級高於目前播報：立即中斷目前播報（high 另清掉佇列中的 low）。
+    /// - low / medium 進入時佇列中同級只保留最新一則。
     func speak(_ text: String, priority: AnnouncementPriority) {
         guard dynamicDucking else { speak(text); return }
         guard !isMuted else { return }
@@ -374,12 +384,16 @@ enum RunningAnnouncement: Equatable {
     case workoutSegment(index: Int, total: Int, interval: WorkoutInterval)
     case workoutCompleted
     case workoutEndedEarly
+    /// 心率漂移提醒：配速校正後心率上升約 driftBpm 下（播報時夾到合法範圍）
+    case cardiacDrift(driftBpm: Int)
 
+    /// 水站 / 高心率 / 課表段落 high > 心率漂移 medium > 每公里報時 / 開始結束 low
     var priority: AnnouncementPriority {
         switch self {
         case .aidPreAlert, .aidArrival, .highHeartRate:   return .high
         case .workoutStarted, .workoutSegment,
              .workoutCompleted, .workoutEndedEarly:       return .high
+        case .cardiacDrift:                               return InRaceAdvisoryKind.cardiacDrift.priority
         case .start, .finish, .kmSplit:                   return .low
         }
     }
@@ -411,7 +425,24 @@ enum RunningAnnouncementText {
             return WorkoutAnnouncementText.completed
         case .workoutEndedEarly:
             return WorkoutAnnouncementText.endedEarly
+        case let .cardiacDrift(bpm):
+            return "心率漂移約上升\(clampedDriftBpm(bpm))下，建議補水並適度降速"
         }
+    }
+
+    /// 播報用漂移 bpm 合法範圍：至少 1、至多 60（超過視為感測異常，不播報離譜數字）
+    static let driftBpmSpokenRange = 1...60
+
+    static func clampedDriftBpm(_ bpm: Int) -> Int {
+        min(max(bpm, driftBpmSpokenRange.lowerBound), driftBpmSpokenRange.upperBound)
+    }
+
+    /// 漂移量（Double）四捨五入並夾到播報範圍；非有限值取下限（呼叫端應已排除）
+    static func spokenDriftBpm(_ drift: Double) -> Int {
+        guard drift.isFinite else { return driftBpmSpokenRange.lowerBound }
+        let clamped = min(max(drift.rounded(), Double(driftBpmSpokenRange.lowerBound)),
+                          Double(driftBpmSpokenRange.upperBound))
+        return Int(clamped)
     }
 
     /// 預告：normal / catchUp 帶完整動作；reminder 為簡短提示

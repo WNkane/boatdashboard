@@ -87,9 +87,38 @@ struct CardiacDriftRecord: Codable, Equatable {
     var driftPercent: Double
 }
 
+/// 每次滾動評估（每 60 秒、最近 5 分鐘有效樣本）的完整結果，供漂移提醒引擎判定。
+///
+/// 漂移量以「配速校正後 bpm」表示：
+/// expectedHR = rollingMeanSpeed / EF_base（以基準 EF 換算目前速度應有的心率），
+/// driftBpm = rollingMeanHR − expectedHR。同配速時即為原始心率差；配速變慢時期望心率同步下修。
+struct CardiacDriftEvaluation: Equatable {
+    var movingElapsedSec: Double
+    var driftPercent: Double
+    var driftBpm: Double
+    var efBase: Double
+    /// 基準期平均（基準累計樣本數為 0 時為 nil，例如舊 checkpoint 欄位缺漏）
+    var baselineMeanHeartRate: Double?
+    var baselineMeanSpeedMps: Double?
+    var rollingMeanHeartRate: Double
+    var rollingMeanSpeedMps: Double
+    var expectedHeartRate: Double
+    var sampleCount: Int
+    /// 滾動窗內 v30 的變異係數（標準差 / 平均）
+    var speedCoefficientOfVariation: Double
+    /// 滾動窗前後半（依時間切分）平均速度的相對差 |b − a| / min(a, b)；任一半無樣本時為 nil
+    var halfSpeedChangeRatio: Double?
+    /// 最近一個評估區間（最近 60 秒）內的有效樣本數：樣本時間 t 滿足 movingElapsedSec − 60 < t ≤ movingElapsedSec
+    var recentIntervalSampleCount: Int
+    /// 最新一筆有效樣本距本次評估時刻的秒數（movingElapsedSec − 最新有效樣本時間）。
+    /// 窗內無任何有效樣本時為 `.infinity`（追蹤器因需 ≥ 210 筆才評估，實務上不會出現）
+    var latestSampleAgeSec: Double
+}
+
 // MARK: - Cardiac Drift Tracker (Shadow Mode)
 
-/// 心率漂移（EF 衰減）Shadow Mode：只計算、記錄，不產生任何播報輸出。
+/// 心率漂移（EF 衰減）追蹤器：只計算、記錄；本身不播報。
+/// 每次滾動評估由 `ingest` 回傳 `CardiacDriftEvaluation`，播報與否由 `CardiacDriftAlertEngine` 決定。
 ///
 /// - 排除：前 12 分鐘熱身、暫停、v30 < 1.8 m/s 或低於目標速度 75%、|grade| > 2.5%、
 ///   無效心率、cadence lock 疑似點、非有限值輸入
@@ -98,7 +127,11 @@ struct CardiacDriftRecord: Codable, Equatable {
 /// - 滾動：基準建立後每 60 秒取最近 5 分鐘有效樣本（需 ≥ 210 筆）計算
 ///   Drift% = (EF_base − EF_curr) / EF_base × 100。滾動視窗在基準建立前即同步維護，
 ///   基準一建立就能以最近 5 分鐘資料計算，不需再等 5 分鐘。
-/// - 暫停：暫停樣本或 `resumeAfterPause()` 會清空 30 秒速度 buffer，v30 不跨暫停平均。
+/// - 暫停：暫停樣本或 `resumeAfterPause()` 會清空 30 秒速度 buffer，v30 不跨暫停平均；
+///   暫停樣本一律回傳 nil，不建立基準、不做滾動評估、不新增紀錄。
+/// - 無效樣本（心率斷線、停步、cadence lock 等）仍會在滾動邊界評估（窗內舊樣本 ≥ 210 筆即產生紀錄，
+///   既有 Drift% 紀錄行為不變）；評估附帶 `recentIntervalSampleCount` / `latestSampleAgeSec`，
+///   由提醒引擎判斷資料是否新鮮。
 struct CardiacDriftTracker {
     static let warmupSec: Double            = 12 * 60
     static let baselineWindowEndSec: Double = 22 * 60
@@ -150,20 +183,22 @@ struct CardiacDriftTracker {
         speedBuffer.removeAll()
     }
 
-    mutating func ingest(_ s: CardiacDriftSample) {
+    /// - Returns: 本秒完成一次滾動評估時回傳評估結果；其餘秒（含樣本不足而未產生紀錄）回傳 nil
+    @discardableResult
+    mutating func ingest(_ s: CardiacDriftSample) -> CardiacDriftEvaluation? {
         // 時間軸必須有限且不倒退（暫停期間移動時間不前進，允許相等）
-        guard s.movingElapsedSec.isFinite, s.movingElapsedSec >= 0 else { return }
-        if let last = lastElapsed, s.movingElapsedSec < last { return }
+        guard s.movingElapsedSec.isFinite, s.movingElapsedSec >= 0 else { return nil }
+        if let last = lastElapsed, s.movingElapsedSec < last { return nil }
         lastElapsed = s.movingElapsedSec
 
         baseline.warmupElapsedSec = max(baseline.warmupElapsedSec, s.movingElapsedSec)
 
-        // 暫停：清空速度 buffer（切斷跨暫停樣本），本樣本不計
+        // 暫停：清空速度 buffer（切斷跨暫停樣本），本樣本不計。
+        // 暫停中不做任何評估、不產生 Drift% 紀錄（即使跨過 60 秒滾動邊界亦同）；
+        // 若基準已達建立條件，延至恢復後下一個非暫停樣本再建立。
         if s.isPaused {
             speedBuffer.removeAll()
-            evaluateBaselineIfNeeded(at: s.movingElapsedSec)
-            evaluateRollingIfNeeded(at: s.movingElapsedSec)
-            return
+            return nil
         }
 
         // 30 秒滑動平均速度（非有限或負值速度不入 buffer）
@@ -178,8 +213,7 @@ struct CardiacDriftTracker {
               let hrInt = s.heartRateBpm, hrInt > 0, hrInt <= Self.maxValidHeartRateBpm,
               isValid(s, v30: v30) else {
             evaluateBaselineIfNeeded(at: s.movingElapsedSec)
-            evaluateRollingIfNeeded(at: s.movingElapsedSec)
-            return
+            return evaluateRollingIfNeeded(at: s.movingElapsedSec)
         }
         let hr = Double(hrInt)
 
@@ -199,7 +233,7 @@ struct CardiacDriftTracker {
         rollingValid.removeAll { s.movingElapsedSec - $0.t >= Self.rollingWindowSec }
 
         evaluateBaselineIfNeeded(at: s.movingElapsedSec)
-        evaluateRollingIfNeeded(at: s.movingElapsedSec)
+        return evaluateRollingIfNeeded(at: s.movingElapsedSec)
     }
 
     /// 全程前後半 Aerobic Decoupling %（有效樣本依移動時間中點切分）
@@ -251,21 +285,55 @@ struct CardiacDriftTracker {
         lastRollingAt          = elapsed
     }
 
-    private mutating func evaluateRollingIfNeeded(at elapsed: Double) {
-        guard baseline.isEstablished, let efBase = baseline.efBase, efBase > 0, efBase.isFinite else { return }
+    private mutating func evaluateRollingIfNeeded(at elapsed: Double) -> CardiacDriftEvaluation? {
+        guard baseline.isEstablished, let efBase = baseline.efBase, efBase > 0, efBase.isFinite else { return nil }
         if lastRollingAt == nil { lastRollingAt = elapsed }   // 由 checkpoint 復原後的第一個樣本
-        guard let lastAt = lastRollingAt, elapsed - lastAt >= Self.rollingIntervalSec else { return }
+        guard let lastAt = lastRollingAt, elapsed - lastAt >= Self.rollingIntervalSec else { return nil }
         lastRollingAt = elapsed
 
         let recent = rollingValid.filter { elapsed - $0.t < Self.rollingWindowSec }
-        guard recent.count >= Self.rollingMinSamples else { return }
-        let vMean  = recent.map { $0.v }.reduce(0, +) / Double(recent.count)
-        let hrMean = recent.map { $0.hr }.reduce(0, +) / Double(recent.count)
-        guard hrMean > 0 else { return }
+        guard recent.count >= Self.rollingMinSamples else { return nil }
+        let n      = Double(recent.count)
+        let vMean  = recent.map { $0.v }.reduce(0, +) / n
+        let hrMean = recent.map { $0.hr }.reduce(0, +) / n
+        guard hrMean > 0 else { return nil }
         let efCurr = vMean / hrMean
         let drift  = (efBase - efCurr) / efBase * 100
-        guard drift.isFinite else { return }
+        guard drift.isFinite else { return nil }
         records.append(CardiacDriftRecord(movingElapsedSec: elapsed, driftPercent: drift))
         baseline.latestDriftPercent = drift
+
+        // 以下為提醒判定用的附加量，不影響上方既有 Drift% 紀錄行為
+        let expectedHR = vMean / efBase
+        let driftBpm   = hrMean - expectedHR
+        let variance   = recent.map { ($0.v - vMean) * ($0.v - vMean) }.reduce(0, +) / n
+        let cv         = vMean > 0 ? variance.squareRoot() / vMean : .infinity
+        let mid        = elapsed - Self.rollingWindowSec / 2
+        let firstHalf  = recent.filter { $0.t < mid }.map { $0.v }
+        let secondHalf = recent.filter { $0.t >= mid }.map { $0.v }
+        var halfRatio: Double?
+        if !firstHalf.isEmpty, !secondHalf.isEmpty {
+            let a = firstHalf.reduce(0, +) / Double(firstHalf.count)
+            let b = secondHalf.reduce(0, +) / Double(secondHalf.count)
+            if min(a, b) > 0 { halfRatio = abs(b - a) / min(a, b) }
+        }
+        let recentIntervalCount = recent.filter { elapsed - $0.t < Self.rollingIntervalSec }.count
+        let latestAge = recent.map { $0.t }.max().map { elapsed - $0 } ?? .infinity
+        let baseN = Double(baseline.validSampleCount)
+        return CardiacDriftEvaluation(
+            movingElapsedSec:            elapsed,
+            driftPercent:                drift,
+            driftBpm:                    driftBpm,
+            efBase:                      efBase,
+            baselineMeanHeartRate:       baseN > 0 ? baseline.baseHRSum / baseN : nil,
+            baselineMeanSpeedMps:        baseN > 0 ? baseline.baseSpeedSum / baseN : nil,
+            rollingMeanHeartRate:        hrMean,
+            rollingMeanSpeedMps:         vMean,
+            expectedHeartRate:           expectedHR,
+            sampleCount:                 recent.count,
+            speedCoefficientOfVariation: cv,
+            halfSpeedChangeRatio:        halfRatio,
+            recentIntervalSampleCount:   recentIntervalCount,
+            latestSampleAgeSec:          latestAge)
     }
 }

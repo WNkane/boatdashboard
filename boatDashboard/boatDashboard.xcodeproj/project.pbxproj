@@ -69,6 +69,8 @@
 		AA0025002F670002004803AC /* RunningLiveActivity.swift in Sources */ = {isa = PBXBuildFile; fileRef = AA0025012F670002004803AC /* RunningLiveActivity.swift */; };
 		AA0026002F670002004803AC /* RunningLiveActivityTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = AA0026012F670002004803AC /* RunningLiveActivityTests.swift */; };
 		AA0027002F670002004803AC /* LiveActivityView.swift in Sources */ = {isa = PBXBuildFile; fileRef = AA0027012F670002004803AC /* LiveActivityView.swift */; };
+		AA0029002F670002004803AC /* CardiacDriftAlert.swift in Sources */ = {isa = PBXBuildFile; fileRef = AA0029012F670002004803AC /* CardiacDriftAlert.swift */; };
+		AA002A002F670002004803AC /* CardiacDriftAlertTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = AA002A012F670002004803AC /* CardiacDriftAlertTests.swift */; };
 		AA0028022F670002004803AC /* boatDashboardLiveActivity.appex in Embed App Extensions */ = {isa = PBXBuildFile; fileRef = AA0028012F670002004803AC /* boatDashboardLiveActivity.appex */; settings = {ATTRIBUTES = (RemoveHeadersOnCopy, ); }; };
 /* End PBXBuildFile section */
 
@@ -176,6 +178,8 @@
 		AA0025012F670002004803AC /* RunningLiveActivity.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = RunningLiveActivity.swift; sourceTree = "<group>"; };
 		AA0026012F670002004803AC /* RunningLiveActivityTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = RunningLiveActivityTests.swift; sourceTree = "<group>"; };
 		AA0027012F670002004803AC /* LiveActivityView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = LiveActivityView.swift; sourceTree = "<group>"; };
+		AA0029012F670002004803AC /* CardiacDriftAlert.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = CardiacDriftAlert.swift; sourceTree = "<group>"; };
+		AA002A012F670002004803AC /* CardiacDriftAlertTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = CardiacDriftAlertTests.swift; sourceTree = "<group>"; };
 		AA0028012F670002004803AC /* boatDashboardLiveActivity.appex */ = {isa = PBXFileReference; explicitFileType = "wrapper.app-extension"; includeInIndex = 0; path = boatDashboardLiveActivity.appex; sourceTree = BUILT_PRODUCTS_DIR; };
 		AA00280E2F670002004803AC /* Info.plist */ = {isa = PBXFileReference; lastKnownFileType = text.plist.xml; path = Info.plist; sourceTree = "<group>"; };
 /* End PBXFileReference section */
@@ -260,6 +264,7 @@
 				AA0008012F670002004803AC /* SessionCheckpoint.swift */,
 				AA0009012F670002004803AC /* HighHeartRateAlert.swift */,
 				AA000A012F670002004803AC /* CardiacDriftTracker.swift */,
+				AA0029012F670002004803AC /* CardiacDriftAlert.swift */,
 				AA000B012F670002004803AC /* DistancePipeline.swift */,
 				AA000D012F670002004803AC /* RunningSettings.swift */,
 				AA000E012F670002004803AC /* RunningSessionController.swift */,
@@ -311,6 +316,7 @@
 				AA0021012F670002004803AC /* WorkoutIntervalEngineTests.swift */,
 				AA0023012F670002004803AC /* FinishTimeEstimatorTests.swift */,
 				AA0026012F670002004803AC /* RunningLiveActivityTests.swift */,
+				AA002A012F670002004803AC /* CardiacDriftAlertTests.swift */,
 			);
 			path = boatDashboardTests;
 			sourceTree = "<group>";
@@ -520,6 +526,7 @@
 				AA0008002F670002004803AC /* SessionCheckpoint.swift in Sources */,
 				AA0009002F670002004803AC /* HighHeartRateAlert.swift in Sources */,
 				AA000A002F670002004803AC /* CardiacDriftTracker.swift in Sources */,
+				AA0029002F670002004803AC /* CardiacDriftAlert.swift in Sources */,
 				AA000B002F670002004803AC /* DistancePipeline.swift in Sources */,
 				AA000D002F670002004803AC /* RunningSettings.swift in Sources */,
 				AA000E002F670002004803AC /* RunningSessionController.swift in Sources */,
@@ -556,6 +563,7 @@
 				AA0021002F670002004803AC /* WorkoutIntervalEngineTests.swift in Sources */,
 				AA0023002F670002004803AC /* FinishTimeEstimatorTests.swift in Sources */,
 				AA0026002F670002004803AC /* RunningLiveActivityTests.swift in Sources */,
+				AA002A002F670002004803AC /* CardiacDriftAlertTests.swift in Sources */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};

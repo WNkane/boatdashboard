@@ -110,7 +110,8 @@ struct RunningSessionSummary: Equatable {
 /// 跑步場次控制器：把純邏輯引擎（距離管線、校正、水站、心率警報、漂移）接到 1Hz tick 與 GPS 定位上。
 ///
 /// - 距離：`DistancePipeline`（四道濾網）→ rawDistance；有效距離 = raw + `DistanceCalibrator.offsetMeters`
-/// - 每秒：`AidStationAlertEngine` / `HighHeartRateAlertEngine` / `CadenceLockDetector` / `CardiacDriftTracker`（Shadow，不播報）
+/// - 每秒：`AidStationAlertEngine` / `HighHeartRateAlertEngine` / `CadenceLockDetector` / `CardiacDriftTracker`
+///   → 每 60 秒滾動評估交給 `CardiacDriftAlertEngine`（medium 播報；高心率警報優先，互斥抑制）
 /// - checkpoint：每 30 秒、狀態轉換、校正 / Undo、水站狀態變更時寫入
 ///
 /// 執行緒：主執行緒專用（主執行緒限定約定，見 `LocationManager` 說明）。由 `LocationManager` 擁有並驅動；
@@ -188,6 +189,8 @@ final class RunningSessionController: ObservableObject {
                                  thresholdBpm: RunningPreferences.defaultHighHRThresholdBpm))
     private var cadenceDetector = CadenceLockDetector()
     private var drift      = CardiacDriftTracker()
+    /// 心率漂移語音提醒（輸入為 drift 每 60 秒的滾動評估）
+    private var driftAlert = CardiacDriftAlertEngine(config: CardiacDriftAlertConfig())
     private var schedule   = CheckpointWriteSchedule()
     private var planSnapshotJSON: Data?
 
@@ -320,6 +323,9 @@ final class RunningSessionController: ObservableObject {
         cadenceDetector = CadenceLockDetector(restoredCount: cp.cadenceLockSuspectedCount)
         drift           = CardiacDriftTracker(targetPaceSecPerKm: preferences.targetPaceSecPerKm,
                                               restored: cp.cardiacDriftBaseline)
+        // 冷卻與高心率抑制窗由 checkpoint 還原（避免復原後立即重播）；連續計數不持久化，復原後重新累積
+        driftAlert      = CardiacDriftAlertEngine(config: CardiacDriftAlertConfig(preferences: preferences),
+                                                  restored: cp.cardiacDriftAlertState)
         stats           = cp.sessionStats ?? RunningSessionStats()
         // 課表：由 checkpoint 錨點接續同一段（快照內容不合法時捨棄課表，場次照常復原）。restore 本身不播段落。
         // 注意：checkpoint 狀態為 .running（崩潰時正在跑）時，依既有決策停機時間計入移動時間
@@ -341,6 +347,7 @@ final class RunningSessionController: ObservableObject {
         phase                 = .paused
         currentPauseStartedAt = now
         clearAlertFlags()
+        driftAlert.resetConsecutive()
         refreshPublished(now: now)
         writeCheckpoint(now: now)
     }
@@ -356,6 +363,8 @@ final class RunningSessionController: ObservableObject {
         pipeline.resetReference()
         hrEngine.resetWindow()
         drift.resumeAfterPause()
+        // 漂移提醒的連續計數不跨暫停（暫停前的評估不代表恢復後仍持續漂移）
+        driftAlert.resetConsecutive()
         routeEngine?.resetMotionHistory()
         clearAlertFlags()
         paceSamples.removeAll()
@@ -469,6 +478,7 @@ final class RunningSessionController: ObservableObject {
         let moving = movingDuration(at: now)
 
         if phase == .paused {
+            // 暫停中不餵漂移提醒（移動時間凍結；連續計數已於 pause() 重置）
             drift.ingest(CardiacDriftSample(movingElapsedSec: moving, speedMps: 0,
                                             heartRateBpm: heartRateBpm, isPaused: true))
             refreshPublished(now: now)
@@ -496,10 +506,12 @@ final class RunningSessionController: ObservableObject {
         }
         if decision.shouldAnnounce, let hr = validHR {
             announce(.highHeartRate(bpm: hr))
+            // 高心率為安全警報：開啟漂移提醒抑制窗（同一 checkpoint 一併持久化）
+            driftAlert.noteHighHeartRateAlert(atMovingSec: moving)
             writeCheckpoint(now: now)    // 冷卻時間戳需持久化
         }
 
-        // 心率漂移 Shadow（只記錄不播報）
+        // 心率漂移：每秒記錄，每 60 秒的滾動評估交給漂移提醒引擎
         let raw = pipeline.rawDistanceMeters
         var instantSpeed = 0.0
         if let r0 = lastTickRaw, let t0 = lastTickMoving, moving > t0 {
@@ -507,9 +519,17 @@ final class RunningSessionController: ObservableObject {
         }
         lastTickRaw = raw
         lastTickMoving = moving
-        drift.ingest(CardiacDriftSample(movingElapsedSec: moving, speedMps: instantSpeed,
-                                        heartRateBpm: heartRateBpm, gradePercent: nil,
-                                        cadenceLockSuspected: lock, isPaused: false))
+        let evaluation = drift.ingest(CardiacDriftSample(movingElapsedSec: moving, speedMps: instantSpeed,
+                                                         heartRateBpm: heartRateBpm, gradePercent: nil,
+                                                         cadenceLockSuspected: lock, isPaused: false))
+        if let evaluation {
+            // 樣本被忽略時 decision 沿用上一筆判定，仍以其持續高心率狀態抑制（安全側）
+            let driftDecision = driftAlert.evaluate(evaluation, isHighHeartRateSustained: decision.isSustainedHigh)
+            if driftDecision.shouldAnnounce, let bpm = driftDecision.driftBpm {
+                announce(.cardiacDrift(driftBpm: RunningAnnouncementText.spokenDriftBpm(bpm)))
+                writeCheckpoint(now: now)    // 漂移提醒冷卻需持久化
+            }
+        }
 
         // 配速視窗
         paceSamples.append((t: moving, d: raw))
@@ -719,6 +739,8 @@ final class RunningSessionController: ObservableObject {
         hrEngine        = HighHeartRateAlertEngine(config: HighHeartRateAlertConfig(thresholdBpm: preferences.highHRThresholdBpm))
         cadenceDetector = CadenceLockDetector()
         drift           = CardiacDriftTracker(targetPaceSecPerKm: preferences.targetPaceSecPerKm)
+        // 開關與門檻為場次開始（或復原）時的快照，場次中改設定從下一場生效
+        driftAlert      = CardiacDriftAlertEngine(config: CardiacDriftAlertConfig(preferences: preferences))
         schedule        = CheckpointWriteSchedule()
         kmSplitEnabled  = preferences.kmSplitAnnouncementEnabled
         highHRThresholdBpm = preferences.highHRThresholdBpm
@@ -1009,6 +1031,7 @@ final class RunningSessionController: ObservableObject {
         cp.highHRAlertState          = hrEngine.persistedState
         cp.cadenceLockSuspectedCount = cadenceDetector.suspectedCount
         cp.cardiacDriftBaseline      = drift.persistedState
+        cp.cardiacDriftAlertState    = driftAlert.persistedState
         cp.sessionStats              = stats
         cp.kmSplitState              = split
         if let engine = routeEngine, let summary = routeShadowSummary {

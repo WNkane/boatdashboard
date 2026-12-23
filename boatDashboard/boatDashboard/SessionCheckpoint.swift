@@ -84,6 +84,8 @@ struct ActiveSessionCheckpoint: Codable, Equatable {
     var routeShadowState: RouteShadowCheckpointState?
     /// 課表間歇引擎狀態。Optional：未依課表執行或舊版 checkpoint 為 nil
     var workoutState: WorkoutIntervalEngineSnapshot?
+    /// 心率漂移提醒冷卻 / 高心率抑制窗（移動時間）。Optional：舊版 checkpoint 或公路車為 nil
+    var cardiacDriftAlertState: CardiacDriftAlertPersistedState?
 
     init(activityUUID: UUID,
          sportMode: SportMode,
@@ -117,6 +119,7 @@ struct ActiveSessionCheckpoint: Codable, Equatable {
         self.kmSplitState              = nil
         self.routeShadowState          = nil
         self.workoutState              = nil
+        self.cardiacDriftAlertState    = nil
     }
 
     // MARK: Codable（routeShadowState / workoutState 損毀時僅捨棄，不影響主場次復原）
@@ -131,6 +134,7 @@ struct ActiveSessionCheckpoint: Codable, Equatable {
         case lastFlushedSequenceIndex
         case sessionStats, kmSplitState, routeShadowState
         case workoutState
+        case cardiacDriftAlertState
     }
 
     init(from decoder: Decoder) throws {
@@ -164,6 +168,9 @@ struct ActiveSessionCheckpoint: Codable, Equatable {
         self.routeShadowState          = try? c.decodeIfPresent(RouteShadowCheckpointState.self, forKey: .routeShadowState)
         // 課表狀態同理：損毀時只捨棄課表進度（場次照常復原，之後不再執行課表）
         self.workoutState              = try? c.decodeIfPresent(WorkoutIntervalEngineSnapshot.self, forKey: .workoutState)
+        // 漂移提醒狀態損毀時捨棄（等同無冷卻紀錄），不影響主場次復原
+        self.cardiacDriftAlertState    = try? c.decodeIfPresent(CardiacDriftAlertPersistedState.self,
+                                                                forKey: .cardiacDriftAlertState)
     }
 
     var sportMode: SportMode? { SportMode(rawValue: sportModeRaw) }
