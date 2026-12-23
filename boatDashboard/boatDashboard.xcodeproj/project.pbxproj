@@ -62,6 +62,8 @@
 		AA001F002F670002004803AC /* WorkoutIntervalEngine.swift in Sources */ = {isa = PBXBuildFile; fileRef = AA001F012F670002004803AC /* WorkoutIntervalEngine.swift */; };
 		AA0020002F670002004803AC /* WorkoutProgressView.swift in Sources */ = {isa = PBXBuildFile; fileRef = AA0020012F670002004803AC /* WorkoutProgressView.swift */; };
 		AA0021002F670002004803AC /* WorkoutIntervalEngineTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = AA0021012F670002004803AC /* WorkoutIntervalEngineTests.swift */; };
+		AA0022002F670002004803AC /* FinishTimeEstimator.swift in Sources */ = {isa = PBXBuildFile; fileRef = AA0022012F670002004803AC /* FinishTimeEstimator.swift */; };
+		AA0023002F670002004803AC /* FinishTimeEstimatorTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = AA0023012F670002004803AC /* FinishTimeEstimatorTests.swift */; };
 /* End PBXBuildFile section */
 
 /* Begin PBXContainerItemProxy section */
@@ -141,6 +143,8 @@
 		AA001F012F670002004803AC /* WorkoutIntervalEngine.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = WorkoutIntervalEngine.swift; sourceTree = "<group>"; };
 		AA0020012F670002004803AC /* WorkoutProgressView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = WorkoutProgressView.swift; sourceTree = "<group>"; };
 		AA0021012F670002004803AC /* WorkoutIntervalEngineTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = WorkoutIntervalEngineTests.swift; sourceTree = "<group>"; };
+		AA0022012F670002004803AC /* FinishTimeEstimator.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = FinishTimeEstimator.swift; sourceTree = "<group>"; };
+		AA0023012F670002004803AC /* FinishTimeEstimatorTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = FinishTimeEstimatorTests.swift; sourceTree = "<group>"; };
 /* End PBXFileReference section */
 
 /* Begin PBXFrameworksBuildPhase section */
@@ -230,6 +234,7 @@
 				AA0017012F670002004803AC /* CyclingDashboardView.swift */,
 				AA001F012F670002004803AC /* WorkoutIntervalEngine.swift */,
 				AA0020012F670002004803AC /* WorkoutProgressView.swift */,
+				AA0022012F670002004803AC /* FinishTimeEstimator.swift */,
 				AA0003012F670002004803AC /* boatDashboard.entitlements */,
 				5A0EC4C42F66FF0A004803AC /* ContentView.swift */,
 				5A0EC4C52F66FF0A004803AC /* LocationManager.swift */,
@@ -260,6 +265,7 @@
 				AA001D012F670002004803AC /* GPXRouteProjectionTests.swift */,
 				AA001E012F670002004803AC /* WorkoutPlanTests.swift */,
 				AA0021012F670002004803AC /* WorkoutIntervalEngineTests.swift */,
+				AA0023012F670002004803AC /* FinishTimeEstimatorTests.swift */,
 			);
 			path = boatDashboardTests;
 			sourceTree = "<group>";
@@ -446,6 +452,7 @@
 				AA001C002F670002004803AC /* RouteProjection.swift in Sources */,
 				AA001F002F670002004803AC /* WorkoutIntervalEngine.swift in Sources */,
 				AA0020002F670002004803AC /* WorkoutProgressView.swift in Sources */,
+				AA0022002F670002004803AC /* FinishTimeEstimator.swift in Sources */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
@@ -461,6 +468,7 @@
 				AA001D002F670002004803AC /* GPXRouteProjectionTests.swift in Sources */,
 				AA001E002F670002004803AC /* WorkoutPlanTests.swift in Sources */,
 				AA0021002F670002004803AC /* WorkoutIntervalEngineTests.swift in Sources */,
+				AA0023002F670002004803AC /* FinishTimeEstimatorTests.swift in Sources */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};

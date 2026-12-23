@@ -127,6 +127,42 @@ struct RunningSettingsView: View {
             } footer: {
                 Text("僅用於心率漂移紀錄（不播報）。")
             }
+
+            Section {
+                // Stepper 的 in: 範圍與 RunningPreferences 的 clamp 範圍一致，UI 直接改值也不會超出
+                Stepper(value: $sportSettings.running.targetFinishTimeSec,
+                        in: RunningPreferences.targetFinishTimeSecRange,
+                        step: RunningPreferences.targetFinishTimeStepSec) {
+                    HStack {
+                        Text("目標完賽時間")
+                        Spacer()
+                        Text(RunFormat.hms(Double(sportSettings.running.targetFinishTimeSec)))
+                            .foregroundStyle(.orange).monospacedDigit()
+                    }
+                }
+                // 步進只加減 100 m，不對齊整數：21.0975 km 會變成 21.1975 / 20.9975 km，保留小數尾數
+                Stepper(value: $sportSettings.running.targetDistanceMeters,
+                        in: RunningPreferences.targetDistanceMetersRange,
+                        step: RunningPreferences.targetDistanceStepMeters) {
+                    HStack {
+                        Text("目標距離")
+                        Spacer()
+                        Text("\(RunFormat.km(sportSettings.running.targetDistanceMeters)) km")
+                            .foregroundStyle(.cyan).monospacedDigit()
+                    }
+                }
+                Menu {
+                    ForEach(RunningTargetDistancePreset.allCases) { preset in
+                        Button(preset.label) { sportSettings.running.targetDistanceMeters = preset.meters }
+                    }
+                } label: {
+                    Label("套用常用距離", systemImage: "flag.checkered")
+                }
+            } header: {
+                Text("預估完賽")
+            } footer: {
+                Text("跑步中依近 3 分鐘配速（混合全程平均）推估完賽時間，並與目標時間比較。若選用的補給計畫有公告距離，該場以計畫距離為準，覆蓋此處的目標距離。設定變更從下一場開始生效。")
+            }
         }
         .scrollContentBackground(.hidden)
         .background(Color.black.ignoresSafeArea())

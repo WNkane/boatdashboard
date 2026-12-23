@@ -11,6 +11,18 @@ struct RunningPreferences: Codable, Equatable {
     static let highHRThresholdRange      = 120...220
     /// 半馬目標配速 4:58/km（供心率漂移 Shadow 計算排除低速樣本）
     static let defaultTargetPaceSecPerKm = 298
+    /// 預估完賽的目標時間預設 1:45:00（半馬 sub-105）
+    static let defaultTargetFinishTimeSec = 6_300
+    /// 目標時間合法範圍：10 分鐘–12 小時（5K 到超馬關門皆可涵蓋）
+    static let targetFinishTimeSecRange   = 600...43_200
+    /// 目標時間設定步進（秒）
+    static let targetFinishTimeStepSec    = 30
+    /// 預估完賽的目標距離預設為半馬 21.0975 km
+    static let defaultTargetDistanceMeters: Double = 21_097.5
+    /// 目標距離合法範圍：1–100 km
+    static let targetDistanceMetersRange: ClosedRange<Double> = 1_000...100_000
+    /// 目標距離設定步進（公尺）。步進只加減、不對齊整數，保留 21,097.5 的小數尾數
+    static let targetDistanceStepMeters: Double = 100
 
     var highHRThresholdBpm: Int
     /// 每公里報時（可關）
@@ -18,19 +30,28 @@ struct RunningPreferences: Codable, Equatable {
     var targetPaceSecPerKm: Int
     /// 跑步儀表板選用的補給計畫；nil = 不使用
     var selectedFuelingPlanID: UUID?
+    /// 預估完賽的目標時間（秒，移動時間基準）
+    var targetFinishTimeSec: Int
+    /// 預估完賽的目標距離（公尺）。選用的補給計畫有公告距離時，場次以計畫距離為準（見 `FinishTimeTarget.resolve`）
+    var targetDistanceMeters: Double
 
     init(highHRThresholdBpm: Int = RunningPreferences.defaultHighHRThresholdBpm,
          kmSplitAnnouncementEnabled: Bool = true,
          targetPaceSecPerKm: Int = RunningPreferences.defaultTargetPaceSecPerKm,
-         selectedFuelingPlanID: UUID? = nil) {
+         selectedFuelingPlanID: UUID? = nil,
+         targetFinishTimeSec: Int = RunningPreferences.defaultTargetFinishTimeSec,
+         targetDistanceMeters: Double = RunningPreferences.defaultTargetDistanceMeters) {
         self.highHRThresholdBpm         = RunningPreferences.clampedThreshold(highHRThresholdBpm)
         self.kmSplitAnnouncementEnabled = kmSplitAnnouncementEnabled
         self.targetPaceSecPerKm         = targetPaceSecPerKm
         self.selectedFuelingPlanID      = selectedFuelingPlanID
+        self.targetFinishTimeSec        = RunningPreferences.clampedTargetFinishTime(targetFinishTimeSec)
+        self.targetDistanceMeters       = RunningPreferences.clampedTargetDistance(targetDistanceMeters)
     }
 
     private enum CodingKeys: String, CodingKey {
         case highHRThresholdBpm, kmSplitAnnouncementEnabled, targetPaceSecPerKm, selectedFuelingPlanID
+        case targetFinishTimeSec, targetDistanceMeters
     }
 
     init(from decoder: Decoder) throws {
@@ -42,10 +63,54 @@ struct RunningPreferences: Codable, Equatable {
         self.targetPaceSecPerKm         = try c.decodeIfPresent(Int.self, forKey: .targetPaceSecPerKm)
             ?? RunningPreferences.defaultTargetPaceSecPerKm
         self.selectedFuelingPlanID      = try c.decodeIfPresent(UUID.self, forKey: .selectedFuelingPlanID)
+        // 舊資料無下列欄位時帶預設值；型別不符（損毀）也退回預設，不讓整份偏好設定解碼失敗
+        let finishTime = (try? c.decodeIfPresent(Int.self, forKey: .targetFinishTimeSec))
+            ?? RunningPreferences.defaultTargetFinishTimeSec
+        self.targetFinishTimeSec        = RunningPreferences.clampedTargetFinishTime(finishTime)
+        let distance = (try? c.decodeIfPresent(Double.self, forKey: .targetDistanceMeters))
+            ?? RunningPreferences.defaultTargetDistanceMeters
+        self.targetDistanceMeters       = RunningPreferences.clampedTargetDistance(distance)
     }
 
     static func clampedThreshold(_ value: Int) -> Int {
         min(max(value, highHRThresholdRange.lowerBound), highHRThresholdRange.upperBound)
+    }
+
+    static func clampedTargetFinishTime(_ value: Int) -> Int {
+        min(max(value, targetFinishTimeSecRange.lowerBound), targetFinishTimeSecRange.upperBound)
+    }
+
+    /// 非有限值退回預設；其餘夾到合法範圍（不做步進對齊，保留小數尾數）
+    static func clampedTargetDistance(_ value: Double) -> Double {
+        guard value.isFinite else { return defaultTargetDistanceMeters }
+        return min(max(value, targetDistanceMetersRange.lowerBound), targetDistanceMetersRange.upperBound)
+    }
+}
+
+// MARK: - Target Distance Presets
+
+/// 設定頁「套用常用距離」選單
+enum RunningTargetDistancePreset: String, CaseIterable, Identifiable {
+    case fiveK, tenK, halfMarathon, marathon
+
+    var id: String { rawValue }
+
+    var meters: Double {
+        switch self {
+        case .fiveK:        return 5_000
+        case .tenK:         return 10_000
+        case .halfMarathon: return 21_097.5
+        case .marathon:     return 42_195
+        }
+    }
+
+    var label: String {
+        switch self {
+        case .fiveK:        return "5 公里"
+        case .tenK:         return "10 公里"
+        case .halfMarathon: return "半馬（21.0975 公里）"
+        case .marathon:     return "全馬（42.195 公里）"
+        }
     }
 }
 
@@ -155,6 +220,14 @@ enum RunFormat {
         let s = Int(seconds)
         let h = s / 3600, m = (s % 3600) / 60, sec = s % 60
         return h > 0 ? String(format: "%d:%02d:%02d", h, m, sec) : String(format: "%d:%02d", m, sec)
+    }
+
+    /// 秒 → 固定 "h:mm:ss"（完賽時間 / 目標時間用，未滿 1 小時也顯示 "0:45:00"）
+    static func hms(_ seconds: Double) -> String {
+        // 上限防極大有限值轉 Int 溢位（100 小時已遠超任何完賽時間）
+        guard seconds.isFinite, seconds >= 0, seconds < 360_000 else { return "-:--:--" }
+        let s = Int(seconds.rounded())
+        return String(format: "%d:%02d:%02d", s / 3600, (s % 3600) / 60, s % 60)
     }
 
     /// 配速（秒/公里）→ "m:ss"；nil / 非有限 / 超過 30 分鐘視為無效

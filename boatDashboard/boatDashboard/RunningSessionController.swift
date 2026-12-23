@@ -156,6 +156,10 @@ final class RunningSessionController: ObservableObject {
     @Published private(set) var highHRThresholdBpm: Int = RunningPreferences.defaultHighHRThresholdBpm
     /// 課表進度；nil = 本場未依課表執行
     @Published private(set) var workoutProgress: WorkoutProgress?
+    /// 本場完賽目標（start / restore 時由當下的偏好設定與計畫決定）；未進行時為 nil
+    @Published private(set) var finishTarget: FinishTimeTarget?
+    /// 預估完賽時間與目標差值；不可用時 UI 顯示「計算中」
+    @Published private(set) var finishEstimate: FinishTimeEstimate = .unavailable(.notActive)
     /// 靜音：切到 true 時立即停止目前播報並清空佇列（不會為此初始化語音引擎）
     @Published var isMuted = false {
         didSet { if isMuted && !oldValue { stopAnnouncements() } }
@@ -204,6 +208,9 @@ final class RunningSessionController: ObservableObject {
     private var splitBeforeCalibration: KmSplitState?
     /// 即時配速視窗（移動時間, rawDistance）；用 rawDistance 避免校正跳變污染配速
     private var paceSamples: [(t: Double, d: Double)] = []
+    /// 預估完賽的近期配速視窗（移動時間, 校正後距離）。校正 / Undo 成功時整體平移，resume 時清空。
+    /// 不寫入 checkpoint：復原後重新累積，累積足夠前顯示「計算中」
+    private var finishEstimator = FinishTimeEstimator()
     /// 心率漂移用的逐秒速度
     private var lastTickRaw: Double?
     private var lastTickMoving: Double?
@@ -256,6 +263,9 @@ final class RunningSessionController: ObservableObject {
         fuelingPlan           = plan
         planSnapshotJSON      = plan?.snapshotJSON()
         aidEngine             = runPlan.map { AidStationAlertEngine(plan: $0) }
+        // 目標為開始時的快照：場次進行中改設定不影響本場（與其他偏好設定語意一致）
+        finishTarget          = FinishTimeTarget.resolve(planOfficialDistanceMeters: plan?.officialDistanceMeters,
+                                                         preferences: preferences)
         setUpRouteShadow(plan: plan, restored: nil)
         // 模式不符（含舊資料 nil = 龍舟）的課表不執行
         workoutEngine         = workoutPlan
@@ -296,6 +306,9 @@ final class RunningSessionController: ObservableObject {
         fuelingPlan           = plan
         aidEngine             = plan.flatMap { p -> FuelingPlan? in p.stations.isEmpty ? nil : p }
                                     .map { AidStationAlertEngine(plan: $0, restoredStates: cp.aidStationStates) }
+        // 計畫距離取自 checkpoint 快照；目標時間 / 設定距離取自復原當下傳入的偏好設定（checkpoint 不存目標）
+        finishTarget          = FinishTimeTarget.resolve(planOfficialDistanceMeters: plan?.officialDistanceMeters,
+                                                         preferences: preferences)
         setUpRouteShadow(plan: plan, restored: cp.routeShadowState)
         pipeline = DistancePipeline.restored(config: DistancePipelineConfig(sportMode: .running),
                                              rawDistanceMeters: max(0, cp.rawDistanceMeters - cp.startOffsetMeters),
@@ -346,6 +359,8 @@ final class RunningSessionController: ObservableObject {
         routeEngine?.resetMotionHistory()
         clearAlertFlags()
         paceSamples.removeAll()
+        // 預估視窗不跨暫停：重新累積，足夠前顯示「計算中」
+        finishEstimator.reset()
         lastTickRaw = nil
         lastTickMoving = nil
         refreshPublished(now: now)
@@ -399,6 +414,8 @@ final class RunningSessionController: ObservableObject {
         )
         phase = .idle
         clearTransientFlags()
+        // 結束後不殘留預估，避免待機畫面顯示上一場的數字
+        clearFinishEstimate()
         // 清掉佇列中過期的水站 / 報時播報，再播「跑步結束」
         stopAnnouncements()
         announce(.finish)
@@ -497,6 +514,8 @@ final class RunningSessionController: ObservableObject {
         // 配速視窗
         paceSamples.append((t: moving, d: raw))
         paceSamples.removeAll { moving - $0.t > Self.paceWindowSec }
+        // 預估完賽視窗（校正後距離；校正 / Undo 時另行平移）
+        finishEstimator.record(movingSec: moving, distanceMeters: currentEffectiveDistance)
 
         // 路線投影 Shadow：只記錄偏差，不回寫任何主距離狀態
         if let engine = routeEngine {
@@ -582,6 +601,7 @@ final class RunningSessionController: ObservableObject {
         let ref = usableReference(reference, now: now)
         let before = ref?.effectiveDistanceMeters ?? currentEffectiveDistance
         let splitBefore = split
+        let offsetBefore = calibrator.offsetMeters
         let result = calibrator.apply(targetKm: targetKm,
                                       effectiveDistance: before,
                                       entry: entry,
@@ -589,6 +609,8 @@ final class RunningSessionController: ObservableObject {
                                       currentStationStates: aidEngine?.states ?? [:],
                                       now: now)
         if case .applied = result {
+            // 校正跳變不得進入預估視窗：既有樣本整體平移同一 offset 變化量
+            finishEstimator.shiftDistances(by: calibrator.offsetMeters - offsetBefore)
             if var engine = aidEngine {
                 let events = engine.redirectAfterCalibration(effectiveDistance: currentEffectiveDistance, now: now)
                 aidEngine = engine
@@ -613,10 +635,13 @@ final class RunningSessionController: ObservableObject {
 
     @discardableResult
     func undoCalibration(now: Date) -> Bool {
+        let offsetBefore = calibrator.offsetMeters
         guard let undo = calibrator.undo(effectiveDistance: currentEffectiveDistance, now: now) else {
             refreshPublished(now: now)
             return false
         }
+        // Undo 的距離跳變同樣平移預估視窗樣本
+        finishEstimator.shiftDistances(by: calibrator.offsetMeters - offsetBefore)
         if var engine = aidEngine {
             let events = engine.restoreAfterUndo(previousStates: undo.previousStationStates,
                                                  effectiveDistance: currentEffectiveDistance,
@@ -726,6 +751,14 @@ final class RunningSessionController: ObservableObject {
         stationStates           = [:]
         workoutEngine           = nil
         workoutProgress         = nil
+        clearFinishEstimate()
+    }
+
+    /// 預估完賽狀態歸零（start / restore 前、finish / discard 後）
+    private func clearFinishEstimate() {
+        finishEstimator.reset()
+        finishTarget   = nil
+        finishEstimate = .unavailable(.notActive)
     }
 
     /// 心率警報暫態（暫停 / 繼續 / 心率斷線時重設）
@@ -931,12 +964,30 @@ final class RunningSessionController: ObservableObject {
         let eff = currentEffectiveDistance
         averagePaceSecPerKm = (eff > 50 && movingDurationSec > 0) ? movingDurationSec / (eff / 1000) : nil
 
+        refreshFinishEstimate(effectiveDistance: eff)
         refreshStations(now: now)
         refreshWorkoutProgress(now: now)
         let newUndo = calibrator.pendingUndo.flatMap {
             DistanceCalibrator.isUndoWindowOpen($0, now: now) ? $0.expiresAt : nil
         }
         if newUndo != undoExpiresAt { undoExpiresAt = newUndo }
+    }
+
+    /// 預估完賽：暫停 / 未進行時為「計算中」（由估算器依 isActive / isPaused 判定）
+    private func refreshFinishEstimate(effectiveDistance: Double) {
+        let estimate: FinishTimeEstimate
+        if let target = finishTarget {
+            estimate = finishEstimator.estimate(FinishTimeEstimator.Input(
+                effectiveDistanceMeters: effectiveDistance,
+                movingSec: movingDurationSec,
+                targetDistanceMeters: target.distanceMeters,
+                targetTimeSec: target.timeSec,
+                isActive: isActive,
+                isPaused: isPaused))
+        } else {
+            estimate = .unavailable(.notActive)
+        }
+        if estimate != finishEstimate { finishEstimate = estimate }
     }
 
     // MARK: Checkpoint

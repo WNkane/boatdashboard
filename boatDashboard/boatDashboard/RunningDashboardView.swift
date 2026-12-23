@@ -187,6 +187,8 @@ struct RunningDashboardView: View {
                 .frame(maxWidth: .infinity, alignment: .leading)
                 .background(RoundedRectangle(cornerRadius: 16).fill(Color(white: 0.1)))
 
+                standbyFinishTargetCard
+
                 VStack(alignment: .leading, spacing: 8) {
                     Label("感測器與警報", systemImage: "sensor.fill")
                         .font(.caption.bold()).foregroundStyle(.orange)
@@ -224,6 +226,34 @@ struct RunningDashboardView: View {
             }
             .padding()
         }
+    }
+
+    /// 開跑前確認完賽目標：與 `startRun()` 傳給控制器的計畫 / 偏好設定同一來源，結果一致
+    private var standbyFinishTargetCard: some View {
+        let target = FinishTimeTarget.resolve(planOfficialDistanceMeters: selectedPlan?.officialDistanceMeters,
+                                              preferences: sportSettings.running)
+        return VStack(alignment: .leading, spacing: 8) {
+            Label("完賽目標", systemImage: "flag.checkered")
+                .font(.caption.bold()).foregroundStyle(.orange)
+            HStack {
+                Text("目標時間").foregroundStyle(.gray)
+                Spacer()
+                Text(RunFormat.hms(target.timeSec)).foregroundStyle(.white).monospacedDigit()
+            }
+            HStack {
+                Text("目標距離").foregroundStyle(.gray)
+                Spacer()
+                Text("\(RunFormat.km(target.distanceMeters)) km").foregroundStyle(.cyan).monospacedDigit()
+            }
+            Text(target.distanceSource == .fuelingPlan
+                 ? "距離來自補給計畫公告距離（覆蓋設定值）"
+                 : "距離來自跑步設定（選用有公告距離的補給計畫時以計畫為準）")
+                .font(.caption2).foregroundStyle(.gray)
+        }
+        .font(.subheadline)
+        .padding()
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(RoundedRectangle(cornerRadius: 16).fill(Color(white: 0.1)))
     }
 
     private var heartRateSourceLabel: String {
@@ -316,6 +346,8 @@ struct RunningDashboardView: View {
                         .onTapGesture { showHRPicker = true }
                 }
 
+                finishEstimateCard
+
                 nextStationBar
 
                 calibrationButtons
@@ -360,6 +392,41 @@ struct RunningDashboardView: View {
         .frame(maxWidth: .infinity)
         .background(RoundedRectangle(cornerRadius: 12)
             .fill(session.isHighHeartRateSustained ? Color.red.opacity(0.25) : Color(white: 0.1)))
+    }
+
+    /// 預估完賽卡：不可用（含暫停）時顯示「計算中」，不顯示任何推估數字
+    private var finishEstimateCard: some View {
+        let prediction = session.finishEstimate.prediction
+        let deltaColor: Color = {
+            guard let d = prediction?.deltaSec, d.isFinite, abs(d) >= 0.5 else { return .white }
+            return d > 0 ? .red : .green
+        }()
+        return HStack(alignment: .center, spacing: 12) {
+            VStack(alignment: .leading, spacing: 2) {
+                Text(prediction?.hasReachedTarget == true ? "完賽時間" : "預估完賽")
+                    .font(.caption2).foregroundStyle(.gray)
+                Text(prediction.map { RunFormat.hms($0.predictedFinishSec) } ?? "計算中")
+                    .font(.system(size: prediction == nil ? 24 : 34, weight: .bold, design: .rounded))
+                    .foregroundStyle(prediction == nil ? .gray : .white)
+                    .monospacedDigit()
+                    .minimumScaleFactor(0.6).lineLimit(1)
+            }
+            Spacer()
+            VStack(alignment: .trailing, spacing: 4) {
+                Text(prediction.map { FinishTimeEstimator.deltaDescription($0.deltaSec) } ?? "--")
+                    .font(.subheadline.bold())
+                    .foregroundStyle(prediction == nil ? .gray : deltaColor)
+                    .monospacedDigit()
+                if let target = session.finishTarget {
+                    Text("目標 \(RunFormat.hms(target.timeSec)) · \(RunFormat.km(target.distanceMeters)) km")
+                        .font(.caption2).foregroundStyle(.gray)
+                        .monospacedDigit()
+                }
+            }
+        }
+        .padding(12)
+        .frame(maxWidth: .infinity)
+        .background(RoundedRectangle(cornerRadius: 12).fill(Color(white: 0.1)))
     }
 
     @ViewBuilder
