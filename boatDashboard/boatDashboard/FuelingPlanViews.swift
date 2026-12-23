@@ -49,6 +49,7 @@ struct FuelingPlanListView: View {
     @EnvironmentObject var sportSettings: SportSettingsStore
 
     @State private var editingPlan: FuelingPlan?
+    @State private var showGenerator = false
 
     var body: some View {
         List {
@@ -59,13 +60,32 @@ struct FuelingPlanListView: View {
                     .listRowBackground(Color(white: 0.1))
             }
 
+            Section {
+                Button {
+                    showGenerator = true
+                } label: {
+                    HStack(spacing: 12) {
+                        Image(systemName: "wand.and.stars")
+                            .font(.title3).foregroundStyle(.orange)
+                        VStack(alignment: .leading, spacing: 2) {
+                            Text("補給計畫產生器").font(.subheadline.bold()).foregroundStyle(.white)
+                            Text("輸入目標時間、體重與水站，自動算出膠、鹽錠與喝水")
+                                .font(.caption).foregroundStyle(.gray)
+                        }
+                        Spacer()
+                        Image(systemName: "chevron.right").font(.caption).foregroundStyle(.gray)
+                    }
+                }
+                .listRowBackground(Color(white: 0.1))
+            }
+
             if fuelingStore.plans.isEmpty {
                 Section {
                     VStack(spacing: 10) {
                         Image(systemName: "drop.circle")
                             .font(.system(size: 40)).foregroundStyle(.gray)
                         Text("尚無補給計畫").font(.headline).foregroundStyle(.white)
-                        Text("點右上角「＋」新增空白計畫或加入國道馬半馬範本")
+                        Text("點右上角「＋」新增空白計畫、加入國道馬半馬範本，或用上方產生器建立")
                             .font(.caption).foregroundStyle(.gray)
                             .multilineTextAlignment(.center)
                     }
@@ -106,6 +126,11 @@ struct FuelingPlanListView: View {
                     } label: {
                         Label("加入國道馬半馬範本", systemImage: "doc.on.doc")
                     }
+                    Button {
+                        showGenerator = true
+                    } label: {
+                        Label("補給計畫產生器", systemImage: "wand.and.stars")
+                    }
                 } label: {
                     Image(systemName: "plus").foregroundStyle(.orange)
                 }
@@ -115,6 +140,10 @@ struct FuelingPlanListView: View {
             FuelingPlanEditorView(plan: plan) { saved in
                 fuelingStore.save(saved)
             }
+        }
+        .sheet(isPresented: $showGenerator) {
+            FuelingPlanGeneratorView()
+                .environmentObject(fuelingStore)
         }
     }
 

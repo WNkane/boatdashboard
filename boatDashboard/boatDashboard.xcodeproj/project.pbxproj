@@ -85,6 +85,9 @@
 		AA0038002F670002004803AC /* CoachModeViews.swift in Sources */ = {isa = PBXBuildFile; fileRef = AA0038012F670002004803AC /* CoachModeViews.swift */; };
 		AA0039002F670002004803AC /* TeamTrackingTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = AA0039012F670002004803AC /* TeamTrackingTests.swift */; };
 		AA003A002F670002004803AC /* CoachModeTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = AA003A012F670002004803AC /* CoachModeTests.swift */; };
+		AA003B002F670002004803AC /* FuelingPlanGenerator.swift in Sources */ = {isa = PBXBuildFile; fileRef = AA003B012F670002004803AC /* FuelingPlanGenerator.swift */; };
+		AA003C002F670002004803AC /* FuelingPlanGeneratorViews.swift in Sources */ = {isa = PBXBuildFile; fileRef = AA003C012F670002004803AC /* FuelingPlanGeneratorViews.swift */; };
+		AA003D002F670002004803AC /* FuelingPlanGeneratorTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = AA003D012F670002004803AC /* FuelingPlanGeneratorTests.swift */; };
 		AA0028022F670002004803AC /* boatDashboardLiveActivity.appex in Embed App Extensions */ = {isa = PBXBuildFile; fileRef = AA0028012F670002004803AC /* boatDashboardLiveActivity.appex */; settings = {ATTRIBUTES = (RemoveHeadersOnCopy, ); }; };
 /* End PBXBuildFile section */
 
@@ -208,6 +211,9 @@
 		AA0038012F670002004803AC /* CoachModeViews.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = CoachModeViews.swift; sourceTree = "<group>"; };
 		AA0039012F670002004803AC /* TeamTrackingTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = TeamTrackingTests.swift; sourceTree = "<group>"; };
 		AA003A012F670002004803AC /* CoachModeTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = CoachModeTests.swift; sourceTree = "<group>"; };
+		AA003B012F670002004803AC /* FuelingPlanGenerator.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = FuelingPlanGenerator.swift; sourceTree = "<group>"; };
+		AA003C012F670002004803AC /* FuelingPlanGeneratorViews.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = FuelingPlanGeneratorViews.swift; sourceTree = "<group>"; };
+		AA003D012F670002004803AC /* FuelingPlanGeneratorTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = FuelingPlanGeneratorTests.swift; sourceTree = "<group>"; };
 		AA0028012F670002004803AC /* boatDashboardLiveActivity.appex */ = {isa = PBXFileReference; explicitFileType = "wrapper.app-extension"; includeInIndex = 0; path = boatDashboardLiveActivity.appex; sourceTree = BUILT_PRODUCTS_DIR; };
 		AA00280E2F670002004803AC /* Info.plist */ = {isa = PBXFileReference; lastKnownFileType = text.plist.xml; path = Info.plist; sourceTree = "<group>"; };
 /* End PBXFileReference section */
@@ -304,6 +310,8 @@
 				AA0036012F670002004803AC /* CoachSupabaseClient.swift */,
 				AA0037012F670002004803AC /* CoachModeController.swift */,
 				AA0038012F670002004803AC /* CoachModeViews.swift */,
+				AA003B012F670002004803AC /* FuelingPlanGenerator.swift */,
+				AA003C012F670002004803AC /* FuelingPlanGeneratorViews.swift */,
 				AA000B012F670002004803AC /* DistancePipeline.swift */,
 				AA000D012F670002004803AC /* RunningSettings.swift */,
 				AA000E012F670002004803AC /* RunningSessionController.swift */,
@@ -359,6 +367,7 @@
 				AA002D012F670002004803AC /* SweetSpotTests.swift */,
 				AA0039012F670002004803AC /* TeamTrackingTests.swift */,
 				AA003A012F670002004803AC /* CoachModeTests.swift */,
+				AA003D012F670002004803AC /* FuelingPlanGeneratorTests.swift */,
 			);
 			path = boatDashboardTests;
 			sourceTree = "<group>";
@@ -580,6 +589,8 @@
 				AA0036002F670002004803AC /* CoachSupabaseClient.swift in Sources */,
 				AA0037002F670002004803AC /* CoachModeController.swift in Sources */,
 				AA0038002F670002004803AC /* CoachModeViews.swift in Sources */,
+				AA003B002F670002004803AC /* FuelingPlanGenerator.swift in Sources */,
+				AA003C002F670002004803AC /* FuelingPlanGeneratorViews.swift in Sources */,
 				AA000B002F670002004803AC /* DistancePipeline.swift in Sources */,
 				AA000D002F670002004803AC /* RunningSettings.swift in Sources */,
 				AA000E002F670002004803AC /* RunningSessionController.swift in Sources */,
@@ -620,6 +631,7 @@
 				AA002D002F670002004803AC /* SweetSpotTests.swift in Sources */,
 				AA0039002F670002004803AC /* TeamTrackingTests.swift in Sources */,
 				AA003A002F670002004803AC /* CoachModeTests.swift in Sources */,
+				AA003D002F670002004803AC /* FuelingPlanGeneratorTests.swift in Sources */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
