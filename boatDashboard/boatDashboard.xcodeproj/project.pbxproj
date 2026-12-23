@@ -93,6 +93,8 @@
 		AA0040002F670002004803AC /* FITExport.swift in Sources */ = {isa = PBXBuildFile; fileRef = AA0040012F670002004803AC /* FITExport.swift */; };
 		AA0041002F670002004803AC /* FITExportTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = AA0041012F670002004803AC /* FITExportTests.swift */; };
 		AA0042002F670002004803AC /* CyclingComputerTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = AA0042012F670002004803AC /* CyclingComputerTests.swift */; };
+		AA0043002F670002004803AC /* RouteCorrection.swift in Sources */ = {isa = PBXBuildFile; fileRef = AA0043012F670002004803AC /* RouteCorrection.swift */; };
+		AA0044002F670002004803AC /* RouteCorrectionTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = AA0044012F670002004803AC /* RouteCorrectionTests.swift */; };
 		AA0028022F670002004803AC /* boatDashboardLiveActivity.appex in Embed App Extensions */ = {isa = PBXBuildFile; fileRef = AA0028012F670002004803AC /* boatDashboardLiveActivity.appex */; settings = {ATTRIBUTES = (RemoveHeadersOnCopy, ); }; };
 /* End PBXBuildFile section */
 
@@ -224,6 +226,8 @@
 		AA0040012F670002004803AC /* FITExport.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = FITExport.swift; sourceTree = "<group>"; };
 		AA0041012F670002004803AC /* FITExportTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = FITExportTests.swift; sourceTree = "<group>"; };
 		AA0042012F670002004803AC /* CyclingComputerTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = CyclingComputerTests.swift; sourceTree = "<group>"; };
+		AA0043012F670002004803AC /* RouteCorrection.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = RouteCorrection.swift; sourceTree = "<group>"; };
+		AA0044012F670002004803AC /* RouteCorrectionTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = RouteCorrectionTests.swift; sourceTree = "<group>"; };
 		AA0028012F670002004803AC /* boatDashboardLiveActivity.appex */ = {isa = PBXFileReference; explicitFileType = "wrapper.app-extension"; includeInIndex = 0; path = boatDashboardLiveActivity.appex; sourceTree = BUILT_PRODUCTS_DIR; };
 		AA00280E2F670002004803AC /* Info.plist */ = {isa = PBXFileReference; lastKnownFileType = text.plist.xml; path = Info.plist; sourceTree = "<group>"; };
 /* End PBXFileReference section */
@@ -333,6 +337,7 @@
 				AA0019012F670002004803AC /* GarminConfigCode.swift */,
 				AA001B012F670002004803AC /* GPXRoute.swift */,
 				AA001C012F670002004803AC /* RouteProjection.swift */,
+				AA0043012F670002004803AC /* RouteCorrection.swift */,
 				AA0011012F670002004803AC /* RunningSupportViews.swift */,
 				AA0013012F670002004803AC /* CyclingPowerProtocol.swift */,
 				AA0014012F670002004803AC /* CyclingMetrics.swift */,
@@ -383,6 +388,7 @@
 				AA003D012F670002004803AC /* FuelingPlanGeneratorTests.swift */,
 				AA0041012F670002004803AC /* FITExportTests.swift */,
 				AA0042012F670002004803AC /* CyclingComputerTests.swift */,
+				AA0044012F670002004803AC /* RouteCorrectionTests.swift */,
 			);
 			path = boatDashboardTests;
 			sourceTree = "<group>";
@@ -623,6 +629,7 @@
 				AA0019002F670002004803AC /* GarminConfigCode.swift in Sources */,
 				AA001B002F670002004803AC /* GPXRoute.swift in Sources */,
 				AA001C002F670002004803AC /* RouteProjection.swift in Sources */,
+				AA0043002F670002004803AC /* RouteCorrection.swift in Sources */,
 				AA001F002F670002004803AC /* WorkoutIntervalEngine.swift in Sources */,
 				AA0020002F670002004803AC /* WorkoutProgressView.swift in Sources */,
 				AA0022002F670002004803AC /* FinishTimeEstimator.swift in Sources */,
@@ -652,6 +659,7 @@
 				AA003D002F670002004803AC /* FuelingPlanGeneratorTests.swift in Sources */,
 				AA0041002F670002004803AC /* FITExportTests.swift in Sources */,
 				AA0042002F670002004803AC /* CyclingComputerTests.swift in Sources */,
+				AA0044002F670002004803AC /* RouteCorrectionTests.swift in Sources */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};

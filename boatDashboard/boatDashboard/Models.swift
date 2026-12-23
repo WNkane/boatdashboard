@@ -79,6 +79,10 @@ class DragonBoatActivity {
     /// nil = 尚未計算，envelope.sample == nil = 已計算但不合格（輕量遷移）
     var sweetSpotSampleJSON: Data? = nil
 
+    /// 主距離來源（`DistanceSourceKind.rawValue`：GPS / 路線校正 / 混合）；
+    /// 既有紀錄、非跑步紀錄或舊 checkpoint 補結案為 nil = 未標註（輕量遷移）
+    var distanceSourceRaw: String? = nil
+
     init(id: UUID = UUID(), name: String, startTime: Date,
          endTime: Date? = nil, totalDistanceMeters: Double,
          averageSpeedKmh: Double, maxSpeedKmh: Double,
@@ -100,6 +104,11 @@ class DragonBoatActivity {
     }
 
     var distanceKm: Double { totalDistanceMeters / 1000 }
+
+    /// 主距離來源；未標註或值無法辨識為 nil
+    var distanceSourceKind: DistanceSourceKind? {
+        distanceSourceRaw.flatMap(DistanceSourceKind.init(rawValue:))
+    }
 
     /// 運動模式：既有紀錄（sportModeRaw == nil）視為龍舟
     var sportMode: SportMode {

@@ -152,6 +152,7 @@ class DataStore: ObservableObject {
         activity.cadenceLockSuspectedCount = summary.cadenceLockSuspectedCount
         activity.isRecoveredFromCrash      = summary.isRecoveredFromCrash
         activity.routeShadowSummaryJSON    = summary.routeShadowSummaryJSON
+        activity.distanceSourceRaw         = summary.distanceSourceKind?.rawValue
         let sweetSpotSample = SweetSpotSample.extract(mode: .running,
                                                       startedAt: summary.startedAt,
                                                       pendingPoints: points)

@@ -86,6 +86,14 @@ struct ActiveSessionCheckpoint: Codable, Equatable {
     var workoutState: WorkoutIntervalEngineSnapshot?
     /// 心率漂移提醒冷卻 / 高心率抑制窗（移動時間）。Optional：舊版 checkpoint 或公路車為 nil
     var cardiacDriftAlertState: CardiacDriftAlertPersistedState?
+    /// 本場是否以路線校正模式開始（開始時的偏好快照，復原時以此為準，不看復原當下的偏好）。
+    /// nil = 舊版 checkpoint（未標註，復原為 Shadow / GPS 主距離）
+    var routeCorrectionEnabled: Bool?
+    /// 路線校正仲裁器狀態。Optional：未啟用路線校正（含開啟但無路線）或舊版 checkpoint 為 nil
+    var routeCorrectionState: RouteArbiterPersistedState?
+    /// 寫入當下的主距離（未含手動校正 offset）。僅路線校正仲裁器啟用時寫入；
+    /// 用途：仲裁器狀態欄位損毀時，有效距離 / 補結案 / 繼續記錄仍以此延續，不退回 raw 造成倒退
+    var mainBaseDistanceMeters: Double?
 
     init(activityUUID: UUID,
          sportMode: SportMode,
@@ -120,6 +128,9 @@ struct ActiveSessionCheckpoint: Codable, Equatable {
         self.routeShadowState          = nil
         self.workoutState              = nil
         self.cardiacDriftAlertState    = nil
+        self.routeCorrectionEnabled    = nil
+        self.routeCorrectionState      = nil
+        self.mainBaseDistanceMeters    = nil
     }
 
     // MARK: Codable（routeShadowState / workoutState 損毀時僅捨棄，不影響主場次復原）
@@ -135,6 +146,7 @@ struct ActiveSessionCheckpoint: Codable, Equatable {
         case sessionStats, kmSplitState, routeShadowState
         case workoutState
         case cardiacDriftAlertState
+        case routeCorrectionEnabled, routeCorrectionState, mainBaseDistanceMeters
     }
 
     init(from decoder: Decoder) throws {
@@ -171,14 +183,62 @@ struct ActiveSessionCheckpoint: Codable, Equatable {
         // 漂移提醒狀態損毀時捨棄（等同無冷卻紀錄），不影響主場次復原
         self.cardiacDriftAlertState    = try? c.decodeIfPresent(CardiacDriftAlertPersistedState.self,
                                                                 forKey: .cardiacDriftAlertState)
+        // 路線校正三個欄位各自容錯：仲裁器狀態損毀時只捨棄它，mainBaseDistanceMeters 仍可延續主距離
+        // （復原邏輯見 RunningSessionController.setUpRouteCorrection）
+        self.routeCorrectionEnabled    = try? c.decodeIfPresent(Bool.self, forKey: .routeCorrectionEnabled)
+        self.routeCorrectionState      = try? c.decodeIfPresent(RouteArbiterPersistedState.self,
+                                                                forKey: .routeCorrectionState)
+        self.mainBaseDistanceMeters    = try? c.decodeIfPresent(Double.self, forKey: .mainBaseDistanceMeters)
     }
 
     var sportMode: SportMode? { SportMode(rawValue: sportModeRaw) }
 
+    /// 是否需要以路線校正模式復原：開始時偏好已開啟，或留有仲裁器狀態 / 主距離（欄位部分損毀時仍延續模式）
+    var isRouteCorrectionSession: Bool {
+        routeCorrectionEnabled == true || routeCorrectionState != nil || mainBaseDistanceMeters != nil
+    }
+
+    /// 合理的 mainBase（有限、非負、未超過仲裁器持久化上限）；損毀為 nil
+    var plausibleMainBaseMeters: Double? {
+        mainBaseDistanceMeters.flatMap { RouteDistanceArbiter.isPlausiblePersistedMeters($0) ? $0 : nil }
+    }
+
+    /// 可用於還原的仲裁器狀態：可解碼，且 lastMain 合理（否則還原會被消毒歸 0）或沒有合理 mainBase 可替代。
+    /// lastMain 不合理但 mainBase 合理時視同狀態損毀（nil），由 mainBase 延續主距離。
+    /// 補結案（`distanceSourceKind`）與繼續記錄（controller `setUpRouteCorrection`）共用此判斷
+    var restorableRouteCorrectionState: RouteArbiterPersistedState? {
+        guard let s = routeCorrectionState else { return nil }
+        if RouteDistanceArbiter.isPlausiblePersistedMeters(s.lastMainMeters) || plausibleMainBaseMeters == nil {
+            return s
+        }
+        return nil
+    }
+
+    /// 寫入當下的主距離（未含校正 offset）：路線校正時取 mainBaseDistanceMeters，否則（含舊版）為 raw − 起跑 offset。
+    /// mainBase 不合理（損毀）時退回 raw 公式
+    var mainBaseMeters: Double {
+        plausibleMainBaseMeters ?? (rawDistanceMeters - startOffsetMeters)
+    }
+
     var effectiveDistanceMeters: Double {
-        RunDistance.effective(rawDistanceMeters: rawDistanceMeters,
-                              startOffsetMeters: startOffsetMeters,
-                              calibrationOffsetMeters: calibrationOffsetMeters)
+        let d = mainBaseMeters + calibrationOffsetMeters
+        return d.isFinite ? d : 0
+    }
+
+    /// 補結案的距離來源標註：
+    /// - 舊版 checkpoint（routeCorrectionEnabled == nil 且無路線校正欄位）→ nil（未標註）
+    /// - 仲裁器狀態存在 → 依其曾鎖定 / 失鎖分類
+    /// - 開啟但無路線（未寫入 mainBase）或關閉 → .gps
+    /// - 仲裁器狀態損毀（含 lastMain 不合理，見 `restorableRouteCorrectionState`）但留有 mainBase → nil（不明，不猜測）
+    ///
+    /// 與 controller 降級標註的差異（同一損毀狀態，兩條路徑結果不同，皆為刻意）：
+    /// 補結案時場次已結束、無後續資料，「不明」即如實留空 nil；
+    /// 繼續記錄（`RunningSessionController.setUpRouteCorrection`）則需一個仲裁器繼續跑，
+    /// 從搜尋重新開始、後段可能改走 GPS，故保守標為 `.mixedFallback`（曾退回 GPS）
+    var distanceSourceKind: DistanceSourceKind? {
+        if let s = restorableRouteCorrectionState { return RouteDistanceArbiter(restored: s).distanceSourceKind }
+        if mainBaseDistanceMeters != nil { return nil }
+        return routeCorrectionEnabled == nil ? nil : .gps
     }
 
     /// 重啟時若於暫停中遭終止，將暫停段結算到 `now`

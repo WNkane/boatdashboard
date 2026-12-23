@@ -163,6 +163,10 @@ struct RouteProjectionEngine {
         }
     }
 
+    /// 純投影距離 = 已匹配最遠路線位置 × scaleFactor（單調，不含 offRoute 期間的 GPS 增量）。
+    /// 路線校正仲裁器用此值作為投影來源；`distanceMeters` 含 GPS fallback 累計並取 max，重鎖時會停滯
+    var projectedDistanceMeters: Double { lastMatchedAlongMeters * scaleFactor }
+
     var persistedState: RouteProjectionPersistedState {
         RouteProjectionPersistedState(mode: mode,
                                       lastMatchedAlongMeters: lastMatchedAlongMeters,

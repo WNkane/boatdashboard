@@ -207,6 +207,20 @@ struct RunningDashboardView: View {
                         Spacer()
                         Text(sportSettings.running.kmSplitAnnouncementEnabled ? "開" : "關").foregroundStyle(.white)
                     }
+                    if sportSettings.running.routeCorrectionEnabled {
+                        // 與 startRun() 傳給控制器的同一份計畫判斷：無路線時本場主距離走 GPS
+                        let hasRoute = selectedPlan?.hasUsableGPXRoute ?? false
+                        HStack {
+                            Text("路線校正").foregroundStyle(.gray)
+                            Spacer()
+                            Text(hasRoute ? "開（計畫含 GPX 路線）" : "開，但計畫無 GPX 路線")
+                                .foregroundStyle(hasRoute ? Color.green : Color.yellow)
+                        }
+                        if !hasRoute {
+                            Text("本場將以 GPS 計算距離；請選用已匯入 GPX 路線的補給計畫")
+                                .font(.caption2).foregroundStyle(.yellow)
+                        }
+                    }
                     Button("調整跑步設定") { currentRoute = .settings }
                         .font(.caption.bold()).foregroundStyle(.orange)
                 }
@@ -282,6 +296,8 @@ struct RunningDashboardView: View {
                     .background(RoundedRectangle(cornerRadius: 10).fill(Color.yellow))
                 }
 
+                routeCorrectionBanner
+
                 if let progress = session.workoutProgress {
                     WorkoutProgressView(progress: progress,
                                         isSessionActive: session.isActive,
@@ -330,7 +346,8 @@ struct RunningDashboardView: View {
                 // 距離 + 心率
                 HStack(spacing: 12) {
                     VStack(alignment: .leading, spacing: 2) {
-                        Text("距離（校正後）").font(.caption2).foregroundStyle(.gray)
+                        Text(session.routeCorrectionStatus == .locked ? "距離（路線校正）" : "距離（校正後）")
+                            .font(.caption2).foregroundStyle(.gray)
                         HStack(alignment: .lastTextBaseline, spacing: 4) {
                             Text(RunFormat.km(session.effectiveDistanceMeters))
                                 .font(.system(size: 44, weight: .bold, design: .rounded))
@@ -358,6 +375,34 @@ struct RunningDashboardView: View {
                 Spacer(minLength: 120)
             }
             .padding(.horizontal, 16)
+        }
+    }
+
+    /// 路線校正狀態列（.off 不顯示）。只用一行小字，避免擠壓大字配速 / 距離
+    @ViewBuilder
+    private var routeCorrectionBanner: some View {
+        if let info = routeCorrectionBannerInfo {
+            HStack(spacing: 6) {
+                Image(systemName: info.icon)
+                Text(info.text).lineLimit(2)
+                Spacer(minLength: 0)
+            }
+            .font(.caption.bold())
+            .foregroundStyle(info.color)
+            .padding(.horizontal, 10)
+            .padding(.vertical, 6)
+            .background(RoundedRectangle(cornerRadius: 10).fill(info.color.opacity(0.15)))
+        }
+    }
+
+    private var routeCorrectionBannerInfo: (text: String, icon: String, color: Color)? {
+        switch session.routeCorrectionStatus {
+        case .off:                return nil
+        case .locked:             return ("路線校正中", "map.fill", Color.green)
+        case .searching:          return ("搜尋路線中，目前以 GPS 計算", "location.magnifyingglass", Color.gray)
+        case .fallback:           return ("已偏離路線，距離改用 GPS", "exclamationmark.triangle.fill", Color.yellow)
+        case .unavailableNoRoute: return ("路線校正已開啟但計畫無 GPX 路線，本場以 GPS 計算",
+                                          "exclamationmark.triangle.fill", Color.yellow)
         }
     }
 

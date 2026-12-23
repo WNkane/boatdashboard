@@ -90,6 +90,14 @@ struct SportModeBadge: View {
 
 struct RunningSettingsView: View {
     @EnvironmentObject var sportSettings: SportSettingsStore
+    @EnvironmentObject var fuelingStore: FuelingPlanStore
+
+    /// 目前選用的補給計畫是否附可用 GPX 路線（與開跑時 controller 建立投影引擎的條件一致）
+    private var selectedPlanHasRoute: Bool {
+        sportSettings.running.selectedFuelingPlanID
+            .flatMap { fuelingStore.plan(id: $0) }?
+            .hasUsableGPXRoute ?? false
+    }
 
     var body: some View {
         Form {
@@ -190,11 +198,36 @@ struct RunningSettingsView: View {
             } footer: {
                 Text("跑步中依近 3 分鐘配速（混合全程平均）推估完賽時間，並與目標時間比較。若選用的補給計畫有公告距離，該場以計畫距離為準，覆蓋此處的目標距離。設定變更從下一場開始生效。")
             }
+
+            routeCorrectionSection
         }
         .scrollContentBackground(.hidden)
         .background(Color.black.ignoresSafeArea())
         .navigationTitle("跑步設定")
         .toolbarColorScheme(.dark, for: .navigationBar)
+    }
+
+    /// 路線校正：無可用路線時只擋「開啟」，已開啟（例如換了計畫）仍可關閉
+    private var routeCorrectionSection: some View {
+        let enabled = sportSettings.running.routeCorrectionEnabled
+        let hasRoute = selectedPlanHasRoute
+        return Section {
+            Toggle("路線校正模式", isOn: $sportSettings.running.routeCorrectionEnabled)
+                .disabled(!hasRoute && !enabled)
+            if !hasRoute {
+                if enabled {
+                    Label("目前選用的計畫沒有 GPX 路線，下一場將自動改用 GPS 距離", systemImage: "exclamationmark.triangle.fill")
+                        .font(.caption).foregroundStyle(.yellow)
+                } else {
+                    Text("需先在補給計畫匯入 GPX 路線並選用該計畫，才能開啟")
+                        .font(.caption).foregroundStyle(.gray)
+                }
+            }
+        } header: {
+            Text("路線校正")
+        } footer: {
+            Text("開啟後，投影到 GPX 路線上的距離會成為主距離：水站提醒、預估完賽、間歇段落與配速都以它為準。偏離路線超過約 80 公尺並持續 10 秒（超過 200 公尺則約 3 秒）會自動退回 GPS 距離並語音提示，回到路線附近後自動切回。經過里程牌時仍可手動校正覆寫。設定從下一場開始生效。")
+        }
     }
 }
 

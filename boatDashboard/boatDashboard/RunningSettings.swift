@@ -44,6 +44,8 @@ struct RunningPreferences: Codable, Equatable {
     var driftAlertThresholdBpm: Int
     /// 輸出甜蜜點超限語音提醒（可關，下一場生效）
     var sweetSpotAlertEnabled: Bool
+    /// 路線校正模式：選用計畫附 GPX 路線時，以投影到路線的距離作為主距離（預設關閉，下一場生效）
+    var routeCorrectionEnabled: Bool
 
     init(highHRThresholdBpm: Int = RunningPreferences.defaultHighHRThresholdBpm,
          kmSplitAnnouncementEnabled: Bool = true,
@@ -53,7 +55,8 @@ struct RunningPreferences: Codable, Equatable {
          targetDistanceMeters: Double = RunningPreferences.defaultTargetDistanceMeters,
          driftAlertEnabled: Bool = true,
          driftAlertThresholdBpm: Int = RunningPreferences.defaultDriftAlertThresholdBpm,
-         sweetSpotAlertEnabled: Bool = true) {
+         sweetSpotAlertEnabled: Bool = true,
+         routeCorrectionEnabled: Bool = false) {
         self.highHRThresholdBpm         = RunningPreferences.clampedThreshold(highHRThresholdBpm)
         self.kmSplitAnnouncementEnabled = kmSplitAnnouncementEnabled
         self.targetPaceSecPerKm         = targetPaceSecPerKm
@@ -63,6 +66,7 @@ struct RunningPreferences: Codable, Equatable {
         self.driftAlertEnabled          = driftAlertEnabled
         self.driftAlertThresholdBpm     = RunningPreferences.clampedDriftThreshold(driftAlertThresholdBpm)
         self.sweetSpotAlertEnabled      = sweetSpotAlertEnabled
+        self.routeCorrectionEnabled     = routeCorrectionEnabled
     }
 
     private enum CodingKeys: String, CodingKey {
@@ -70,6 +74,7 @@ struct RunningPreferences: Codable, Equatable {
         case targetFinishTimeSec, targetDistanceMeters
         case driftAlertEnabled, driftAlertThresholdBpm
         case sweetSpotAlertEnabled
+        case routeCorrectionEnabled
     }
 
     init(from decoder: Decoder) throws {
@@ -93,6 +98,8 @@ struct RunningPreferences: Codable, Equatable {
             ?? RunningPreferences.defaultDriftAlertThresholdBpm
         self.driftAlertThresholdBpm     = RunningPreferences.clampedDriftThreshold(driftThreshold)
         self.sweetSpotAlertEnabled      = (try? c.decodeIfPresent(Bool.self, forKey: .sweetSpotAlertEnabled)) ?? true
+        // 新功能預設關閉：舊資料無欄位或型別損毀一律視為關閉，不會在使用者不知情下改變主距離
+        self.routeCorrectionEnabled     = (try? c.decodeIfPresent(Bool.self, forKey: .routeCorrectionEnabled)) ?? false
     }
 
     static func clampedThreshold(_ value: Int) -> Int {

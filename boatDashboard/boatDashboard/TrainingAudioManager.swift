@@ -388,8 +388,12 @@ enum RunningAnnouncement: Equatable {
     case cardiacDrift(driftBpm: Int)
     /// 輸出甜蜜點超限提醒：目前近 1 分鐘平均心率與對應時長推估上限（播報時夾到合法範圍）
     case sweetSpot(currentBpm: Int, capBpm: Int)
+    /// 路線校正確認失鎖：主距離改用 GPS
+    case routeCorrectionUnlocked
+    /// 路線校正失鎖後重新鎖定：主距離改回路線校正（首次鎖定不播報）
+    case routeCorrectionRelocked
 
-    /// 水站 / 高心率 / 課表段落 high > 心率漂移 / 甜蜜點 medium > 每公里報時 / 開始結束 low
+    /// 水站 / 高心率 / 課表段落 high > 心率漂移 / 甜蜜點 / 路線校正切換 medium > 每公里報時 / 開始結束 low
     var priority: AnnouncementPriority {
         switch self {
         case .aidPreAlert, .aidArrival, .highHeartRate:   return .high
@@ -397,6 +401,9 @@ enum RunningAnnouncement: Equatable {
              .workoutCompleted, .workoutEndedEarly:       return .high
         case .cardiacDrift:                               return InRaceAdvisoryKind.cardiacDrift.priority
         case .sweetSpot:                                  return InRaceAdvisoryKind.sweetSpot.priority
+        // 距離來源切換重要（水站 / 預估的依據變了）但非安全警報：比照心率漂移 medium，
+        // 不打斷水站與高心率，但優先於每公里報時
+        case .routeCorrectionUnlocked, .routeCorrectionRelocked: return .medium
         case .start, .finish, .kmSplit:                   return .low
         }
     }
@@ -434,6 +441,10 @@ enum RunningAnnouncementText {
             let cur = clampedHeartRateBpm(currentBpm)
             let cap = clampedHeartRateBpm(capBpm)
             return "心率已超過甜蜜點上限，目前約\(cur)，上限約\(cap)，建議降一點配速"
+        case .routeCorrectionUnlocked:
+            return "已偏離路線，距離改用 GPS 計算"
+        case .routeCorrectionRelocked:
+            return "已重新鎖定路線，距離改用路線校正"
         }
     }
 

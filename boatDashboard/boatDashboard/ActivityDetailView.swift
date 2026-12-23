@@ -107,7 +107,12 @@ struct ActivityDetailView: View {
                 }
 
                 if let shadow = routeShadowSummary {
-                    RouteShadowSummaryCard(summary: shadow)
+                    RouteShadowSummaryCard(summary: shadow, sourceKind: activity.distanceSourceKind)
+                        .padding(.horizontal, 16)
+                        .padding(.bottom, 10)
+                } else if activity.sportMode == .running, let kind = activity.distanceSourceKind {
+                    // 無路線投影統計（未附 GPX 路線）時只顯示距離來源；舊紀錄未標註不顯示
+                    DistanceSourceRow(kind: kind)
                         .padding(.horizontal, 16)
                         .padding(.bottom, 10)
                 }
@@ -535,6 +540,17 @@ struct PowerChartView: View {
 
 struct RouteShadowSummaryCard: View {
     let summary: RouteShadowSummary
+    /// 主距離來源；nil = 舊紀錄未標註（維持原本 Shadow 卡片樣式）
+    var sourceKind: DistanceSourceKind? = nil
+
+    /// 路線校正實際用於主距離時不再標「Shadow」，避免誤導為只在背景記錄
+    private var usedForMainDistance: Bool {
+        sourceKind == .routeCorrection || sourceKind == .mixedFallback
+    }
+
+    private var titleText: String {
+        usedForMainDistance ? "路線校正" : "路線投影（Shadow）"
+    }
 
     private var avgDevText: String {
         summary.averageAbsDeviationMeters.map { String(format: "%.0f", $0) } ?? "--"
@@ -551,9 +567,9 @@ struct RouteShadowSummaryCard: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 8) {
             HStack {
-                Label("路線投影（Shadow）", systemImage: "map")
+                Label(titleText, systemImage: "map")
                     .font(.caption.bold())
-                    .foregroundStyle(.orange)
+                    .foregroundStyle(usedForMainDistance ? Color.green : Color.orange)
                 Spacer()
                 Text(String(format: "比例 %.4f", summary.scaleFactor))
                     .font(.caption2.monospacedDigit())
@@ -578,6 +594,31 @@ struct RouteShadowSummaryCard: View {
             }
             .font(.caption2.monospacedDigit())
             .foregroundStyle(.gray)
+
+            if let kind = sourceKind {
+                Text("距離來源：\(kind.displayName)")
+                    .font(.caption2)
+                    .foregroundStyle(.gray)
+            }
+        }
+        .padding(12)
+        .background(RoundedRectangle(cornerRadius: 10).fill(Color(white: 0.08)))
+    }
+}
+
+/// 跑步紀錄的主距離來源（無路線投影統計時單獨顯示）
+struct DistanceSourceRow: View {
+    let kind: DistanceSourceKind
+
+    var body: some View {
+        HStack {
+            Label("距離來源", systemImage: kind == .gps ? "location.fill" : "map")
+                .font(.caption.bold())
+                .foregroundStyle(.gray)
+            Spacer()
+            Text(kind.displayName)
+                .font(.caption)
+                .foregroundStyle(.white)
         }
         .padding(12)
         .background(RoundedRectangle(cornerRadius: 10).fill(Color(white: 0.08)))

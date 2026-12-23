@@ -418,9 +418,9 @@ struct FuelingPlanEditorView: View {
             }
             .disabled(isImportingGPX)
         } header: {
-            Text("GPX 路線（測試）")
+            Text("GPX 路線")
         } footer: {
-            Text("目前僅於背景記錄路線投影距離供紀錄比對，不影響水站預告、校正與畫面主距離。檔案上限 5 MB、至少 10 個軌跡點。")
+            Text("在跑步設定開啟「路線校正模式」並選用此計畫時，投影到路線上的距離會成為主距離（水站提醒、預估完賽、配速都以它為準）；未開啟時僅於背景記錄投影距離供紀錄比對。檔案上限 5 MB、至少 10 個軌跡點。")
         }
     }
 

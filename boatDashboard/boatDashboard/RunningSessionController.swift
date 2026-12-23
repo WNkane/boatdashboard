@@ -67,12 +67,16 @@ struct RunningSessionSummary: Equatable {
     /// 依課表執行時的課表名稱與執行摘要（`WorkoutExecutionSummary` JSON）；未依課表執行為 nil
     var workoutPlanName: String? = nil
     var workoutSummaryJSON: Data? = nil
+    /// 主距離來源標註。跑步新場次一律有值（關閉 / 無路線 = .gps）；
+    /// 由舊版 checkpoint 補結案（或路線校正狀態損毀無法判定）為 nil = 未標註
+    var distanceSourceKind: DistanceSourceKind? = nil
 
     /// 由 checkpoint 補結案（「結束並儲存目前進度」/「補結案封存」）
     static func fromCheckpoint(_ cp: ActiveSessionCheckpoint, now: Date) -> RunningSessionSummary {
         let plan  = cp.fuelingPlanSnapshotJSON.flatMap(FuelingPlan.fromSnapshotJSON)
         let end   = max(cp.lastCheckpointAt, cp.startedAt)
         let stats = cp.sessionStats ?? RunningSessionStats()
+        // 有效距離 = 主距離（路線校正時為 checkpoint 的 mainBase）+ 校正 offset
         let distance = cp.effectiveDistanceMeters
         // 課表：以 checkpoint 當下的進度結案（未結束的目前段記為提前結束）
         let workout = cp.workoutState.flatMap { WorkoutIntervalEngine(snapshot: $0) }
@@ -100,7 +104,8 @@ struct RunningSessionSummary: Equatable {
             maxHeartRate:              stats.maxHeartRate,
             routeShadowSummaryJSON:    cp.routeShadowState.flatMap { $0.summary.encodedJSON() },
             workoutPlanName:           workout?.planName,
-            workoutSummaryJSON:        workoutSummary?.encodedJSON()
+            workoutSummaryJSON:        workoutSummary?.encodedJSON(),
+            distanceSourceKind:        cp.distanceSourceKind
         )
     }
 }
@@ -109,7 +114,9 @@ struct RunningSessionSummary: Equatable {
 
 /// 跑步場次控制器：把純邏輯引擎（距離管線、校正、水站、心率警報、漂移）接到 1Hz tick 與 GPS 定位上。
 ///
-/// - 距離：`DistancePipeline`（四道濾網）→ rawDistance；有效距離 = raw + `DistanceCalibrator.offsetMeters`
+/// - 距離：`DistancePipeline`（四道濾網）→ rawDistance；主距離（mainBase）= raw，
+///   路線校正模式且計畫有 GPX 路線時改由 `RouteDistanceArbiter` 仲裁（鎖定路線時跟投影走）；
+///   有效距離 = mainBase + `DistanceCalibrator.offsetMeters`
 /// - 每秒：`AidStationAlertEngine` / `HighHeartRateAlertEngine` / `CadenceLockDetector` / `CardiacDriftTracker`
 ///   → 每 60 秒滾動評估交給 `CardiacDriftAlertEngine`（medium 播報；高心率警報優先，互斥抑制）
 /// - checkpoint：每 30 秒、狀態轉換、校正 / Undo、水站狀態變更時寫入
@@ -161,6 +168,8 @@ final class RunningSessionController: ObservableObject {
     @Published private(set) var finishTarget: FinishTimeTarget?
     /// 預估完賽時間與目標差值；不可用時 UI 顯示「計算中」
     @Published private(set) var finishEstimate: FinishTimeEstimate = .unavailable(.notActive)
+    /// 路線校正狀態；未進行中（待機）一律 .off（待機提示由 View 依偏好 + 計畫判斷）
+    @Published private(set) var routeCorrectionStatus: RouteCorrectionStatus = .off
     /// 靜音：切到 true 時立即停止目前播報並清空佇列（不會為此初始化語音引擎）
     @Published var isMuted = false {
         didSet { if isMuted && !oldValue { stopAnnouncements() } }
@@ -198,22 +207,31 @@ final class RunningSessionController: ObservableObject {
     private var schedule   = CheckpointWriteSchedule()
     private var planSnapshotJSON: Data?
 
-    /// GPX 路線投影（Shadow）：只記錄，不得影響水站 / 校正 / 報時 / UI 主距離
+    /// GPX 路線投影引擎。路線校正關閉時為 Shadow：只記錄，不得影響水站 / 校正 / 報時 / UI 主距離；
+    /// 開啟時由 `routeArbiter` 取其投影距離仲裁主距離（引擎本身不變，Shadow 統計照常記錄）
     private var routeEngine: RouteProjectionEngine?
     private(set) var routeShadowSummary: RouteShadowSummary?
+    /// 本場是否要求路線校正（start 時取偏好快照；restore 時取 checkpoint，不看復原當下的偏好）
+    private var routeCorrectionRequested = false
+    /// 路線校正仲裁器；nil = 主距離走 GPS raw（關閉，或開啟但計畫無可用路線）
+    private var routeArbiter: RouteDistanceArbiter?
 
-    /// 課表間歇引擎。距離段以距離管線的 rawDistance 計算（不含里程牌校正 offset），
-    /// 避免校正 / Undo 的距離跳變誤觸發換段。
+    /// 課表間歇引擎。距離段以主距離 mainBase 計算（不含里程牌校正 offset），
+    /// 避免校正 / Undo 的距離跳變誤觸發換段。路線校正模式下 mainBase 為仲裁後距離，
+    /// 投影增量會推進距離段（與舊版「只吃 GPS raw」的差異：段落距離改以路線為準）。
     private(set) var workoutEngine: WorkoutIntervalEngine?
     /// 目前路線投影距離（公尺，已乘 scaleFactor）；計畫未附可用路線時為 nil。刻意不 `@Published`，不驅動 UI
     var routeShadowDistanceMeters: Double? { routeEngine?.distanceMeters }
     var routeShadowMode: RouteMatchMode? { routeEngine?.mode }
+    /// 本場主距離來源標註（未進行中為上一場殘值或 .gps，僅供測試 / 除錯）
+    var distanceSourceKind: DistanceSourceKind { routeArbiter?.distanceSourceKind ?? .gps }
 
     /// 每公里報時簿記
     private(set) var split = KmSplitState()
     /// 最近一次已套用校正前的報時簿記；Undo 成功時還原，避免單圈從 Undo 當下重算
     private var splitBeforeCalibration: KmSplitState?
-    /// 即時配速視窗（移動時間, rawDistance）；用 rawDistance 避免校正跳變污染配速
+    /// 即時配速視窗（移動時間, 主距離 mainBase）；不含校正 offset，避免校正跳變污染配速。
+    /// 路線校正時配速跟投影距離走（與水站 / 預估完賽同一把尺）
     private var paceSamples: [(t: Double, d: Double)] = []
     /// 預估完賽的近期配速視窗（移動時間, 校正後距離）。校正 / Undo 成功時整體平移，resume 時清空。
     /// 不寫入 checkpoint：復原後重新累積，累積足夠前顯示「計算中」
@@ -279,6 +297,9 @@ final class RunningSessionController: ObservableObject {
         finishTarget          = FinishTimeTarget.resolve(planOfficialDistanceMeters: plan?.officialDistanceMeters,
                                                          preferences: preferences)
         setUpRouteShadow(plan: plan, restored: nil)
+        // 路線校正為開始時的偏好快照（場次中改設定從下一場生效）；計畫無可用路線時主距離走 GPS
+        routeCorrectionRequested = preferences.routeCorrectionEnabled
+        setUpRouteCorrection(checkpoint: nil)
         // 模式不符（含舊資料 nil = 龍舟）的課表不執行
         workoutEngine         = workoutPlan
             .flatMap { p -> WorkoutPlan? in p.sportMode == .running ? p : nil }
@@ -328,6 +349,11 @@ final class RunningSessionController: ObservableObject {
                                              gpsGapTotalSec: cp.gpsGapTotalSec,
                                              lastValidFix: cp.lastValidLocation?.asDistanceFix)
         calibrator      = cp.restoredCalibrator
+        // 路線校正模式取自 checkpoint（開始時的快照），不看復原當下的偏好：
+        // 舊版 checkpoint 無此欄位 → 關閉（維持 Shadow），即使目前偏好已開啟；
+        // 反之偏好已關閉也延續本場的路線校正。需在距離管線還原之後（降級時以 GPS raw 錨定）
+        routeCorrectionRequested = cp.isRouteCorrectionSession
+        setUpRouteCorrection(checkpoint: cp)
         hrEngine        = HighHeartRateAlertEngine(config: HighHeartRateAlertConfig(thresholdBpm: preferences.highHRThresholdBpm),
                                                    restored: cp.highHRAlertState)
         cadenceDetector = CadenceLockDetector(restoredCount: cp.cadenceLockSuspectedCount)
@@ -390,6 +416,8 @@ final class RunningSessionController: ObservableObject {
         driftAlert.resetConsecutive()
         sweetSpotAlert.resetForPause()
         routeEngine?.resetMotionHistory()
+        // 暫停期間的投影 / GPS 位移不灌入主距離：下一筆定位只重新錨定，並重新防抖
+        routeArbiter?.noteResumeOrRestore()
         clearAlertFlags()
         paceSamples.removeAll()
         // 預估視窗不跨暫停：重新累積，足夠前顯示「計算中」
@@ -423,7 +451,7 @@ final class RunningSessionController: ObservableObject {
         let elapsed = max(0, now.timeIntervalSince(startedAt))
         // 課表尚未結束時，目前段以實際量記為提前結束
         let workoutSummary = workoutEngine?.finalSummary(movingSec: movingDurationSec,
-                                                         totalDistanceMeters: pipeline.rawDistanceMeters)
+                                                         totalDistanceMeters: mainBaseDistanceMeters)
         let summary = RunningSessionSummary(
             activityUUID:              activityUUID,
             startedAt:                 startedAt,
@@ -443,9 +471,11 @@ final class RunningSessionController: ObservableObject {
             maxHeartRate:              stats.maxHeartRate,
             routeShadowSummaryJSON:    routeShadowSummary?.encodedJSON(),
             workoutPlanName:           workoutEngine?.planName,
-            workoutSummaryJSON:        workoutSummary?.encodedJSON()
+            workoutSummaryJSON:        workoutSummary?.encodedJSON(),
+            distanceSourceKind:        distanceSourceKind
         )
         phase = .idle
+        refreshRouteCorrectionStatus()
         clearTransientFlags()
         // 結束後不殘留預估，避免待機畫面顯示上一場的數字
         clearFinishEstimate()
@@ -479,7 +509,8 @@ final class RunningSessionController: ObservableObject {
         if pipeline.gpsGapNoticePending != gpsGapNoticePending {
             gpsGapNoticePending = pipeline.gpsGapNoticePending
         }
-        feedRouteShadow(fix: fix, course: course, outcome: outcome)
+        // 路線投影 + 仲裁（路線校正時更新主距離）需在水站 / 距離刷新之前
+        feedRouteShadow(fix: fix, course: course, outcome: outcome, now: now)
         if case .accepted = outcome {
             if fix.hasValidSpeed {
                 stats.recordSpeed(fix.speedMps, cap: pipeline.config.maxReasonableSpeedMps)
@@ -536,7 +567,9 @@ final class RunningSessionController: ObservableObject {
             writeCheckpoint(now: now)    // 冷卻時間戳需持久化
         }
 
-        // 心率漂移：每秒記錄，每 60 秒的滾動評估交給漂移提醒引擎
+        // 心率漂移：每秒記錄，每 60 秒的滾動評估交給漂移提醒引擎。
+        // 逐秒速度刻意維持 GPS raw（不吃路線校正）：投影增量逐秒量化較粗（鎖定 / 防抖期會停頓再追趕），
+        // 會讓速度樣本忽快忽慢、誤判為配速不穩
         let raw = pipeline.rawDistanceMeters
         var instantSpeed = 0.0
         if let r0 = lastTickRaw, let t0 = lastTickMoving, moving > t0 {
@@ -579,13 +612,14 @@ final class RunningSessionController: ObservableObject {
             writeCheckpoint(now: now)
         }
 
-        // 配速視窗
-        paceSamples.append((t: moving, d: raw))
+        // 配速視窗（主距離，不含校正 offset）
+        paceSamples.append((t: moving, d: mainBaseDistanceMeters))
         paceSamples.removeAll { moving - $0.t > Self.paceWindowSec }
         // 預估完賽視窗（校正後距離；校正 / Undo 時另行平移）
         finishEstimator.record(movingSec: moving, distanceMeters: currentEffectiveDistance)
 
-        // 路線投影 Shadow：只記錄偏差，不回寫任何主距離狀態
+        // 路線投影 Shadow：只記錄偏差，不回寫任何主距離狀態。
+        // 路線校正開啟時仍照常記錄（偏差 = 引擎距離 vs 校正後有效距離），供賽後比對
         if let engine = routeEngine {
             routeShadowSummary?.record(routeMatchedMeters: engine.distanceMeters,
                                        effectiveMeters: currentEffectiveDistance,
@@ -609,7 +643,7 @@ final class RunningSessionController: ObservableObject {
     func skipWorkoutSegment(now: Date) {
         guard isActive, var engine = workoutEngine, !engine.isFinished else { return }
         let events = engine.skip(movingSec: movingDuration(at: now),
-                                 totalDistanceMeters: pipeline.rawDistanceMeters)
+                                 totalDistanceMeters: mainBaseDistanceMeters)
         workoutEngine = engine
         announceWorkout(events, isStart: false)
         refreshWorkoutProgress(now: now)
@@ -620,7 +654,7 @@ final class RunningSessionController: ObservableObject {
     func endWorkoutEarly(now: Date) {
         guard isActive, var engine = workoutEngine, !engine.isFinished else { return }
         let events = engine.endEarly(movingSec: movingDuration(at: now),
-                                     totalDistanceMeters: pipeline.rawDistanceMeters)
+                                     totalDistanceMeters: mainBaseDistanceMeters)
         workoutEngine = engine
         announceWorkout(events, isStart: false)
         refreshWorkoutProgress(now: now)
@@ -766,8 +800,15 @@ final class RunningSessionController: ObservableObject {
 
     // MARK: - Private
 
+    /// 主距離（未含手動校正 offset）：路線校正仲裁器啟用時為仲裁後距離，否則為距離管線 raw（與舊版一致）
+    private var mainBaseDistanceMeters: Double {
+        routeArbiter?.mainDistanceMeters ?? pipeline.rawDistanceMeters
+    }
+
+    /// 有效距離 = mainBase + 校正 offset。手動校正 / Undo 語意不變：offset 疊加在 mainBase 上，
+    /// 校正後以覆寫值為基準，之後的投影 / GPS 增量繼續累計
     private var currentEffectiveDistance: Double {
-        RunDistance.effective(rawDistanceMeters: pipeline.rawDistanceMeters,
+        RunDistance.effective(rawDistanceMeters: mainBaseDistanceMeters,
                               startOffsetMeters: 0,
                               calibrationOffsetMeters: calibrator.offsetMeters)
     }
@@ -799,6 +840,9 @@ final class RunningSessionController: ObservableObject {
         splitBeforeCalibration = nil
         routeEngine            = nil
         routeShadowSummary     = nil
+        routeCorrectionRequested = false
+        routeArbiter           = nil
+        if routeCorrectionStatus != .off { routeCorrectionStatus = .off }
         paceSamples.removeAll()
         lastTickRaw    = nil
         lastTickMoving = nil
@@ -899,9 +943,56 @@ final class RunningSessionController: ObservableObject {
                                   scaleFactor: engine.scaleFactor)
     }
 
-    /// 只輸入通過座標 / 時間 / 跳點驗證的定位；GPS 增量取距離管線實際累加的 Δd（參考點重設 / 中斷為 0）
-    private func feedRouteShadow(fix: DistanceFix, course: RouteCourse?, outcome: DistanceFixOutcome) {
-        guard routeEngine != nil else { return }
+    /// 建立路線校正仲裁器（start / restore；需在 `setUpRouteShadow` 與距離管線還原之後呼叫）。
+    ///
+    /// - 未要求路線校正 → 無仲裁器（主距離 = GPS raw，與舊版完全一致）
+    /// - start：有引擎 → 新仲裁器（搜尋中）；無可用路線 → 無仲裁器，狀態 `.unavailableNoRoute`
+    /// - restore（`checkpoint` 非 nil）：
+    ///   1. 有仲裁器狀態 → 還原（下一筆只重新錨定）；路線 / 引擎無法建立（快照損毀）→ 降級為只走 GPS，
+    ///      以 lastMain 錨定 GPS raw 續算，曾鎖定則標為混合
+    ///   2. 仲裁器狀態損毀（無法解碼，或 lastMain 不合理將被消毒歸 0）但有合理 mainBase
+    ///      → 以 mainBase 為起點重新搜尋（有引擎仍可重鎖），
+    ///      是否曾鎖定不明 → 保守標為混合（曾退回 GPS）；有效距離不會退回 raw + offset 而倒退
+    ///   3. 兩者皆無（開啟但開始時無路線）→ 維持無仲裁器
+    private func setUpRouteCorrection(checkpoint cp: ActiveSessionCheckpoint?) {
+        routeArbiter = nil
+        guard routeCorrectionRequested else {
+            refreshRouteCorrectionStatus()
+            return
+        }
+        if let cp {
+            // 狀態可解碼但 lastMain 不合理（將被仲裁器消毒歸 0）而 mainBase 合理 → 視同狀態損毀走 mainBase 延續，
+            // 避免復原後主距離歸 0（與復原提示的距離不一致）。判斷與補結案標註共用（見 checkpoint
+            // `restorableRouteCorrectionState`）。錨點欄位不需檢查：還原後下一筆一律以 lastMain 重新錨定。
+            // 標註差異：此處損毀路徑標 mixedFallback，補結案標 nil，理由見 checkpoint `distanceSourceKind`
+            if let saved = cp.restorableRouteCorrectionState {
+                var arbiter = RouteDistanceArbiter(restored: saved)
+                if routeEngine == nil { arbiter.degradeToGpsOnly() }
+                arbiter.noteResumeOrRestore()
+                routeArbiter = arbiter
+            } else if let mainBase = cp.plausibleMainBaseMeters {
+                var arbiter = RouteDistanceArbiter(restored: RouteArbiterPersistedState(
+                    state: .searching,
+                    anchorMainMeters: mainBase,
+                    anchorSourceMeters: pipeline.rawDistanceMeters,
+                    lastMainMeters: mainBase,
+                    everLocked: true,
+                    everUnlocked: true))
+                // 狀態不明：不論有無引擎都從搜尋重新開始（有引擎時可再鎖定路線）
+                if routeEngine == nil { arbiter.degradeToGpsOnly() }
+                arbiter.noteResumeOrRestore()
+                routeArbiter = arbiter
+            }
+        } else if routeEngine != nil {
+            routeArbiter = RouteDistanceArbiter()
+        }
+        refreshRouteCorrectionStatus()
+    }
+
+    /// 只輸入通過座標 / 時間 / 跳點驗證的定位；GPS 增量取距離管線實際累加的 Δd（參考點重設 / 中斷為 0）。
+    /// 同一批定位同時餵給路線校正仲裁器（rejected 不餵，語意與 Shadow 一致）
+    private func feedRouteShadow(fix: DistanceFix, course: RouteCourse?, outcome: DistanceFixOutcome, now: Date) {
+        guard routeEngine != nil || routeArbiter != nil else { return }
         let delta: Double
         switch outcome {
         case let .accepted(d, _):
@@ -909,6 +1000,10 @@ final class RunningSessionController: ObservableObject {
         case .gpsGap:
             // 長中斷前後的定位不可拿來推算位移航向
             routeEngine?.resetMotionHistory()
+            // 長中斷（> 15 秒）不補距：引擎照常以復訊點匹配路線（維持鎖定、單調視窗跟上），
+            // 但仲裁器於復訊點只重新錨定，不把中斷期間的投影增量（最多視窗 250 m）一次灌入主距離。
+            // 與距離管線「長中斷不補距」及「GPS 曾中斷，建議下一里程牌校正」提示一致，也避免即時配速被污染
+            routeArbiter?.noteResumeOrRestore()
             delta = 0
         case .referenceSet, .shortGapNotInterpolated:
             delta = 0
@@ -916,11 +1011,56 @@ final class RunningSessionController: ObservableObject {
              .rejectedOutlier, .rejectedStationary:
             return
         }
-        routeEngine?.ingest(RouteMatchInput(timestamp: fix.timestamp,
-                                            latitude: fix.latitude,
-                                            longitude: fix.longitude,
-                                            course: course,
-                                            gpsDeltaMeters: delta))
+        let step = routeEngine?.ingest(RouteMatchInput(timestamp: fix.timestamp,
+                                                       latitude: fix.latitude,
+                                                       longitude: fix.longitude,
+                                                       course: course,
+                                                       gpsDeltaMeters: delta))
+        feedRouteArbiter(timestamp: fix.timestamp, step: step, now: now)
+    }
+
+    /// 仲裁器輸入：投影距離用 lastMatchedAlong × scale（不用含 GPS fallback 的 engine.distanceMeters）。
+    /// 無引擎（降級）時投影 / 模式皆為 nil，只走 GPS 增量且不會產生鎖定事件
+    private func feedRouteArbiter(timestamp: Date, step: RouteMatchStep?, now: Date) {
+        guard var arbiter = routeArbiter else { return }
+        let projected: Double? = step == nil ? nil : routeEngine?.projectedDistanceMeters
+        let event = arbiter.ingest(RouteArbiterInput(timestamp: timestamp,
+                                                     engineMode: step?.mode,
+                                                     crossTrackMeters: step?.crossTrackMeters,
+                                                     projectedDistanceMeters: projected,
+                                                     gpsRawDistanceMeters: pipeline.rawDistanceMeters))
+        routeArbiter = arbiter
+        refreshRouteCorrectionStatus()
+        guard let event else { return }
+        switch event {
+        case .firstLocked:
+            // 首次鎖定不播報：開跑前後播報已多（開始 / 課表段落），畫面狀態列即可
+            break
+        case .unlocked:
+            announce(.routeCorrectionUnlocked)
+        case .relocked:
+            announce(.routeCorrectionRelocked)
+        }
+        // 來源切換立即落盤（崩潰復原後狀態與錨點一致）
+        writeCheckpoint(now: now)
+    }
+
+    private func refreshRouteCorrectionStatus() {
+        let status: RouteCorrectionStatus
+        if !isActive {
+            status = .off
+        } else if let arbiter = routeArbiter {
+            // 無引擎（復原時路線無法重建）且從未鎖定：永遠不可能鎖定，顯示「無可用路線」而非整場「搜尋路線中」。
+            // 曾鎖定的降級為 fallback，維持「已退回 GPS」顯示；start 時一定有引擎，不受影響
+            if routeEngine == nil, arbiter.status == .searching {
+                status = .unavailableNoRoute
+            } else {
+                status = arbiter.status
+            }
+        } else {
+            status = routeCorrectionRequested ? .unavailableNoRoute : .off
+        }
+        if status != routeCorrectionStatus { routeCorrectionStatus = status }
     }
 
     private func announceKmSplitIfNeeded(moving: Double) {
@@ -945,7 +1085,7 @@ final class RunningSessionController: ObservableObject {
     private func advanceWorkout(now: Date) {
         guard phase == .running, var engine = workoutEngine, !engine.isFinished else { return }
         let events = engine.advance(movingSec: movingDuration(at: now),
-                                    totalDistanceMeters: pipeline.rawDistanceMeters)
+                                    totalDistanceMeters: mainBaseDistanceMeters)
         workoutEngine = engine
         guard !events.isEmpty else { return }
         announceWorkout(events, isStart: false)
@@ -989,7 +1129,7 @@ final class RunningSessionController: ObservableObject {
             return
         }
         let p = engine.progress(movingSec: movingDuration(at: now),
-                                totalDistanceMeters: pipeline.rawDistanceMeters)
+                                totalDistanceMeters: mainBaseDistanceMeters)
         if p != workoutProgress { workoutProgress = p }
     }
 
@@ -1024,9 +1164,10 @@ final class RunningSessionController: ObservableObject {
     private func refreshPublished(now: Date) {
         elapsedDurationSec = isActive ? max(0, now.timeIntervalSince(startedAt)) : elapsedDurationSec
         movingDurationSec  = isActive ? movingDuration(at: now) : movingDurationSec
+        refreshRouteCorrectionStatus()
         refreshDistance()
 
-        // 即時配速：最近 30 秒 rawDistance 增量
+        // 即時配速：最近 30 秒主距離增量（不含校正 offset）
         if phase == .running, let first = paceSamples.first, let last = paceSamples.last, last.t > first.t {
             let v = max(0, last.d - first.d) / (last.t - first.t)
             currentPaceSecPerKm = v >= Self.minMovingSpeedMps ? 1000 / v : nil
@@ -1093,6 +1234,13 @@ final class RunningSessionController: ObservableObject {
             cp.routeShadowState = RouteShadowCheckpointState(engine: engine.persistedState, summary: summary)
         }
         cp.workoutState              = workoutEngine?.snapshot
+        // 路線校正：一律寫入開始時的模式（新版 checkpoint 可區分「關閉」與「舊版未標註」）；
+        // 仲裁器啟用時另存其狀態與主距離（狀態欄位損毀時以 mainBase 延續，見 setUpRouteCorrection）
+        cp.routeCorrectionEnabled    = routeCorrectionRequested
+        if let arbiter = routeArbiter {
+            cp.routeCorrectionState   = arbiter.persistedState
+            cp.mainBaseDistanceMeters = arbiter.mainDistanceMeters
+        }
         return cp
     }
 
