@@ -88,6 +88,11 @@
 		AA003B002F670002004803AC /* FuelingPlanGenerator.swift in Sources */ = {isa = PBXBuildFile; fileRef = AA003B012F670002004803AC /* FuelingPlanGenerator.swift */; };
 		AA003C002F670002004803AC /* FuelingPlanGeneratorViews.swift in Sources */ = {isa = PBXBuildFile; fileRef = AA003C012F670002004803AC /* FuelingPlanGeneratorViews.swift */; };
 		AA003D002F670002004803AC /* FuelingPlanGeneratorTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = AA003D012F670002004803AC /* FuelingPlanGeneratorTests.swift */; };
+		AA003E002F670002004803AC /* CyclingComputer.swift in Sources */ = {isa = PBXBuildFile; fileRef = AA003E012F670002004803AC /* CyclingComputer.swift */; };
+		AA003F002F670002004803AC /* CyclingComputerView.swift in Sources */ = {isa = PBXBuildFile; fileRef = AA003F012F670002004803AC /* CyclingComputerView.swift */; };
+		AA0040002F670002004803AC /* FITExport.swift in Sources */ = {isa = PBXBuildFile; fileRef = AA0040012F670002004803AC /* FITExport.swift */; };
+		AA0041002F670002004803AC /* FITExportTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = AA0041012F670002004803AC /* FITExportTests.swift */; };
+		AA0042002F670002004803AC /* CyclingComputerTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = AA0042012F670002004803AC /* CyclingComputerTests.swift */; };
 		AA0028022F670002004803AC /* boatDashboardLiveActivity.appex in Embed App Extensions */ = {isa = PBXBuildFile; fileRef = AA0028012F670002004803AC /* boatDashboardLiveActivity.appex */; settings = {ATTRIBUTES = (RemoveHeadersOnCopy, ); }; };
 /* End PBXBuildFile section */
 
@@ -214,6 +219,11 @@
 		AA003B012F670002004803AC /* FuelingPlanGenerator.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = FuelingPlanGenerator.swift; sourceTree = "<group>"; };
 		AA003C012F670002004803AC /* FuelingPlanGeneratorViews.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = FuelingPlanGeneratorViews.swift; sourceTree = "<group>"; };
 		AA003D012F670002004803AC /* FuelingPlanGeneratorTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = FuelingPlanGeneratorTests.swift; sourceTree = "<group>"; };
+		AA003E012F670002004803AC /* CyclingComputer.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = CyclingComputer.swift; sourceTree = "<group>"; };
+		AA003F012F670002004803AC /* CyclingComputerView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = CyclingComputerView.swift; sourceTree = "<group>"; };
+		AA0040012F670002004803AC /* FITExport.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = FITExport.swift; sourceTree = "<group>"; };
+		AA0041012F670002004803AC /* FITExportTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = FITExportTests.swift; sourceTree = "<group>"; };
+		AA0042012F670002004803AC /* CyclingComputerTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = CyclingComputerTests.swift; sourceTree = "<group>"; };
 		AA0028012F670002004803AC /* boatDashboardLiveActivity.appex */ = {isa = PBXFileReference; explicitFileType = "wrapper.app-extension"; includeInIndex = 0; path = boatDashboardLiveActivity.appex; sourceTree = BUILT_PRODUCTS_DIR; };
 		AA00280E2F670002004803AC /* Info.plist */ = {isa = PBXFileReference; lastKnownFileType = text.plist.xml; path = Info.plist; sourceTree = "<group>"; };
 /* End PBXFileReference section */
@@ -312,6 +322,9 @@
 				AA0038012F670002004803AC /* CoachModeViews.swift */,
 				AA003B012F670002004803AC /* FuelingPlanGenerator.swift */,
 				AA003C012F670002004803AC /* FuelingPlanGeneratorViews.swift */,
+				AA003E012F670002004803AC /* CyclingComputer.swift */,
+				AA003F012F670002004803AC /* CyclingComputerView.swift */,
+				AA0040012F670002004803AC /* FITExport.swift */,
 				AA000B012F670002004803AC /* DistancePipeline.swift */,
 				AA000D012F670002004803AC /* RunningSettings.swift */,
 				AA000E012F670002004803AC /* RunningSessionController.swift */,
@@ -368,6 +381,8 @@
 				AA0039012F670002004803AC /* TeamTrackingTests.swift */,
 				AA003A012F670002004803AC /* CoachModeTests.swift */,
 				AA003D012F670002004803AC /* FuelingPlanGeneratorTests.swift */,
+				AA0041012F670002004803AC /* FITExportTests.swift */,
+				AA0042012F670002004803AC /* CyclingComputerTests.swift */,
 			);
 			path = boatDashboardTests;
 			sourceTree = "<group>";
@@ -591,6 +606,9 @@
 				AA0038002F670002004803AC /* CoachModeViews.swift in Sources */,
 				AA003B002F670002004803AC /* FuelingPlanGenerator.swift in Sources */,
 				AA003C002F670002004803AC /* FuelingPlanGeneratorViews.swift in Sources */,
+				AA003E002F670002004803AC /* CyclingComputer.swift in Sources */,
+				AA003F002F670002004803AC /* CyclingComputerView.swift in Sources */,
+				AA0040002F670002004803AC /* FITExport.swift in Sources */,
 				AA000B002F670002004803AC /* DistancePipeline.swift in Sources */,
 				AA000D002F670002004803AC /* RunningSettings.swift in Sources */,
 				AA000E002F670002004803AC /* RunningSessionController.swift in Sources */,
@@ -632,6 +650,8 @@
 				AA0039002F670002004803AC /* TeamTrackingTests.swift in Sources */,
 				AA003A002F670002004803AC /* CoachModeTests.swift in Sources */,
 				AA003D002F670002004803AC /* FuelingPlanGeneratorTests.swift in Sources */,
+				AA0041002F670002004803AC /* FITExportTests.swift in Sources */,
+				AA0042002F670002004803AC /* CyclingComputerTests.swift in Sources */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};

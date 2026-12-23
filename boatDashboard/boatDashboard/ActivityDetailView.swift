@@ -77,6 +77,11 @@ struct ActivityDetailView: View {
                                  points: exportable)
     }
 
+    // Exportable FIT document（三模式皆可，無 GPS 亦可）
+    private var fitExportDocument: FITExportDocument {
+        FITExportDocument(activity: FITExportActivity(activity: activity, points: points))
+    }
+
     var body: some View {
         ScrollView {
             VStack(spacing: 0) {
@@ -147,6 +152,10 @@ struct ActivityDetailView: View {
                             .padding(.vertical, 10)
                     }
                 }
+
+                ExportInfoNote(hasGPX: gpxExportDocument != nil)
+                    .padding(.horizontal, 16)
+                    .padding(.vertical, 12)
             }
         }
         .background(Color.black.ignoresSafeArea())
@@ -154,14 +163,24 @@ struct ActivityDetailView: View {
         .navigationBarTitleDisplayMode(.inline)
         .toolbarColorScheme(.dark, for: .navigationBar)
         .toolbar {
-            if let gpxDoc = gpxExportDocument {
-                ToolbarItem(placement: .topBarTrailing) {
-                    ShareLink(item: gpxDoc,
-                              preview: SharePreview(gpxDoc.fileName, image: Image(systemName: "map"))) {
-                        Label("匯出 GPX", systemImage: "square.and.arrow.up")
+            ToolbarItem(placement: .topBarTrailing) {
+                // GPX（有定位時）與 FIT 收在同一個匯出選單
+                Menu {
+                    let fitDoc = fitExportDocument
+                    ShareLink(item: fitDoc,
+                              preview: SharePreview(fitDoc.fileName, image: Image(systemName: "doc.badge.arrow.up"))) {
+                        Label("匯出 FIT（Strava 等）", systemImage: "doc.badge.arrow.up")
                     }
-                    .tint(.orange)
+                    if let gpxDoc = gpxExportDocument {
+                        ShareLink(item: gpxDoc,
+                                  preview: SharePreview(gpxDoc.fileName, image: Image(systemName: "map"))) {
+                            Label("匯出 GPX（軌跡）", systemImage: "map")
+                        }
+                    }
+                } label: {
+                    Label("匯出", systemImage: "square.and.arrow.up")
                 }
+                .tint(.orange)
             }
         }
     }
@@ -580,6 +599,65 @@ struct GPXExportDocument: Transferable {
                                                        points: doc.points)
             return SentTransferredFile(url)
         }
+    }
+}
+
+// MARK: - FIT Export mapping & note
+
+extension FITExportActivity {
+    /// SwiftData 紀錄 → FIT 匯出輸入（只取本人紀錄欄位）。
+    /// 舊紀錄：sportModeRaw nil = 龍舟、movingDurationSec nil = 以點位暫停間隔推算、功率 nil = invalid。
+    init(activity: DragonBoatActivity, points: [ActivityDataPoint]) {
+        self.init(
+            sportMode:            activity.sportMode,
+            startTime:            activity.startTime,
+            endTime:              activity.endTime,
+            movingDurationSec:    activity.movingDurationSec,
+            totalDistanceMeters:  activity.totalDistanceMeters,
+            maxSpeedKmh:          activity.maxSpeedKmh,
+            averageHeartRate:     activity.averageHeartRate,
+            maxHeartRate:         activity.maxHeartRate,
+            averageCadence:       activity.averageCadence,
+            maxCadence:           activity.maxCadence,
+            averagePowerWatts:    activity.averagePowerWatts,
+            maxPowerWatts:        activity.maxPowerWatts,
+            normalizedPowerWatts: activity.normalizedPowerWatts,
+            trainingStressScore:  activity.trainingStressScore,
+            intensityFactor:      activity.intensityFactor,
+            points: points.map { p in
+                FITExportPoint(timestamp:      p.timestamp,
+                               latitude:       p.latitude,
+                               longitude:      p.longitude,
+                               altitudeMeters: p.altitudeMeters,
+                               speedKmh:       p.speedKmh,
+                               heartRateBpm:   p.heartRateBpm,
+                               cadence:        p.cadenceSpm,
+                               powerWatts:     p.powerWatts)
+            }
+        )
+    }
+}
+
+/// 匯出說明：App 不直接上傳，FIT 需由使用者手動上傳至 Strava 網站
+struct ExportInfoNote: View {
+    let hasGPX: Bool
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 4) {
+            Label("匯出", systemImage: "square.and.arrow.up")
+                .font(.caption.bold()).foregroundStyle(.orange)
+            Text("右上角「匯出」可產生 FIT 檔，存到「檔案」或傳送到其他 App；之後在 Strava 網站以「Upload activity」手動上傳。App 不會直接上傳到 Strava。")
+                .font(.caption2).foregroundStyle(.gray)
+                .fixedSize(horizontal: false, vertical: true)
+            if !hasGPX {
+                Text("此紀錄沒有定位資料，FIT 只含時間、心率、踏頻 / 功率等數據；不提供 GPX。")
+                    .font(.caption2).foregroundStyle(.gray)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .padding(12)
+        .background(RoundedRectangle(cornerRadius: 10).fill(Color(white: 0.08)))
     }
 }
 

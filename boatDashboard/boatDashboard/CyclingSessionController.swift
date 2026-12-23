@@ -37,6 +37,15 @@ struct CyclingTickInput: Equatable {
     var cadence: CyclingCadenceReading?
     /// nil = 無有效心率
     var heartRateBpm: Int?
+    /// 有效 GPS 速度（km/h，`EffectiveGPSSpeed`）；nil = 不可用 / 過期。自動暫停判斷用。
+    var gpsSpeedKmh: Double? = nil
+}
+
+/// 暫停原因：只有自動暫停可被速度自動恢復；手動暫停永不自動恢復
+enum CyclingPauseReason: Equatable {
+    case none
+    case manual
+    case auto
 }
 
 // MARK: - Cycling Session Controller
@@ -86,6 +95,12 @@ final class CyclingSessionController: ObservableObject {
     @Published private(set) var overPowerAlertEnabled = true
     /// 課表進度；nil = 本場未依課表執行
     @Published private(set) var workoutProgress: WorkoutProgress?
+    /// 暫停原因（騎乘中 / 待機為 .none）；不持久化，checkpoint 復原後一律為 .manual
+    @Published private(set) var pauseReason: CyclingPauseReason = .none
+    /// 本場是否啟用自動暫停（開始 / 復原時取自偏好設定）
+    @Published private(set) var autoPauseEnabled = true
+    /// 自動暫停已武裝（或自動暫停中）但 GPS 速度不可用：暫停 / 恢復判斷暫停，UI 顯示降級說明
+    @Published private(set) var autoPauseSpeedUnavailable = false
     /// 靜音：切到 true 時立即停止目前播報並清空佇列
     @Published var isMuted = false {
         didSet { if isMuted && !oldValue { stopAnnouncements() } }
@@ -93,6 +108,18 @@ final class CyclingSessionController: ObservableObject {
 
     var isActive: Bool { phase != .idle }
     var isPaused: Bool { phase == .paused }
+    var isAutoPaused: Bool { phase == .paused && pauseReason == .auto }
+
+    static let autoPauseSpeedUnavailableText = "GPS 速度不可用，自動暫停暫停判斷"
+
+    /// 狀態標籤（儀表板標題 / 車表狀態列共用）
+    var statusLabel: String {
+        switch phase {
+        case .idle:    return "待機"
+        case .running: return "騎乘中"
+        case .paused:  return pauseReason == .auto ? "自動暫停中" : "已暫停"
+        }
+    }
 
     /// 3 秒功率無數值時的說明文字；有數值時為 nil。
     /// 暫停（視窗清空）與開始後首個 tick 前不得誤報「未連接功率計」，只有 tick 明確回報無功率計輸入才顯示。
@@ -128,6 +155,7 @@ final class CyclingSessionController: ObservableObject {
     /// 課表間歇引擎（距離段以距離管線累計距離計算）
     private(set) var workoutEngine: WorkoutIntervalEngine?
     private var schedule     = CheckpointWriteSchedule()
+    private var autoPause    = AutoPauseEngine(isEnabled: true)
 
     private let checkpointStore: CyclingCheckpointStore
 
@@ -228,15 +256,40 @@ final class CyclingSessionController: ObservableObject {
         )
         workoutEngine = cp.workoutState.flatMap { WorkoutIntervalEngine(snapshot: $0) }
         phase = .paused
+        // 復原後為手動暫停：不會被速度自動恢復
+        pauseReason = .manual
         refreshPublished(now: now)
         writeCheckpoint(now: now)
         return true
     }
 
+    /// 手動暫停（既有語意）。自動暫停中再按暫停 → 轉為手動暫停（不再被速度自動恢復）。
     func pause(now: Date) {
+        if phase == .paused, pauseReason == .auto {
+            pauseReason = .manual
+            autoPause.resetTimers()
+            autoPauseSpeedUnavailable = false
+            return
+        }
+        performPause(now: now, reason: .manual)
+    }
+
+    /// 手動繼續（既有語意）。自動暫停中按繼續 = 轉手動控制：清除自動狀態並重置低速計時，
+    /// 若仍低速需重新累計完整延遲才會再自動暫停。
+    func resume(now: Date) {
+        guard phase == .paused else { return }
+        performResume(now: now)
+    }
+
+    /// 手動 / 自動暫停共用路徑（checkpoint、警戒視窗重置、課表凍結、資料點不寫入皆相同）
+    private func performPause(now: Date, reason: CyclingPauseReason) {
         guard phase == .running else { return }
         phase                 = .paused
+        pauseReason           = reason
         currentPauseStartedAt = now
+        autoPause.resetTimers()
+        // 手動暫停不顯示自動暫停降級說明（與 pause() 自動轉手動分支一致）
+        if reason == .manual { autoPauseSpeedUnavailable = false }
         overPower.resetWindow()
         threeSec.reset()
         sweetSpotAlert.resetForPause()
@@ -245,8 +298,11 @@ final class CyclingSessionController: ObservableObject {
         writeCheckpoint(now: now)
     }
 
-    func resume(now: Date) {
+    private func performResume(now: Date) {
         guard phase == .paused else { return }
+        pauseReason = .none
+        autoPause.resetTimers()
+        autoPauseSpeedUnavailable = false
         if let start = currentPauseStartedAt {
             pausedAccumulatedSec += max(0, now.timeIntervalSince(start))
         }
@@ -281,6 +337,8 @@ final class CyclingSessionController: ObservableObject {
         let elapsed = max(0, now.timeIntervalSince(startedAt))
         let summary = makeSummary(endedAt: now, elapsed: elapsed)
         phase = .idle
+        pauseReason = .none
+        autoPauseSpeedUnavailable = false
         isOverPowerSustained = false
         gpsGapNoticePending  = false
         stopAnnouncements()
@@ -350,6 +408,9 @@ final class CyclingSessionController: ObservableObject {
         heartRateBpm = input.heartRateBpm.flatMap { $0 > 0 ? $0 : nil }
         powerMeterInputAvailable = input.powerWatts != nil
 
+        // 自動暫停 / 恢復：暫停中也要餵速度樣本以判斷恢復，故在暫停 early return 之前
+        evaluateAutoPause(now: now, speedKmh: input.gpsSpeedKmh)
+
         guard phase == .running else {
             refreshPublished(now: now)
             writeCheckpointIfDue(now: now)
@@ -410,6 +471,32 @@ final class CyclingSessionController: ObservableObject {
 
     // MARK: - Private
 
+    private func evaluateAutoPause(now: Date, speedKmh: Double?) {
+        let state: AutoPauseSessionState
+        switch (phase, pauseReason) {
+        case (.running, _):      state = .running
+        case (.paused, .auto):   state = .autoPaused
+        case (.paused, _):       state = .manuallyPaused
+        case (.idle, _):         return
+        }
+        let action = autoPause.ingest(now: now, speedKmh: speedKmh, state: state)
+        // 降級說明只在判斷有意義時顯示（已武裝或自動暫停中）；手動暫停不顯示
+        let degraded = autoPauseEnabled && autoPause.isSpeedUnavailable
+            && state != .manuallyPaused && (autoPause.isArmed || state == .autoPaused)
+        if degraded != autoPauseSpeedUnavailable { autoPauseSpeedUnavailable = degraded }
+
+        switch action {
+        case .none:
+            break
+        case .pause:
+            performPause(now: now, reason: .auto)
+            announce(.autoPaused)
+        case .resume:
+            performResume(now: now)
+            announce(.autoResumed)
+        }
+    }
+
     private func movingDuration(at now: Date) -> Double {
         let elapsed = max(0, now.timeIntervalSince(startedAt))
         var paused  = pausedAccumulatedSec
@@ -454,6 +541,10 @@ final class CyclingSessionController: ObservableObject {
         workoutEngine         = nil
         workoutProgress       = nil
         schedule              = CheckpointWriteSchedule()
+        autoPauseEnabled      = preferences.autoPauseEnabled
+        autoPause             = AutoPauseEngine(isEnabled: preferences.autoPauseEnabled)
+        pauseReason           = .none
+        autoPauseSpeedUnavailable = false
     }
 
     private func refreshPublished(now: Date) {

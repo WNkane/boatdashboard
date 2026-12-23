@@ -37,8 +37,9 @@ enum CyclingFormat {
         return String(format: "%.0f", v)
     }
 
-    static func speed(_ kmh: Double) -> String {
-        guard kmh.isFinite, kmh >= 0 else { return "--" }
+    /// nil = GPS 速度不可用 / 過期（顯示 `--`）。非 Optional 呼叫端可直接傳入（隱式提升）。
+    static func speed(_ kmh: Double?) -> String {
+        guard let kmh, kmh.isFinite, kmh >= 0 else { return "--" }
         return String(format: "%.1f", kmh)
     }
 }
@@ -64,6 +65,10 @@ struct CyclingDashboardView: View {
     @State private var showCalibration = false
     @State private var showEndDialog = false
     @State private var showSavedSheet = false
+    /// 臨時車表模式（fullScreenCover；不重建場次，只讀控制器狀態）
+    @State private var showComputer = false
+    /// 車表內選擇的結束動作：cover 收起後（onDismiss）才執行，避免在 cover 上疊加儲存結果 sheet / alert
+    @State private var computerExitAction: CyclingComputerExitAction?
     @State private var pendingSave: PendingSave?
     @State private var recovery: CyclingRecovery?
     /// 「繼續記錄」復原失敗（checkpoint 保留）
@@ -144,7 +149,29 @@ struct CyclingDashboardView: View {
                     Text("目前可能有其他運動場次進行中。上次的騎乘紀錄仍保留，可稍後重試或放棄。")
                 }
         )
+        .fullScreenCover(isPresented: $showComputer, onDismiss: handleComputerDismiss) {
+            CyclingComputerView(onClose: { action in
+                computerExitAction = action
+                showComputer = false
+            })
+            .environmentObject(locationManager)
+            .environmentObject(session)
+        }
         .onAppear { checkPendingCheckpoint() }
+    }
+
+    // MARK: - Cycling computer
+
+    /// 車表收起後執行其要求的結束動作（走既有結束 / 放棄流程）
+    private func handleComputerDismiss() {
+        guard let action = computerExitAction else { return }
+        computerExitAction = nil
+        DispatchQueue.main.async {
+            switch action {
+            case .finishAndSave: finishAndSave()
+            case .discard:       locationManager.discardCycling()
+            }
+        }
     }
 
     // MARK: - Checkpoint recovery
@@ -211,10 +238,17 @@ struct CyclingDashboardView: View {
                         .padding(10).background(Color.white.opacity(0.1)).clipShape(Circle())
                 }
             }
-            Text(session.isPaused ? "公路車（已暫停）" : "公路車")
+            Text(session.isPaused ? "公路車（\(session.statusLabel)）" : "公路車")
                 .font(.headline)
-                .foregroundStyle(session.isPaused ? .yellow : .white)
+                .foregroundStyle(session.isAutoPaused ? Color.orange : (session.isPaused ? Color.yellow : Color.white))
             Spacer()
+            Button { showComputer = true } label: {
+                Image(systemName: "square.grid.2x2.fill")
+                    .font(.title3.bold())
+                    .foregroundStyle(.white)
+                    .padding(10).background(Color.white.opacity(0.1)).clipShape(Circle())
+            }
+            .accessibilityLabel("車表模式")
             Button { showHRPicker = true } label: {
                 Image(systemName: "heart.fill")
                     .font(.title3.bold())
@@ -277,6 +311,9 @@ struct CyclingDashboardView: View {
                                sportSettings.cycling.drinkReminderEnabled ? "每 \(sportSettings.cycling.drinkIntervalMin) 分鐘" : "關")
                     settingRow("能量膠提醒",
                                sportSettings.cycling.gelReminderEnabled ? "每 \(sportSettings.cycling.gelIntervalMin) 分鐘" : "關")
+                    settingRow("自動暫停", sportSettings.cycling.autoPauseEnabled ? "開" : "關")
+                    Button("車表欄位預覽 / 設定") { showComputer = true }
+                        .font(.caption.bold()).foregroundStyle(.green)
                     Button("調整公路車設定") { currentRoute = .cyclingSettings }
                         .font(.caption.bold()).foregroundStyle(.green)
                 }
@@ -319,6 +356,29 @@ struct CyclingDashboardView: View {
     private var activeContent: some View {
         ScrollView {
             VStack(spacing: 12) {
+                if session.isAutoPaused {
+                    Label("自動暫停中・速度回升後自動繼續", systemImage: "pause.circle.fill")
+                        .font(.caption.bold()).foregroundStyle(.black)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .padding(10)
+                        .background(RoundedRectangle(cornerRadius: 10).fill(Color.orange))
+                }
+                if session.autoPauseSpeedUnavailable {
+                    Label(CyclingSessionController.autoPauseSpeedUnavailableText, systemImage: "location.slash.fill")
+                        .font(.caption.bold()).foregroundStyle(.black)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .padding(10)
+                        .background(RoundedRectangle(cornerRadius: 10).fill(Color(white: 0.75)))
+                }
+
+                Button { showComputer = true } label: {
+                    Label("切換車表模式（大字 / 鎖定 / 常亮）", systemImage: "square.grid.2x2.fill")
+                        .font(.subheadline.bold()).foregroundStyle(.white)
+                        .frame(maxWidth: .infinity)
+                        .padding(.vertical, 10)
+                        .background(RoundedRectangle(cornerRadius: 12).fill(Color(white: 0.15)))
+                }
+
                 if session.gpsGapNoticePending {
                     HStack {
                         Label(CyclingSessionController.gpsGapNoticeText, systemImage: "location.slash.fill")
@@ -366,7 +426,7 @@ struct CyclingDashboardView: View {
                 }
 
                 HStack(spacing: 12) {
-                    metricCell(title: "速度", value: CyclingFormat.speed(locationManager.speed),
+                    metricCell(title: "速度", value: CyclingFormat.speed(locationManager.effectiveGPSSpeedKmh),
                                unit: "km/h", color: .orange)
                     metricCell(title: "距離", value: RunFormat.km(session.distanceMeters),
                                unit: "km", color: .cyan)
@@ -881,6 +941,14 @@ struct CyclingSettingsView: View {
                 Text("定時補給")
             } footer: {
                 Text("依移動時間計算（暫停不計）。同時到期時合併為一則語音。")
+            }
+
+            Section {
+                Toggle("自動暫停", isOn: $sportSettings.cycling.autoPauseEnabled)
+            } header: {
+                Text("自動暫停")
+            } footer: {
+                Text("騎乘中 GPS 速度低於 \(Int(AutoPauseConfig.defaultPauseBelowKmh)) km/h 持續 \(Int(AutoPauseConfig.defaultPauseAfterSec)) 秒自動暫停，高於 \(Int(AutoPauseConfig.defaultResumeAboveKmh)) km/h 持續 \(Int(AutoPauseConfig.defaultResumeAfterSec)) 秒自動繼續；開始後需先騎到 \(Int(AutoPauseConfig.defaultResumeAboveKmh)) km/h 以上才啟用。手動暫停不會自動繼續。GPS 速度不可用（隧道、訊號弱）時不自動暫停或繼續，畫面會顯示提示。設定從下一場開始生效。")
             }
         }
         .scrollContentBackground(.hidden)

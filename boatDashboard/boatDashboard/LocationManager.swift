@@ -57,6 +57,14 @@ class LocationManager: NSObject, ObservableObject, CLLocationManagerDelegate {
     /// 跑步 / 公路車開始（或復原）的時間點：早於此時間的定位（CLLocationManager 快取）不採用
     private var sessionFixNotBefore: Date?
 
+    /// 最近一筆定位的速度樣本（暫停中也更新，供自動恢復判斷）。不同於 `speed`：保留原始負值與時間戳，
+    /// 由 `EffectiveGPSSpeed` 判定有效性，避免吃到殘留值或 speed < 0 寫成的假 0。
+    private var lastGPSSpeedSample: GPSSpeedSample?
+    /// 公路車用有效 GPS 速度（km/h）；GPS 不可用 / 過期為 nil。車表速度顯示與自動暫停共用。
+    @Published private(set) var effectiveGPSSpeedKmh: Double?
+    /// 預設定位距離過濾（公尺）。公路車進行中改為不過濾，停車時仍持續收到定位以判斷自動暫停。
+    private static let defaultDistanceFilterMeters: CLLocationDistance = 2
+
     /// 跑步或公路車場次進行中（兩者都走過濾後的距離管線）
     private var isFilteredSessionActive: Bool { runningSession.isActive || cyclingSession.isActive }
 
@@ -91,7 +99,7 @@ class LocationManager: NSObject, ObservableObject, CLLocationManagerDelegate {
         super.init()
         manager.delegate = self
         manager.desiredAccuracy = kCLLocationAccuracyBestForNavigation
-        manager.distanceFilter = 2
+        manager.distanceFilter = Self.defaultDistanceFilterMeters
         manager.requestAlwaysAuthorization()
         manager.startUpdatingLocation()
 
@@ -345,6 +353,9 @@ class LocationManager: NSObject, ObservableObject, CLLocationManagerDelegate {
     private func beginCyclingRecording(now: Date) {
         beginRecording()
         sessionFixNotBefore = now
+        // 停車時 distanceFilter 會擋下定位更新，有效速度過期即無法判斷自動暫停；騎乘中改為不過濾
+        manager.distanceFilter = kCLDistanceFilterNone
+        effectiveGPSSpeedKmh = effectiveGPSSpeed(now: now)
         mirrorCyclingStats()
         #if targetEnvironment(simulator)
         simulatedRunCoordinate = Self.bitanCoordinate
@@ -364,7 +375,7 @@ class LocationManager: NSObject, ObservableObject, CLLocationManagerDelegate {
     func finishCycling() -> (points: [PendingDataPoint], summary: CyclingSessionSummary)? {
         guard let summary = cyclingSession.finish(now: Date()) else { return nil }
         let points = stopRide()
-        sessionFixNotBefore = nil
+        endCyclingRecording()
         return (points, summary)
     }
 
@@ -372,7 +383,19 @@ class LocationManager: NSObject, ObservableObject, CLLocationManagerDelegate {
         guard cyclingSession.isActive else { return }
         cyclingSession.discard()
         _ = stopRide()
+        endCyclingRecording()
+    }
+
+    private func endCyclingRecording() {
         sessionFixNotBefore = nil
+        manager.distanceFilter = Self.defaultDistanceFilterMeters
+        effectiveGPSSpeedKmh = nil
+    }
+
+    /// 有效 GPS 速度（km/h）：公路車進行中以場次開始 / 復原時間為下限；不可用時為 nil
+    func effectiveGPSSpeed(now: Date = Date()) -> Double? {
+        EffectiveGPSSpeed.kmh(sample: lastGPSSpeedSample, now: now,
+                              notBefore: cyclingSession.isActive ? sessionFixNotBefore : nil)
     }
 
     /// 公路車中把控制器的過濾後統計鏡像到既有 Published 欄位
@@ -400,7 +423,8 @@ class LocationManager: NSObject, ObservableObject, CLLocationManagerDelegate {
                                                    calculator: powerManager.crankCalculator)
         return CyclingTickInput(powerWatts: power,
                                 cadence: CyclingSensorFusion.cadence(csc: csc, powerMeter: pm, now: now),
-                                heartRateBpm: validHeartRate(now: now))
+                                heartRateBpm: validHeartRate(now: now),
+                                gpsSpeedKmh: effectiveGPSSpeed(now: now))
     }
 
     /// 跑步中把控制器的過濾後統計鏡像到既有 Published 欄位（供共用 UI 讀取），不使用未過濾的龍舟累計
@@ -451,7 +475,11 @@ class LocationManager: NSObject, ObservableObject, CLLocationManagerDelegate {
             if !cyclingSession.isPaused { injectSimulatedFix(now: now, stepMeters: 8.33) }   // ≈ 30 km/h
             #endif
             let input = cyclingTickInput(now: now)
+            if effectiveGPSSpeedKmh != input.gpsSpeedKmh { effectiveGPSSpeedKmh = input.gpsSpeedKmh }
+            let wasPaused = cyclingSession.isPaused
             cyclingSession.tick(now: now, input: input)
+            // tick 內自動恢復：比照手動繼續，爬升累計不跨暫停
+            if wasPaused && !cyclingSession.isPaused { previousLocation = nil }
             mirrorCyclingStats()
             if cyclingSession.isPaused { return }
             pointHeartRate = input.heartRateBpm ?? 0
@@ -542,6 +570,14 @@ class LocationManager: NSObject, ObservableObject, CLLocationManagerDelegate {
         }
 
         lastKnownLocation = location
+        // 暫停中亦更新（公路車暫停時 processCyclingLocation 直接 return，但自動恢復仍需速度樣本）
+        lastGPSSpeedSample = GPSSpeedSample(speedMps: location.speed,
+                                            horizontalAccuracy: location.horizontalAccuracy,
+                                            timestamp: location.timestamp)
+        if cyclingSession.isActive {
+            let effective = effectiveGPSSpeed(now: now)
+            if effectiveGPSSpeedKmh != effective { effectiveGPSSpeedKmh = effective }
+        }
         let rawSpeed = location.speed
         let kmh = rawSpeed >= 0 ? rawSpeed * 3.6 : 0   // Task 2.4: speed < 0 → 0.0
         speed = kmh
