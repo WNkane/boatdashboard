@@ -188,6 +188,15 @@ class TrainingAudioManager: NSObject, ObservableObject, AVSpeechSynthesizerDeleg
 
     // MARK: - Public API
 
+    /// 目前是否正在播報或動態壓低中（唯讀；供室內測功儀節拍器於 TTS 播報期間跳過嗶聲，避免蓋過語音或搶佔 AVAudioSession）
+    var isSpeaking: Bool {
+        synthesizer.isSpeaking
+            || currentUtterance != nil
+            || announcementQueue.current != nil
+            || !announcementQueue.pending.isEmpty
+            || isDuckingActive
+    }
+
     /// Speak "開始" when ride begins.
     func announceStart() {
         speak("開始")

@@ -95,7 +95,22 @@
 		AA0042002F670002004803AC /* CyclingComputerTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = AA0042012F670002004803AC /* CyclingComputerTests.swift */; };
 		AA0043002F670002004803AC /* RouteCorrection.swift in Sources */ = {isa = PBXBuildFile; fileRef = AA0043012F670002004803AC /* RouteCorrection.swift */; };
 		AA0044002F670002004803AC /* RouteCorrectionTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = AA0044012F670002004803AC /* RouteCorrectionTests.swift */; };
+		AA0052002F670002004803AC /* ErgTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = AA0052012F670002004803AC /* ErgTests.swift */; };
+		AA0045002F670002004803AC /* ErgStrokeDetector.swift in Sources */ = {isa = PBXBuildFile; fileRef = AA0045012F670002004803AC /* ErgStrokeDetector.swift */; };
+		AA0045022F670002004803AC /* ErgStrokeDetector.swift in Sources */ = {isa = PBXBuildFile; fileRef = AA0045012F670002004803AC /* ErgStrokeDetector.swift */; };
+		AA0046002F670002004803AC /* ErgWatchProtocol.swift in Sources */ = {isa = PBXBuildFile; fileRef = AA0046012F670002004803AC /* ErgWatchProtocol.swift */; };
+		AA0046022F670002004803AC /* ErgWatchProtocol.swift in Sources */ = {isa = PBXBuildFile; fileRef = AA0046012F670002004803AC /* ErgWatchProtocol.swift */; };
+		AA0047002F670002004803AC /* ErgSession.swift in Sources */ = {isa = PBXBuildFile; fileRef = AA0047012F670002004803AC /* ErgSession.swift */; };
+		AA0048002F670002004803AC /* ErgSessionController.swift in Sources */ = {isa = PBXBuildFile; fileRef = AA0048012F670002004803AC /* ErgSessionController.swift */; };
+		AA0049002F670002004803AC /* ErgFTMS.swift in Sources */ = {isa = PBXBuildFile; fileRef = AA0049012F670002004803AC /* ErgFTMS.swift */; };
+		AA004A002F670002004803AC /* ErgWatchLink.swift in Sources */ = {isa = PBXBuildFile; fileRef = AA004A012F670002004803AC /* ErgWatchLink.swift */; };
+		AA004B002F670002004803AC /* ErgDashboardView.swift in Sources */ = {isa = PBXBuildFile; fileRef = AA004B012F670002004803AC /* ErgDashboardView.swift */; };
+		AA004C002F670002004803AC /* ErgWatchApp.swift in Sources */ = {isa = PBXBuildFile; fileRef = AA004C012F670002004803AC /* ErgWatchApp.swift */; };
+		AA004D002F670002004803AC /* ErgWatchView.swift in Sources */ = {isa = PBXBuildFile; fileRef = AA004D012F670002004803AC /* ErgWatchView.swift */; };
+		AA004E002F670002004803AC /* ErgWatchSessionManager.swift in Sources */ = {isa = PBXBuildFile; fileRef = AA004E012F670002004803AC /* ErgWatchSessionManager.swift */; };
+		AA004F002F670002004803AC /* Assets.xcassets in Resources */ = {isa = PBXBuildFile; fileRef = AA004F012F670002004803AC /* Assets.xcassets */; };
 		AA0028022F670002004803AC /* boatDashboardLiveActivity.appex in Embed App Extensions */ = {isa = PBXBuildFile; fileRef = AA0028012F670002004803AC /* boatDashboardLiveActivity.appex */; settings = {ATTRIBUTES = (RemoveHeadersOnCopy, ); }; };
+		AA0050022F670002004803AC /* boatDashboardWatch.app in Embed Watch Content */ = {isa = PBXBuildFile; fileRef = AA0050012F670002004803AC /* boatDashboardWatch.app */; settings = {ATTRIBUTES = (RemoveHeadersOnCopy, ); }; };
 /* End PBXBuildFile section */
 
 /* Begin PBXContainerItemProxy section */
@@ -120,6 +135,13 @@
 			remoteGlobalIDString = AA0028042F670002004803AC;
 			remoteInfo = boatDashboardLiveActivity;
 		};
+		AA00500B2F670002004803AC /* PBXContainerItemProxy */ = {
+			isa = PBXContainerItemProxy;
+			containerPortal = 5A0EC48F2F66FEDD004803AC /* Project object */;
+			proxyType = 1;
+			remoteGlobalIDString = AA0050042F670002004803AC;
+			remoteInfo = boatDashboardWatch;
+		};
 /* End PBXContainerItemProxy section */
 
 /* Begin PBXCopyFilesBuildPhase section */
@@ -132,6 +154,17 @@
 				AA0028022F670002004803AC /* boatDashboardLiveActivity.appex in Embed App Extensions */,
 			);
 			name = "Embed App Extensions";
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+		AA00500D2F670002004803AC /* Embed Watch Content */ = {
+			isa = PBXCopyFilesBuildPhase;
+			buildActionMask = 2147483647;
+			dstPath = "$(CONTENTS_FOLDER_PATH)/Watch";
+			dstSubfolderSpec = 16;
+			files = (
+				AA0050022F670002004803AC /* boatDashboardWatch.app in Embed Watch Content */,
+			);
+			name = "Embed Watch Content";
 			runOnlyForDeploymentPostprocessing = 0;
 		};
 /* End PBXCopyFilesBuildPhase section */
@@ -228,8 +261,23 @@
 		AA0042012F670002004803AC /* CyclingComputerTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = CyclingComputerTests.swift; sourceTree = "<group>"; };
 		AA0043012F670002004803AC /* RouteCorrection.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = RouteCorrection.swift; sourceTree = "<group>"; };
 		AA0044012F670002004803AC /* RouteCorrectionTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = RouteCorrectionTests.swift; sourceTree = "<group>"; };
+		AA0052012F670002004803AC /* ErgTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ErgTests.swift; sourceTree = "<group>"; };
+		AA0045012F670002004803AC /* ErgStrokeDetector.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ErgStrokeDetector.swift; sourceTree = "<group>"; };
+		AA0046012F670002004803AC /* ErgWatchProtocol.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ErgWatchProtocol.swift; sourceTree = "<group>"; };
+		AA0047012F670002004803AC /* ErgSession.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ErgSession.swift; sourceTree = "<group>"; };
+		AA0048012F670002004803AC /* ErgSessionController.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ErgSessionController.swift; sourceTree = "<group>"; };
+		AA0049012F670002004803AC /* ErgFTMS.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ErgFTMS.swift; sourceTree = "<group>"; };
+		AA004A012F670002004803AC /* ErgWatchLink.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ErgWatchLink.swift; sourceTree = "<group>"; };
+		AA004B012F670002004803AC /* ErgDashboardView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ErgDashboardView.swift; sourceTree = "<group>"; };
+		AA004C012F670002004803AC /* ErgWatchApp.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ErgWatchApp.swift; sourceTree = "<group>"; };
+		AA004D012F670002004803AC /* ErgWatchView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ErgWatchView.swift; sourceTree = "<group>"; };
+		AA004E012F670002004803AC /* ErgWatchSessionManager.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ErgWatchSessionManager.swift; sourceTree = "<group>"; };
+		AA004F012F670002004803AC /* Assets.xcassets */ = {isa = PBXFileReference; lastKnownFileType = folder.assetcatalog; path = Assets.xcassets; sourceTree = "<group>"; };
+		AA0051012F670002004803AC /* boatDashboardWatch.entitlements */ = {isa = PBXFileReference; lastKnownFileType = text.plist.entitlements; path = boatDashboardWatch.entitlements; sourceTree = "<group>"; };
+		AA00500E2F670002004803AC /* Info.plist */ = {isa = PBXFileReference; lastKnownFileType = text.plist.xml; path = Info.plist; sourceTree = "<group>"; };
 		AA0028012F670002004803AC /* boatDashboardLiveActivity.appex */ = {isa = PBXFileReference; explicitFileType = "wrapper.app-extension"; includeInIndex = 0; path = boatDashboardLiveActivity.appex; sourceTree = BUILT_PRODUCTS_DIR; };
 		AA00280E2F670002004803AC /* Info.plist */ = {isa = PBXFileReference; lastKnownFileType = text.plist.xml; path = Info.plist; sourceTree = "<group>"; };
+		AA0050012F670002004803AC /* boatDashboardWatch.app */ = {isa = PBXFileReference; explicitFileType = wrapper.application; includeInIndex = 0; path = boatDashboardWatch.app; sourceTree = BUILT_PRODUCTS_DIR; };
 /* End PBXFileReference section */
 
 /* Begin PBXFrameworksBuildPhase section */
@@ -261,6 +309,13 @@
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
+		AA0050062F670002004803AC /* Frameworks */ = {
+			isa = PBXFrameworksBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
 /* End PBXFrameworksBuildPhase section */
 
 /* Begin PBXGroup section */
@@ -269,6 +324,7 @@
 			children = (
 				5A0EC4992F66FEDD004803AC /* boatDashboard */,
 				AA0028032F670002004803AC /* boatDashboardLiveActivity */,
+				AA0050032F670002004803AC /* boatDashboardWatch */,
 				5A0EC4AA2F66FEDE004803AC /* boatDashboardTests */,
 				5A0EC4B42F66FEDE004803AC /* boatDashboardUITests */,
 				5A0EC4982F66FEDD004803AC /* Products */,
@@ -282,6 +338,7 @@
 				5A0EC4A72F66FEDE004803AC /* boatDashboardTests.xctest */,
 				5A0EC4B12F66FEDE004803AC /* boatDashboardUITests.xctest */,
 				AA0028012F670002004803AC /* boatDashboardLiveActivity.appex */,
+				AA0050012F670002004803AC /* boatDashboardWatch.app */,
 			);
 			name = Products;
 			sourceTree = "<group>";
@@ -349,6 +406,13 @@
 				AA0022012F670002004803AC /* FinishTimeEstimator.swift */,
 				AA0024012F670002004803AC /* LiveActivityAttributes.swift */,
 				AA0025012F670002004803AC /* RunningLiveActivity.swift */,
+				AA0045012F670002004803AC /* ErgStrokeDetector.swift */,
+				AA0046012F670002004803AC /* ErgWatchProtocol.swift */,
+				AA0047012F670002004803AC /* ErgSession.swift */,
+				AA0048012F670002004803AC /* ErgSessionController.swift */,
+				AA0049012F670002004803AC /* ErgFTMS.swift */,
+				AA004A012F670002004803AC /* ErgWatchLink.swift */,
+				AA004B012F670002004803AC /* ErgDashboardView.swift */,
 				AA0003012F670002004803AC /* boatDashboard.entitlements */,
 				5A0EC4C42F66FF0A004803AC /* ContentView.swift */,
 				5A0EC4C52F66FF0A004803AC /* LocationManager.swift */,
@@ -389,6 +453,7 @@
 				AA0041012F670002004803AC /* FITExportTests.swift */,
 				AA0042012F670002004803AC /* CyclingComputerTests.swift */,
 				AA0044012F670002004803AC /* RouteCorrectionTests.swift */,
+				AA0052012F670002004803AC /* ErgTests.swift */,
 			);
 			path = boatDashboardTests;
 			sourceTree = "<group>";
@@ -411,6 +476,19 @@
 			path = boatDashboardLiveActivity;
 			sourceTree = "<group>";
 		};
+		AA0050032F670002004803AC /* boatDashboardWatch */ = {
+			isa = PBXGroup;
+			children = (
+				AA004C012F670002004803AC /* ErgWatchApp.swift */,
+				AA004D012F670002004803AC /* ErgWatchView.swift */,
+				AA004E012F670002004803AC /* ErgWatchSessionManager.swift */,
+				AA0051012F670002004803AC /* boatDashboardWatch.entitlements */,
+				AA00500E2F670002004803AC /* Info.plist */,
+				AA004F012F670002004803AC /* Assets.xcassets */,
+			);
+			path = boatDashboardWatch;
+			sourceTree = "<group>";
+		};
 /* End PBXGroup section */
 
 /* Begin PBXNativeTarget section */
@@ -422,11 +500,13 @@
 				5A0EC4942F66FEDD004803AC /* Frameworks */,
 				5A0EC4952F66FEDD004803AC /* Resources */,
 				AA00280D2F670002004803AC /* Embed App Extensions */,
+				AA00500D2F670002004803AC /* Embed Watch Content */,
 			);
 			buildRules = (
 			);
 			dependencies = (
 				AA00280C2F670002004803AC /* PBXTargetDependency */,
+				AA00500C2F670002004803AC /* PBXTargetDependency */,
 			);
 			name = boatDashboard;
 			productName = boatDashboard;
@@ -486,6 +566,23 @@
 			productReference = AA0028012F670002004803AC /* boatDashboardLiveActivity.appex */;
 			productType = "com.apple.product-type.app-extension";
 		};
+		AA0050042F670002004803AC /* boatDashboardWatch */ = {
+			isa = PBXNativeTarget;
+			buildConfigurationList = AA0050082F670002004803AC /* Build configuration list for PBXNativeTarget "boatDashboardWatch" */;
+			buildPhases = (
+				AA0050052F670002004803AC /* Sources */,
+				AA0050062F670002004803AC /* Frameworks */,
+				AA0050072F670002004803AC /* Resources */,
+			);
+			buildRules = (
+			);
+			dependencies = (
+			);
+			name = boatDashboardWatch;
+			productName = boatDashboardWatch;
+			productReference = AA0050012F670002004803AC /* boatDashboardWatch.app */;
+			productType = "com.apple.product-type.application";
+		};
 /* End PBXNativeTarget section */
 
 /* Begin PBXProject section */
@@ -510,6 +607,9 @@
 					AA0028042F670002004803AC = {
 						CreatedOnToolsVersion = 15.4;
 					};
+					AA0050042F670002004803AC = {
+						CreatedOnToolsVersion = 15.4;
+					};
 				};
 			};
 			buildConfigurationList = 5A0EC4922F66FEDD004803AC /* Build configuration list for PBXProject "boatDashboard" */;
@@ -529,6 +629,7 @@
 				5A0EC4A62F66FEDE004803AC /* boatDashboardTests */,
 				5A0EC4B02F66FEDE004803AC /* boatDashboardUITests */,
 				AA0028042F670002004803AC /* boatDashboardLiveActivity */,
+				AA0050042F670002004803AC /* boatDashboardWatch */,
 			);
 		};
 /* End PBXProject section */
@@ -561,6 +662,14 @@
 			isa = PBXResourcesBuildPhase;
 			buildActionMask = 2147483647;
 			files = (
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+		AA0050072F670002004803AC /* Resources */ = {
+			isa = PBXResourcesBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+				AA004F002F670002004803AC /* Assets.xcassets in Resources */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
@@ -635,6 +744,13 @@
 				AA0022002F670002004803AC /* FinishTimeEstimator.swift in Sources */,
 				AA0024002F670002004803AC /* LiveActivityAttributes.swift in Sources */,
 				AA0025002F670002004803AC /* RunningLiveActivity.swift in Sources */,
+				AA0045002F670002004803AC /* ErgStrokeDetector.swift in Sources */,
+				AA0046002F670002004803AC /* ErgWatchProtocol.swift in Sources */,
+				AA0047002F670002004803AC /* ErgSession.swift in Sources */,
+				AA0048002F670002004803AC /* ErgSessionController.swift in Sources */,
+				AA0049002F670002004803AC /* ErgFTMS.swift in Sources */,
+				AA004A002F670002004803AC /* ErgWatchLink.swift in Sources */,
+				AA004B002F670002004803AC /* ErgDashboardView.swift in Sources */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
@@ -660,6 +776,7 @@
 				AA0041002F670002004803AC /* FITExportTests.swift in Sources */,
 				AA0042002F670002004803AC /* CyclingComputerTests.swift in Sources */,
 				AA0044002F670002004803AC /* RouteCorrectionTests.swift in Sources */,
+				AA0052002F670002004803AC /* ErgTests.swift in Sources */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
@@ -681,6 +798,18 @@
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
+		AA0050052F670002004803AC /* Sources */ = {
+			isa = PBXSourcesBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+				AA004C002F670002004803AC /* ErgWatchApp.swift in Sources */,
+				AA004D002F670002004803AC /* ErgWatchView.swift in Sources */,
+				AA004E002F670002004803AC /* ErgWatchSessionManager.swift in Sources */,
+				AA0045022F670002004803AC /* ErgStrokeDetector.swift in Sources */,
+				AA0046022F670002004803AC /* ErgWatchProtocol.swift in Sources */,
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
 /* End PBXSourcesBuildPhase section */
 
 /* Begin PBXTargetDependency section */
@@ -698,6 +827,11 @@
 			isa = PBXTargetDependency;
 			target = AA0028042F670002004803AC /* boatDashboardLiveActivity */;
 			targetProxy = AA00280B2F670002004803AC /* PBXContainerItemProxy */;
+		};
+		AA00500C2F670002004803AC /* PBXTargetDependency */ = {
+			isa = PBXTargetDependency;
+			target = AA0050042F670002004803AC /* boatDashboardWatch */;
+			targetProxy = AA00500B2F670002004803AC /* PBXContainerItemProxy */;
 		};
 /* End PBXTargetDependency section */
 
@@ -1023,6 +1157,72 @@
 			};
 			name = Release;
 		};
+		AA0050092F670002004803AC /* Debug */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				ASSETCATALOG_COMPILER_APPICON_NAME = AppIcon;
+				CODE_SIGN_ENTITLEMENTS = boatDashboardWatch/boatDashboardWatch.entitlements;
+				CODE_SIGN_STYLE = Automatic;
+				CURRENT_PROJECT_VERSION = 1;
+				DEVELOPMENT_TEAM = 9WDY93MS5V;
+				ENABLE_PREVIEWS = YES;
+				GENERATE_INFOPLIST_FILE = YES;
+				INFOPLIST_FILE = boatDashboardWatch/Info.plist;
+				INFOPLIST_KEY_CFBundleDisplayName = "零撞牆";
+				INFOPLIST_KEY_NSHealthShareUsageDescription = "零撞牆需要讀取您的心率資料，以便在室內測功儀訓練時顯示與同步即時心跳。";
+				INFOPLIST_KEY_NSHealthUpdateUsageDescription = "零撞牆需要在室內測功儀訓練時啟動體能訓練階段，以持續讀取心率與背景感測划槳動作。";
+				INFOPLIST_KEY_NSMotionUsageDescription = "零撞牆需要使用動作感測器偵測划槳節奏與計算槳頻。";
+				INFOPLIST_KEY_WKApplication = YES;
+				INFOPLIST_KEY_WKCompanionAppBundleIdentifier = boatDashboard.boatDashboard;
+				LD_RUNPATH_SEARCH_PATHS = (
+					"$(inherited)",
+					"@executable_path/Frameworks",
+				);
+				MARKETING_VERSION = 1.1;
+				PRODUCT_BUNDLE_IDENTIFIER = boatDashboard.boatDashboard.watchkitapp;
+				PRODUCT_NAME = "$(TARGET_NAME)";
+				SDKROOT = watchos;
+				SKIP_INSTALL = YES;
+				SWIFT_EMIT_LOC_STRINGS = YES;
+				SWIFT_VERSION = 5.0;
+				TARGETED_DEVICE_FAMILY = 4;
+				WATCHOS_DEPLOYMENT_TARGET = 10.0;
+			};
+			name = Debug;
+		};
+		AA00500A2F670002004803AC /* Release */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				ASSETCATALOG_COMPILER_APPICON_NAME = AppIcon;
+				CODE_SIGN_ENTITLEMENTS = boatDashboardWatch/boatDashboardWatch.entitlements;
+				CODE_SIGN_STYLE = Automatic;
+				CURRENT_PROJECT_VERSION = 1;
+				DEVELOPMENT_TEAM = 9WDY93MS5V;
+				ENABLE_PREVIEWS = YES;
+				GENERATE_INFOPLIST_FILE = YES;
+				INFOPLIST_FILE = boatDashboardWatch/Info.plist;
+				INFOPLIST_KEY_CFBundleDisplayName = "零撞牆";
+				INFOPLIST_KEY_NSHealthShareUsageDescription = "零撞牆需要讀取您的心率資料，以便在室內測功儀訓練時顯示與同步即時心跳。";
+				INFOPLIST_KEY_NSHealthUpdateUsageDescription = "零撞牆需要在室內測功儀訓練時啟動體能訓練階段，以持續讀取心率與背景感測划槳動作。";
+				INFOPLIST_KEY_NSMotionUsageDescription = "零撞牆需要使用動作感測器偵測划槳節奏與計算槳頻。";
+				INFOPLIST_KEY_WKApplication = YES;
+				INFOPLIST_KEY_WKCompanionAppBundleIdentifier = boatDashboard.boatDashboard;
+				LD_RUNPATH_SEARCH_PATHS = (
+					"$(inherited)",
+					"@executable_path/Frameworks",
+				);
+				MARKETING_VERSION = 1.1;
+				PRODUCT_BUNDLE_IDENTIFIER = boatDashboard.boatDashboard.watchkitapp;
+				PRODUCT_NAME = "$(TARGET_NAME)";
+				SDKROOT = watchos;
+				SKIP_INSTALL = YES;
+				SWIFT_EMIT_LOC_STRINGS = YES;
+				SWIFT_VERSION = 5.0;
+				TARGETED_DEVICE_FAMILY = 4;
+				WATCHOS_DEPLOYMENT_TARGET = 10.0;
+			};
+			name = Release;
+		};
 /* End XCBuildConfiguration section */
 
 /* Begin XCConfigurationList section */
@@ -1067,6 +1267,15 @@
 			buildConfigurations = (
 				AA0028092F670002004803AC /* Debug */,
 				AA00280A2F670002004803AC /* Release */,
+			);
+			defaultConfigurationIsVisible = 0;
+			defaultConfigurationName = Release;
+		};
+		AA0050082F670002004803AC /* Build configuration list for PBXNativeTarget "boatDashboardWatch" */ = {
+			isa = XCConfigurationList;
+			buildConfigurations = (
+				AA0050092F670002004803AC /* Debug */,
+				AA00500A2F670002004803AC /* Release */,
 			);
 			defaultConfigurationIsVisible = 0;
 			defaultConfigurationName = Release;

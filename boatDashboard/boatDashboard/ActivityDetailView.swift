@@ -86,13 +86,22 @@ struct ActivityDetailView: View {
         ScrollView {
             VStack(spacing: 0) {
                 // ── Top map (Task 5.2) ─────────────────────────────
-                ActivityRouteMap(coordinates: coordinates, scrubCoord: scrubCoordinate)
-                    .frame(height: 220)
+                // 室內測功儀無 GPS 路線：隱藏地圖，改顯示測功儀摘要卡
+                if !activity.isIndoorErg {
+                    ActivityRouteMap(coordinates: coordinates, scrubCoord: scrubCoordinate)
+                        .frame(height: 220)
+                }
 
                 // ── Stats strip ───────────────────────────────────
                 ActivityStatStrip(activity: activity)
                     .padding(.horizontal, 16)
                     .padding(.vertical, 10)
+
+                if let erg = activity.ergSummary {
+                    ErgSummaryCard(summary: erg)
+                        .padding(.horizontal, 16)
+                        .padding(.bottom, 10)
+                }
 
                 if activity.sportMode == .roadCycling {
                     PowerSummaryStrip(activity: activity)
@@ -155,6 +164,16 @@ struct ActivityDetailView: View {
                             .frame(height: 160)
                             .padding(.horizontal, 16)
                             .padding(.vertical, 10)
+
+                        // 室內測功儀有 FTMS 功率時顯示功率曲線
+                        if activity.isIndoorErg && activity.averagePowerWatts != nil {
+                            Divider().background(Color.gray.opacity(0.15))
+
+                            PowerChartView(points: points, scrub: scrub)
+                                .frame(height: 160)
+                                .padding(.horizontal, 16)
+                                .padding(.vertical, 10)
+                        }
                     }
                 }
 
@@ -619,6 +638,82 @@ struct DistanceSourceRow: View {
             Text(kind.displayName)
                 .font(.caption)
                 .foregroundStyle(.white)
+        }
+        .padding(12)
+        .background(RoundedRectangle(cornerRadius: 10).fill(Color(white: 0.08)))
+    }
+}
+
+// MARK: - Indoor Erg Summary Card
+
+/// 室內測功儀紀錄摘要（槳數 / 槳頻 / 距離來源 / 每槳距離 / 功率 / 解耦）
+struct ErgSummaryCard: View {
+    let summary: ErgSessionSummary
+
+    private var avgSPMText: String {
+        guard let v = summary.averageSPM, v.isFinite else { return "--" }
+        return String(format: "%.0f", v)
+    }
+
+    private var avgPowerText: String {
+        guard let v = summary.averagePowerWatts, v.isFinite else { return "--" }
+        return String(format: "%.0f", v)
+    }
+
+    private var maxPowerText: String {
+        guard let v = summary.maxPowerWatts else { return "--" }
+        return "\(v)"
+    }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            HStack {
+                Label("室內測功儀", systemImage: "figure.rower")
+                    .font(.caption.bold())
+                    .foregroundStyle(Color.teal)
+                Spacer()
+                Text("計槳：\(summary.strokeSource.displayName)")
+                    .font(.caption2)
+                    .foregroundStyle(.gray)
+            }
+
+            HStack(spacing: 0) {
+                StatPill(label: "槳數", value: "\(summary.strokeCount)", unit: "", color: .white)
+                StatPill(label: "均槳頻", value: avgSPMText, unit: "spm", color: .purple)
+                StatPill(label: "最高槳頻", value: summary.maxSPM > 0 ? "\(summary.maxSPM)" : "--", unit: "spm", color: .purple)
+            }
+
+            if summary.averagePowerWatts != nil || summary.maxPowerWatts != nil {
+                HStack(spacing: 0) {
+                    StatPill(label: "平均功率", value: avgPowerText, unit: "W", color: .green)
+                    StatPill(label: "最大功率", value: maxPowerText, unit: "W", color: .white)
+                    if let d = summary.decouplingPercent, d.isFinite {
+                        StatPill(label: "解耦", value: String(format: "%.1f", d), unit: "%", color: .orange)
+                    }
+                }
+            }
+
+            Divider().background(Color.gray.opacity(0.3))
+
+            HStack {
+                Text("距離來源")
+                    .font(.caption.bold())
+                    .foregroundStyle(.gray)
+                Spacer()
+                Text(summary.distanceSource.label)
+                    .font(.caption)
+                    .foregroundStyle(summary.isEstimatedDistance ? Color.yellow : Color.white)
+            }
+            if summary.isEstimatedDistance {
+                Text(String(format: "距離為估算值（每槳 %.1f m × 槳數），僅供趨勢參考，與水上距離不可直接比較。",
+                            summary.metersPerStroke))
+                    .font(.caption2)
+                    .foregroundStyle(.gray)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+            Text("靈敏度 \(summary.sensitivity.displayName)・配戴 \(summary.wrist.displayName)")
+                .font(.caption2)
+                .foregroundStyle(.gray)
         }
         .padding(12)
         .background(RoundedRectangle(cornerRadius: 10).fill(Color(white: 0.08)))

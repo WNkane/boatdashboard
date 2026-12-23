@@ -168,9 +168,20 @@ struct SummaryMetric: View {
 // MARK: - Activity Mode Filter
 
 /// 依運動模式篩選活動（純函式，可單元測試）。`sportModeRaw == nil` 的既有紀錄視為龍舟。
+/// 龍舟模式排除室內測功儀紀錄（`isIndoorErg`）：測功儀距離多為估算、無 GPS，
+/// 不混入水上龍舟的首頁最近表現 / 本週里程等統計。
 enum ActivityModeFilter {
     static func activities(_ all: [DragonBoatActivity], for mode: SportMode) -> [DragonBoatActivity] {
-        all.filter { $0.sportMode == mode }
+        all.filter { activity in
+            guard activity.sportMode == mode else { return false }
+            if mode == .dragonBoat && activity.isIndoorErg { return false }
+            return true
+        }
+    }
+
+    /// 室內測功儀紀錄（依原順序）
+    static func indoorErgActivities(_ all: [DragonBoatActivity]) -> [DragonBoatActivity] {
+        all.filter { $0.isIndoorErg }
     }
 }
 

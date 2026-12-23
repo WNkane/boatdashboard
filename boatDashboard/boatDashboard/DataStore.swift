@@ -281,6 +281,100 @@ class DataStore: ObservableObject {
         }
     }
 
+    // MARK: - SwiftData Indoor Erg Activity
+
+    /// 儲存室內測功儀活動。成功（或同一 activityUUID 已存在）回傳 true。
+    @discardableResult
+    func saveErgActivity(points: [PendingDataPoint],
+                         summary: ErgSessionSummary,
+                         workoutSummaryJSON: Data?) -> Bool {
+        guard let context = modelContext else { return false }
+        return Self.insertErgActivity(points: points,
+                                      summary: summary,
+                                      workoutSummaryJSON: workoutSummaryJSON,
+                                      into: context)
+    }
+
+    /// 寫入邏輯（可用 in-memory ModelContainer 單元測試）；關聯與失敗處理同 `insertCyclingActivity`。
+    /// - 不新增運動模式：`sportModeRaw = "dragonBoat"`，以 `ergSummaryJSON != nil` 區分室內測功儀，
+    ///   水上龍舟統計（ActivityModeFilter）需排除此類紀錄。
+    /// - 甜蜜點：`sweetSpotSampleJSON` 一律寫入 `sample: nil` envelope（已計算但不合格），
+    ///   測功儀的功率—心率解耦只存於 `ErgSessionSummary.decouplingPercent`，不污染公路車 / 跑步樣本。
+    @discardableResult
+    static func insertErgActivity(points: [PendingDataPoint],
+                                  summary: ErgSessionSummary,
+                                  workoutSummaryJSON: Data?,
+                                  into context: ModelContext) -> Bool {
+        let uuid = summary.activityUUID
+        let existing = FetchDescriptor<DragonBoatActivity>(
+            predicate: #Predicate<DragonBoatActivity> { $0.id == uuid })
+        if let count = try? context.fetchCount(existing), count > 0 { return true }
+
+        let fmt = DateFormatter()
+        fmt.dateStyle = .medium
+        fmt.timeStyle = .short
+        fmt.locale = Locale(identifier: "zh_TW")
+        let name = "室內測功儀 " + fmt.string(from: summary.startedAt)
+
+        let distance: Double = summary.distanceMeters.isFinite ? max(0, summary.distanceMeters) : 0
+        let movingSec: Double = summary.movingSec.isFinite ? max(0, summary.movingSec) : 0
+        let avgSpeed: Double = movingSec > 0 ? distance / movingSec * 3.6 : 0
+        let speedValues: [Double] = points.map { $0.speedKmh }.filter { $0.isFinite && $0 >= 0 }
+        let maxSpeed: Double = speedValues.max() ?? 0
+        let avgSPM: Double = summary.averageSPM.flatMap { $0.isFinite ? $0 : nil } ?? 0
+
+        let activity = DragonBoatActivity(
+            id:                  summary.activityUUID,
+            name:                name,
+            startTime:           summary.startedAt,
+            endTime:             summary.endedAt,
+            totalDistanceMeters: distance,
+            averageSpeedKmh:     avgSpeed,
+            maxSpeedKmh:         maxSpeed,
+            averageCadence:      avgSPM,
+            maxCadence:          max(0, summary.maxSPM),
+            averageHeartRate:    summary.averageHeartRate,
+            maxHeartRate:        summary.maxHeartRate,
+            workoutName:         summary.workoutName
+        )
+        activity.sportModeRaw        = SportMode.dragonBoat.rawValue
+        activity.ergSummaryJSON      = summary.encodedJSON()
+        activity.workoutSummaryJSON  = workoutSummaryJSON
+        activity.movingDurationSec   = movingSec
+        activity.averagePowerWatts   = summary.averagePowerWatts
+        activity.maxPowerWatts       = summary.maxPowerWatts
+        activity.sweetSpotSampleJSON = SweetSpotSampleEnvelope(sample: nil).encodedJSON()
+
+        context.insert(activity)
+        var inserted: [ActivityDataPoint] = []
+        inserted.reserveCapacity(points.count)
+        for p in points {
+            let dp = ActivityDataPoint(
+                timestamp:      p.timestamp,
+                speedKmh:       p.speedKmh,
+                cadenceSpm:     p.cadenceSpm,
+                heartRateBpm:   p.heartRateBpm,
+                latitude:       p.latitude,
+                longitude:      p.longitude,
+                altitudeMeters: p.altitudeMeters
+            )
+            dp.powerWatts = p.powerWatts
+            context.insert(dp)
+            dp.activity = activity
+            inserted.append(dp)
+        }
+
+        do {
+            try context.save()
+            return true
+        } catch {
+            for dp in inserted { context.delete(dp) }
+            context.delete(activity)
+            print("saveErgActivity failed: \(error.localizedDescription)")
+            return false
+        }
+    }
+
     // MARK: - Sweet Spot Backfill & Estimate
 
     static let sweetSpotBackfillLimit = 80

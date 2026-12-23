@@ -83,6 +83,11 @@ class DragonBoatActivity {
     /// 既有紀錄、非跑步紀錄或舊 checkpoint 補結案為 nil = 未標註（輕量遷移）
     var distanceSourceRaw: String? = nil
 
+    /// 室內測功儀場次摘要（`ErgSessionSummary` JSON）。
+    /// 測功儀紀錄沿用 `sportModeRaw = "dragonBoat"`（不新增 SportMode），以此欄位非 nil 區分；
+    /// 既有紀錄與水上龍舟紀錄為 nil（輕量遷移）
+    var ergSummaryJSON: Data? = nil
+
     init(id: UUID = UUID(), name: String, startTime: Date,
          endTime: Date? = nil, totalDistanceMeters: Double,
          averageSpeedKmh: Double, maxSpeedKmh: Double,
@@ -113,6 +118,14 @@ class DragonBoatActivity {
     /// 運動模式：既有紀錄（sportModeRaw == nil）視為龍舟
     var sportMode: SportMode {
         sportModeRaw.flatMap(SportMode.init(rawValue:)) ?? .dragonBoat
+    }
+
+    /// 是否為室內測功儀紀錄（無 GPS 路線、距離多為估算）
+    var isIndoorErg: Bool { ergSummaryJSON != nil }
+
+    /// 室內測功儀摘要；非測功儀紀錄或 JSON 損毀為 nil
+    var ergSummary: ErgSessionSummary? {
+        ErgSessionSummary.decode(ergSummaryJSON)
     }
 
     /// 平均配速（秒/公里），優先使用移動時間；距離不足 50m 時為 nil

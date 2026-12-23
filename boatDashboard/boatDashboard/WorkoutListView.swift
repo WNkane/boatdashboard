@@ -25,6 +25,12 @@ struct WorkoutListView: View {
         }
     }
 
+    /// 龍舟課表可改在室內測功儀執行；其他模式（或無段落的課表）回 nil = 不顯示入口
+    static func ergExecuteRoute(for plan: WorkoutPlan) -> AppRoute? {
+        guard plan.sportMode == .dragonBoat, !plan.intervals.isEmpty else { return nil }
+        return .ergLive(plan)
+    }
+
     var body: some View {
         Group {
             if plans.isEmpty {
@@ -48,7 +54,8 @@ struct WorkoutListView: View {
                                        onEdit: {
                                            editingPlan = plan
                                            showEditor = true
-                                       })
+                                       },
+                                       onExecuteErg: ergAction(for: plan))
                             .listRowBackground(Color(white: 0.1))
                             .listRowSeparatorTint(Color.gray.opacity(0.3))
                         }
@@ -82,6 +89,12 @@ struct WorkoutListView: View {
         }
     }
 
+    /// 「測功儀執行」動作；非龍舟課表回 nil（不顯示按鈕）
+    private func ergAction(for plan: WorkoutPlan) -> (() -> Void)? {
+        guard let route = Self.ergExecuteRoute(for: plan) else { return nil }
+        return { currentRoute = route }
+    }
+
     /// 以本模式清單的索引刪除（先取出 id 再刪，避免刪除過程中索引位移）
     private func deletePlans(at offsets: IndexSet) {
         let visible = plans
@@ -97,6 +110,8 @@ struct WorkoutRow: View {
     /// nil = 不顯示「執行」按鈕
     let onExecute: (() -> Void)?
     let onEdit: () -> Void
+    /// 龍舟課表「測功儀執行」入口；nil = 不顯示（預設值讓既有呼叫端不受影響）
+    var onExecuteErg: (() -> Void)? = nil
 
     var body: some View {
         VStack(alignment: .leading, spacing: 10) {
@@ -125,6 +140,18 @@ struct WorkoutRow: View {
                     }
                     .buttonStyle(.plain)
                 }
+            }
+
+            if let onExecuteErg {
+                Button(action: onExecuteErg) {
+                    Label("測功儀執行", systemImage: "figure.rower")
+                        .font(.caption.bold())
+                        .foregroundStyle(Color.teal)
+                        .padding(.horizontal, 10).padding(.vertical, 4)
+                        .background(Color.teal.opacity(0.15))
+                        .clipShape(Capsule())
+                }
+                .buttonStyle(.plain)
             }
 
             if let note = plan.note, !note.isEmpty {

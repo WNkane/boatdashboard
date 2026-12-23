@@ -24,6 +24,9 @@ enum AppRoute: Equatable {
     case teamTracking
     /// 教練模式（派課表 / 完成燈號）
     case coachMode
+    /// 龍舟室內測功儀（手錶感應 / 手動點按 / FTMS）。獨立 route，不影響水上龍舟 `.live` 畫面。
+    /// 帶課表時於開始時依課表執行；nil = 不依課表
+    case ergLive(WorkoutPlan?)
 }
 
 // MARK: - App Root
@@ -95,7 +98,7 @@ struct AppView: View {
 
     private var isLive: Bool {
         switch currentRoute {
-        case .live, .runningLive, .cyclingLive: return true
+        case .live, .runningLive, .cyclingLive, .ergLive: return true
         default:                                return false
         }
     }
@@ -161,6 +164,9 @@ struct AppView: View {
                 }
             }
             .navigationTitle("教練模式")
+        case .ergLive(let plan):
+            ErgDashboardView(currentRoute: $currentRoute, workoutPlan: plan)
+                .toolbar(.hidden, for: .navigationBar)
         }
     }
 }
@@ -205,6 +211,7 @@ struct SideMenuView: View {
             MenuItem(id: "coachMode",    route: .coachMode,    title: "教練模式",     icon: "megaphone.fill"),
             settings,
             start,
+            MenuItem(id: "ergLive",      route: .ergLive(nil), title: "室內測功儀",   icon: "figure.rower"),
         ]
     }
 
@@ -301,6 +308,7 @@ struct SideMenuView: View {
         case (.cyclingSettings, .cyclingSettings): return true
         case (.teamTracking, .teamTracking): return true
         case (.coachMode, .coachMode):       return true
+        case (.ergLive, .ergLive):           return true
         default:                       return false
         }
     }

@@ -87,7 +87,11 @@ struct ActivityRow: View {
         HStack(spacing: 12) {
             VStack(alignment: .leading, spacing: 6) {
                 HStack(spacing: 8) {
-                    SportModeBadge(mode: activity.sportMode)
+                    if activity.isIndoorErg {
+                        ErgActivityBadge()
+                    } else {
+                        SportModeBadge(mode: activity.sportMode)
+                    }
                     Text(activity.dateFormatted)
                         .font(.subheadline.bold()).foregroundStyle(.white)
                     if activity.isRecoveredFromCrash == true {
@@ -123,6 +127,12 @@ struct ActivityRow: View {
                             .font(.caption).foregroundStyle(.gray)
                     }
                 }
+                if let erg = activity.ergSummary {
+                    // 室內測功儀：距離來源標註（估算 / 手動校正 / FTMS）
+                    Text("距離來源：\(erg.distanceSource.label)・\(erg.strokeCount) 槳")
+                        .font(.caption2)
+                        .foregroundStyle(erg.isEstimatedDistance ? Color.yellow : Color.gray)
+                }
             }
             Spacer()
             VStack(alignment: .trailing, spacing: 2) {
@@ -145,5 +155,18 @@ struct ActivityRow: View {
             }
         }
         .padding(.vertical, 8)
+    }
+}
+
+// MARK: - Indoor Erg Badge
+
+/// 室內測功儀紀錄徽章（取代龍舟 SportModeBadge，與水上紀錄區隔）
+struct ErgActivityBadge: View {
+    var body: some View {
+        Label("室內測功儀", systemImage: "figure.rower")
+            .font(.system(size: 10, weight: .bold))
+            .foregroundStyle(.black)
+            .padding(.horizontal, 6).padding(.vertical, 2)
+            .background(Capsule().fill(Color.teal))
     }
 }
