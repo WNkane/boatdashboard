@@ -9,7 +9,13 @@ class DataStore: ObservableObject {
     let locationManager = LocationManager()
 
     // SwiftData context — injected after ModelContainer is available
-    var modelContext: ModelContext?
+    var modelContext: ModelContext? {
+        didSet {
+            if (oldValue == nil) != (modelContext == nil) {
+                objectWillChange.send()
+            }
+        }
+    }
 
     private let recordsKey  = "savedRecords_v2"    // HR fields added
 
@@ -146,6 +152,10 @@ class DataStore: ObservableObject {
         activity.cadenceLockSuspectedCount = summary.cadenceLockSuspectedCount
         activity.isRecoveredFromCrash      = summary.isRecoveredFromCrash
         activity.routeShadowSummaryJSON    = summary.routeShadowSummaryJSON
+        let sweetSpotSample = SweetSpotSample.extract(mode: .running,
+                                                      startedAt: summary.startedAt,
+                                                      pendingPoints: points)
+        activity.sweetSpotSampleJSON       = SweetSpotSampleEnvelope(sample: sweetSpotSample).encodedJSON()
 
         context.insert(activity)
         var inserted: [ActivityDataPoint] = []
@@ -235,6 +245,10 @@ class DataStore: ObservableObject {
         activity.intensityFactor      = summary.intensityFactor
         activity.trainingStressScore  = summary.trainingStressScore
         activity.ftpWattsSnapshot     = summary.ftpWatts
+        let sweetSpotSample = SweetSpotSample.extract(mode: .roadCycling,
+                                                      startedAt: summary.startedAt,
+                                                      pendingPoints: points)
+        activity.sweetSpotSampleJSON  = SweetSpotSampleEnvelope(sample: sweetSpotSample).encodedJSON()
 
         context.insert(activity)
         var inserted: [ActivityDataPoint] = []
@@ -264,6 +278,92 @@ class DataStore: ObservableObject {
             print("saveCyclingActivity failed: \(error.localizedDescription)")
             return false
         }
+    }
+
+    // MARK: - Sweet Spot Backfill & Estimate
+
+    static let sweetSpotBackfillLimit = 80
+
+    /// 補算指定模式最近 N 筆活動的甜蜜點樣本（僅限跑步 / 公路車；龍舟模式直接回空陣列）。
+    /// - 只補算 `sweetSpotSampleJSON == nil` 或版本過舊、且移動時長（無則總時長）≥ 20 分鐘的活動。
+    /// - 補算結果（含合格與不合格的 envelope）寫回活動並統一 `context.save()` 一次，避免重複計算。
+    @discardableResult
+    static func backfillSweetSpotSamples(for mode: SportMode,
+                                         in context: ModelContext,
+                                         limit: Int = DataStore.sweetSpotBackfillLimit) -> [SweetSpotSample] {
+        guard mode == .running || mode == .roadCycling else { return [] }
+        let modeRaw: String? = mode.rawValue
+        var descriptor = FetchDescriptor<DragonBoatActivity>(
+            predicate: #Predicate<DragonBoatActivity> { $0.sportModeRaw == modeRaw },
+            sortBy: [SortDescriptor(\DragonBoatActivity.startTime, order: .reverse)]
+        )
+        descriptor.fetchLimit = max(1, limit)
+        guard let recent = try? context.fetch(descriptor) else { return [] }
+
+        var samples: [SweetSpotSample] = []
+        var didMutate = false
+
+        for activity in recent {
+            if let data = activity.sweetSpotSampleJSON,
+               let env = SweetSpotSampleEnvelope.decode(data),
+               env.isCurrentVersion {
+                if let sample = env.sample {
+                    samples.append(sample)
+                }
+                continue
+            }
+
+            let durSec = activity.movingDurationSec ?? Double(activity.durationSeconds)
+            guard durSec.isFinite, durSec >= SweetSpotSample.minMovingDurationSec else { continue }
+
+            let sample = SweetSpotSample.extract(mode: mode,
+                                                 startedAt: activity.startTime,
+                                                 activityPoints: activity.dataPoints)
+            activity.sweetSpotSampleJSON = SweetSpotSampleEnvelope(sample: sample).encodedJSON()
+            didMutate = true
+            if let sample {
+                samples.append(sample)
+            }
+        }
+
+        if didMutate {
+            do {
+                try context.save()
+            } catch {
+                print("backfillSweetSpotSamples save failed: \(error.localizedDescription)")
+            }
+        }
+        return samples
+    }
+
+    /// 補算並推估指定模式的輸出甜蜜點結果（可用 in-memory ModelContainer 單元測試）。
+    static func sweetSpotEstimateResult(for mode: SportMode,
+                                        in context: ModelContext,
+                                        now: Date = Date(),
+                                        limit: Int = DataStore.sweetSpotBackfillLimit) -> SweetSpotEstimateResult {
+        guard mode == .running || mode == .roadCycling else {
+            return .insufficient(neededCount: SweetSpotEstimator.minSampleCount, currentCount: 0)
+        }
+        let samples = backfillSweetSpotSamples(for: mode, in: context, limit: limit)
+        return SweetSpotEstimator.estimate(samples: samples, mode: mode, now: now)
+    }
+
+    /// 實例入口：補算並回傳最近 N 筆活動的甜蜜點樣本（請於 onAppear / .task 或開跑前呼叫，勿於 SwiftUI body 呼叫）。
+    @discardableResult
+    func backfillSweetSpotSamples(for mode: SportMode) -> [SweetSpotSample] {
+        guard let context = modelContext else { return [] }
+        return Self.backfillSweetSpotSamples(for: mode, in: context)
+    }
+
+    /// 實例入口：補算並推估完整結果（含不足場數）；`modelContext` 尚未注入時回傳 nil（讓卡片維持整理中待重試）
+    func sweetSpotEstimateResult(for mode: SportMode, now: Date = Date()) -> SweetSpotEstimateResult? {
+        guard let context = modelContext else { return nil }
+        return Self.sweetSpotEstimateResult(for: mode, in: context, now: now)
+    }
+
+    /// 實例入口：開跑 / 復原前取推估快照；樣本不足或未注入 ModelContext 時回 nil
+    func sweetSpotEstimate(for mode: SportMode, now: Date = Date()) -> SweetSpotEstimate? {
+        sweetSpotEstimateResult(for: mode, now: now)?.estimate
     }
 
     // MARK: - Workouts

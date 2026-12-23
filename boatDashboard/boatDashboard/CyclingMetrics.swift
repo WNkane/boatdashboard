@@ -31,6 +31,8 @@ struct CyclingPreferences: Codable, Equatable {
     var drinkIntervalMin: Int
     var gelReminderEnabled: Bool
     var gelIntervalMin: Int
+    /// 輸出甜蜜點超限語音提醒（可關，下一場生效）
+    var sweetSpotAlertEnabled: Bool
 
     init(ftpWatts: Int = CyclingPreferences.defaultFTPWatts,
          overPowerAlertEnabled: Bool = true,
@@ -40,7 +42,8 @@ struct CyclingPreferences: Codable, Equatable {
          drinkReminderEnabled: Bool = true,
          drinkIntervalMin: Int = CyclingPreferences.defaultDrinkIntervalMin,
          gelReminderEnabled: Bool = true,
-         gelIntervalMin: Int = CyclingPreferences.defaultGelIntervalMin) {
+         gelIntervalMin: Int = CyclingPreferences.defaultGelIntervalMin,
+         sweetSpotAlertEnabled: Bool = true) {
         self.ftpWatts              = Self.clamp(ftpWatts, Self.ftpRange)
         self.overPowerAlertEnabled = overPowerAlertEnabled
         self.overPowerPercentFTP   = Self.clamp(overPowerPercentFTP, Self.overPowerPercentRange)
@@ -50,11 +53,13 @@ struct CyclingPreferences: Codable, Equatable {
         self.drinkIntervalMin      = Self.clamp(drinkIntervalMin, Self.drinkIntervalRange)
         self.gelReminderEnabled    = gelReminderEnabled
         self.gelIntervalMin        = Self.clamp(gelIntervalMin, Self.gelIntervalRange)
+        self.sweetSpotAlertEnabled = sweetSpotAlertEnabled
     }
 
     private enum CodingKeys: String, CodingKey {
         case ftpWatts, overPowerAlertEnabled, overPowerPercentFTP, overPowerSustainSec, overPowerCooldownSec
         case drinkReminderEnabled, drinkIntervalMin, gelReminderEnabled, gelIntervalMin
+        case sweetSpotAlertEnabled
     }
 
     init(from decoder: Decoder) throws {
@@ -69,7 +74,8 @@ struct CyclingPreferences: Codable, Equatable {
             drinkReminderEnabled:  try c.decodeIfPresent(Bool.self, forKey: .drinkReminderEnabled) ?? d.drinkReminderEnabled,
             drinkIntervalMin:      try c.decodeIfPresent(Int.self,  forKey: .drinkIntervalMin) ?? d.drinkIntervalMin,
             gelReminderEnabled:    try c.decodeIfPresent(Bool.self, forKey: .gelReminderEnabled) ?? d.gelReminderEnabled,
-            gelIntervalMin:        try c.decodeIfPresent(Int.self,  forKey: .gelIntervalMin) ?? d.gelIntervalMin
+            gelIntervalMin:        try c.decodeIfPresent(Int.self,  forKey: .gelIntervalMin) ?? d.gelIntervalMin,
+            sweetSpotAlertEnabled: (try? c.decodeIfPresent(Bool.self, forKey: .sweetSpotAlertEnabled)) ?? d.sweetSpotAlertEnabled
         )
     }
 
@@ -442,12 +448,15 @@ enum CyclingAnnouncement: Equatable {
     case workoutSegment(index: Int, total: Int, interval: WorkoutInterval)
     case workoutCompleted
     case workoutEndedEarly
+    /// 輸出甜蜜點超限提醒：目前近 1 分鐘平均心率與對應時長推估上限（數字夾合法範圍）
+    case sweetSpot(currentBpm: Int, capBpm: Int)
 
     var priority: AnnouncementPriority {
         switch self {
         case .overPower, .fueling:                  return .high
         case .workoutStarted, .workoutSegment,
              .workoutCompleted, .workoutEndedEarly: return .high
+        case .sweetSpot:                            return InRaceAdvisoryKind.sweetSpot.priority
         case .start, .finish:                       return .low
         }
     }
@@ -476,6 +485,10 @@ enum CyclingAnnouncement: Equatable {
             return WorkoutAnnouncementText.completed
         case .workoutEndedEarly:
             return WorkoutAnnouncementText.endedEarly
+        case let .sweetSpot(currentBpm, capBpm):
+            let cur = RunningAnnouncementText.clampedHeartRateBpm(currentBpm)
+            let cap = RunningAnnouncementText.clampedHeartRateBpm(capBpm)
+            return "心率已超過甜蜜點上限，目前約\(cur)，上限約\(cap)，建議降一點功率"
         }
     }
 }

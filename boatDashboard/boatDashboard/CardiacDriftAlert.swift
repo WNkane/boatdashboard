@@ -2,13 +2,45 @@ import Foundation
 
 // MARK: - Advisory Kind
 
-/// 賽中「建議型」提醒種類（相對於高心率 / 水站等安全或行程型 high 播報）。
-/// 目前只有心率漂移；之後的賽中建議（例如輸出甜蜜點推估）新增 case，共用同一套播報優先級與仲裁層。
+/// 賽中「建議型」提醒種類（相對於高心率 / 水站 / 超功率等安全或行程型 high 播報）。
+/// 心率漂移與輸出甜蜜點共用同一套 medium 播報優先級與 300 秒同窗仲裁層。
 enum InRaceAdvisoryKind: String, Codable, Equatable {
     case cardiacDrift
+    case sweetSpot
 
     /// 建議型提醒一律為 medium：高於每公里報時 / 開始結束（low），低於水站 / 高心率 / 課表段落（high）
     var priority: AnnouncementPriority { .medium }
+}
+
+/// 賽中 medium 建議型提醒（心率漂移 / 輸出甜蜜點）的共用同窗仲裁器。
+/// 任一方實際播報後 `defaultSuppressionWindowSec`（300 秒移動時間）內，抑制另一種建議型提醒，
+/// 避免語意相近的降速 / 補水建議在短時間內連發；同類型提醒由各自引擎的冷卻負責。
+struct AdvisoryArbiter: Codable, Equatable {
+    static let defaultSuppressionWindowSec: Double = 300
+
+    var lastAdvisoryMovingSec: Double?
+    var lastAdvisoryKind: InRaceAdvisoryKind?
+
+    init(lastAdvisoryMovingSec: Double? = nil, lastAdvisoryKind: InRaceAdvisoryKind? = nil) {
+        self.lastAdvisoryMovingSec = lastAdvisoryMovingSec.flatMap { $0.isFinite ? $0 : nil }
+        self.lastAdvisoryKind      = lastAdvisoryKind
+    }
+
+    mutating func recordAnnounced(_ kind: InRaceAdvisoryKind, atMovingSec t: Double) {
+        guard t.isFinite, t >= 0 else { return }
+        lastAdvisoryMovingSec = t
+        lastAdvisoryKind      = kind
+    }
+
+    /// 檢查 `kind` 是否落於「其他」建議型提醒播報後的抑制窗內。
+    func isSuppressed(_ kind: InRaceAdvisoryKind,
+                      atMovingSec t: Double,
+                      windowSec: Double = AdvisoryArbiter.defaultSuppressionWindowSec) -> Bool {
+        guard let last = lastAdvisoryMovingSec, t.isFinite else { return false }
+        if let lastKind = lastAdvisoryKind, lastKind == kind { return false }
+        let since = t - last
+        return since >= 0 && since < windowSec
+    }
 }
 
 // MARK: - Config
@@ -69,6 +101,8 @@ enum CardiacDriftAlertSuppression: String, Equatable {
     case cooldown
     /// 高心率警報抑制窗內或持續高心率中（安全警報優先，重置連續計數、不消耗冷卻）
     case suppressedByHighHeartRate
+    /// 其他 medium 建議型提醒（如輸出甜蜜點）播報後 300 秒內同窗抑制（重置連續計數、不消耗冷卻）
+    case suppressedByAdvisory
 }
 
 struct CardiacDriftAlertDecision: Equatable {
@@ -84,24 +118,39 @@ struct CardiacDriftAlertDecision: Equatable {
     var movingElapsedSec: Double
 }
 
-/// checkpoint 持久化欄位：漂移提醒冷卻與高心率抑制窗（移動時間基準）。連續計數不持久化。
+/// checkpoint 持久化欄位：漂移提醒冷卻、高心率抑制窗、甜蜜點冷卻與共用建議仲裁（移動時間基準）。
+/// 連續計數不持久化。新增欄位一律 Optional + `decodeIfPresent`，舊版 checkpoint 可無痛讀取。
 struct CardiacDriftAlertPersistedState: Codable, Equatable {
     var lastAlertMovingSec: Double?
     var lastHighHeartRateAlertMovingSec: Double?
+    var lastSweetSpotAlertMovingSec: Double?
+    var lastAdvisoryMovingSec: Double?
+    var lastAdvisoryKind: InRaceAdvisoryKind?
 
-    init(lastAlertMovingSec: Double? = nil, lastHighHeartRateAlertMovingSec: Double? = nil) {
+    init(lastAlertMovingSec: Double? = nil,
+         lastHighHeartRateAlertMovingSec: Double? = nil,
+         lastSweetSpotAlertMovingSec: Double? = nil,
+         lastAdvisoryMovingSec: Double? = nil,
+         lastAdvisoryKind: InRaceAdvisoryKind? = nil) {
         self.lastAlertMovingSec              = lastAlertMovingSec
         self.lastHighHeartRateAlertMovingSec = lastHighHeartRateAlertMovingSec
+        self.lastSweetSpotAlertMovingSec     = lastSweetSpotAlertMovingSec
+        self.lastAdvisoryMovingSec           = lastAdvisoryMovingSec
+        self.lastAdvisoryKind                = lastAdvisoryKind
     }
 
     private enum CodingKeys: String, CodingKey {
         case lastAlertMovingSec, lastHighHeartRateAlertMovingSec
+        case lastSweetSpotAlertMovingSec, lastAdvisoryMovingSec, lastAdvisoryKind
     }
 
     init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
         lastAlertMovingSec              = try c.decodeIfPresent(Double.self, forKey: .lastAlertMovingSec)
         lastHighHeartRateAlertMovingSec = try c.decodeIfPresent(Double.self, forKey: .lastHighHeartRateAlertMovingSec)
+        lastSweetSpotAlertMovingSec     = try? c.decodeIfPresent(Double.self, forKey: .lastSweetSpotAlertMovingSec)
+        lastAdvisoryMovingSec           = try? c.decodeIfPresent(Double.self, forKey: .lastAdvisoryMovingSec)
+        lastAdvisoryKind                = try? c.decodeIfPresent(InRaceAdvisoryKind.self, forKey: .lastAdvisoryKind)
     }
 }
 
@@ -158,8 +207,10 @@ struct CardiacDriftAlertEngine {
     /// - Parameters:
     ///   - evaluation: `CardiacDriftTracker.ingest` 回傳的滾動評估
     ///   - isHighHeartRateSustained: 本秒高心率警報判定是否處於持續超標
+    ///   - isSuppressedByOtherAdvisory: 另一種 medium 建議型提醒（例如輸出甜蜜點）是否處於 300 秒同窗抑制
     mutating func evaluate(_ evaluation: CardiacDriftEvaluation,
-                           isHighHeartRateSustained: Bool) -> CardiacDriftAlertDecision {
+                           isHighHeartRateSustained: Bool,
+                           isSuppressedByOtherAdvisory: Bool = false) -> CardiacDriftAlertDecision {
         let t = evaluation.movingElapsedSec
 
         guard config.isEnabled else {
@@ -202,6 +253,12 @@ struct CardiacDriftAlertEngine {
         if isHighHeartRateSustained || isWithinHighHeartRateWindow(t) {
             consecutiveCount = 0
             return makeDecision(t, drift: drift, suppression: .suppressedByHighHeartRate)
+        }
+
+        // 同窗建議型仲裁（如甜蜜點剛播報 300 秒內）：重置連續計數、不消耗冷卻，解除後重新累積
+        if isSuppressedByOtherAdvisory {
+            consecutiveCount = 0
+            return makeDecision(t, drift: drift, suppression: .suppressedByAdvisory)
         }
 
         consecutiveCount += 1

@@ -386,14 +386,17 @@ enum RunningAnnouncement: Equatable {
     case workoutEndedEarly
     /// 心率漂移提醒：配速校正後心率上升約 driftBpm 下（播報時夾到合法範圍）
     case cardiacDrift(driftBpm: Int)
+    /// 輸出甜蜜點超限提醒：目前近 1 分鐘平均心率與對應時長推估上限（播報時夾到合法範圍）
+    case sweetSpot(currentBpm: Int, capBpm: Int)
 
-    /// 水站 / 高心率 / 課表段落 high > 心率漂移 medium > 每公里報時 / 開始結束 low
+    /// 水站 / 高心率 / 課表段落 high > 心率漂移 / 甜蜜點 medium > 每公里報時 / 開始結束 low
     var priority: AnnouncementPriority {
         switch self {
         case .aidPreAlert, .aidArrival, .highHeartRate:   return .high
         case .workoutStarted, .workoutSegment,
              .workoutCompleted, .workoutEndedEarly:       return .high
         case .cardiacDrift:                               return InRaceAdvisoryKind.cardiacDrift.priority
+        case .sweetSpot:                                  return InRaceAdvisoryKind.sweetSpot.priority
         case .start, .finish, .kmSplit:                   return .low
         }
     }
@@ -427,7 +430,25 @@ enum RunningAnnouncementText {
             return WorkoutAnnouncementText.endedEarly
         case let .cardiacDrift(bpm):
             return "心率漂移約上升\(clampedDriftBpm(bpm))下，建議補水並適度降速"
+        case let .sweetSpot(currentBpm, capBpm):
+            let cur = clampedHeartRateBpm(currentBpm)
+            let cap = clampedHeartRateBpm(capBpm)
+            return "心率已超過甜蜜點上限，目前約\(cur)，上限約\(cap)，建議降一點配速"
         }
+    }
+
+    /// 播報用心率 bpm 合法範圍（避免感測異常或非有限值念出離譜數字）
+    static let heartRateBpmSpokenRange = 40...240
+
+    static func clampedHeartRateBpm(_ bpm: Int) -> Int {
+        min(max(bpm, heartRateBpmSpokenRange.lowerBound), heartRateBpmSpokenRange.upperBound)
+    }
+
+    static func spokenHeartRateBpm(_ bpm: Double) -> Int {
+        guard bpm.isFinite else { return heartRateBpmSpokenRange.lowerBound }
+        let clamped = min(max(bpm.rounded(), Double(heartRateBpmSpokenRange.lowerBound)),
+                          Double(heartRateBpmSpokenRange.upperBound))
+        return Int(clamped)
     }
 
     /// 播報用漂移 bpm 合法範圍：至少 1、至多 60（超過視為感測異常，不播報離譜數字）

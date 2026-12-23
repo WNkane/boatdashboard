@@ -191,6 +191,10 @@ final class RunningSessionController: ObservableObject {
     private var drift      = CardiacDriftTracker()
     /// 心率漂移語音提醒（輸入為 drift 每 60 秒的滾動評估）
     private var driftAlert = CardiacDriftAlertEngine(config: CardiacDriftAlertConfig())
+    /// 輸出甜蜜點超限提醒（場次開始 / 復原時快照歷史推估，場次中不變）
+    private var sweetSpotAlert = SweetSpotAlertEngine(config: SweetSpotAlertConfig(), estimate: nil)
+    /// 心率漂移 / 輸出甜蜜點共用 300 秒同窗仲裁
+    private var advisoryArbiter = AdvisoryArbiter()
     private var schedule   = CheckpointWriteSchedule()
     private var planSnapshotJSON: Data?
 
@@ -257,9 +261,14 @@ final class RunningSessionController: ObservableObject {
     ///   場次照常開始，但不執行其他模式的課表（避免把龍舟 / 公路車課表套到跑步上）。
     @discardableResult
     func start(plan: FuelingPlan?, preferences: RunningPreferences, now: Date,
-               workoutPlan: WorkoutPlan? = nil) -> Bool {
+               workoutPlan: WorkoutPlan? = nil,
+               sweetSpotEstimate: SweetSpotEstimate? = nil) -> Bool {
         guard !isActive, !checkpointStore.hasStoredData else { return false }
         resetSessionState(preferences: preferences)
+        sweetSpotAlert = SweetSpotAlertEngine(
+            config: SweetSpotAlertConfig(isEnabled: preferences.sweetSpotAlertEnabled),
+            estimate: sweetSpotEstimate
+        )
         activityUUID          = UUID()
         startedAt             = now
         let runPlan           = plan.flatMap { p -> FuelingPlan? in p.stations.isEmpty ? nil : p }
@@ -296,7 +305,8 @@ final class RunningSessionController: ObservableObject {
     /// 由 checkpoint 復原（「繼續記錄」）：還原距離、offset、水站狀態、警報狀態、漂移基準、累計統計與報時簿記。
     /// 已在進行中或 checkpoint 不是跑步模式時回傳 false。
     @discardableResult
-    func restore(from cp: ActiveSessionCheckpoint, preferences: RunningPreferences, now: Date) -> Bool {
+    func restore(from cp: ActiveSessionCheckpoint, preferences: RunningPreferences, now: Date,
+                 sweetSpotEstimate: SweetSpotEstimate? = nil) -> Bool {
         guard !isActive, cp.sportMode == .running else { return false }
         resetSessionState(preferences: preferences)
         activityUUID          = cp.activityUUID
@@ -326,6 +336,18 @@ final class RunningSessionController: ObservableObject {
         // 冷卻與高心率抑制窗由 checkpoint 還原（避免復原後立即重播）；連續計數不持久化，復原後重新累積
         driftAlert      = CardiacDriftAlertEngine(config: CardiacDriftAlertConfig(preferences: preferences),
                                                   restored: cp.cardiacDriftAlertState)
+        advisoryArbiter = AdvisoryArbiter(lastAdvisoryMovingSec: cp.cardiacDriftAlertState?.lastAdvisoryMovingSec,
+                                          lastAdvisoryKind: cp.cardiacDriftAlertState?.lastAdvisoryKind)
+        sweetSpotAlert  = SweetSpotAlertEngine(
+            config: SweetSpotAlertConfig(isEnabled: preferences.sweetSpotAlertEnabled),
+            estimate: sweetSpotEstimate,
+            restored: SweetSpotAlertPersistedState(
+                lastAlertMovingSec: cp.cardiacDriftAlertState?.lastSweetSpotAlertMovingSec,
+                lastSafetyAlertMovingSec: cp.cardiacDriftAlertState?.lastHighHeartRateAlertMovingSec,
+                lastAdvisoryMovingSec: cp.cardiacDriftAlertState?.lastAdvisoryMovingSec,
+                lastAdvisoryKind: cp.cardiacDriftAlertState?.lastAdvisoryKind
+            )
+        )
         stats           = cp.sessionStats ?? RunningSessionStats()
         // 課表：由 checkpoint 錨點接續同一段（快照內容不合法時捨棄課表，場次照常復原）。restore 本身不播段落。
         // 注意：checkpoint 狀態為 .running（崩潰時正在跑）時，依既有決策停機時間計入移動時間
@@ -348,6 +370,7 @@ final class RunningSessionController: ObservableObject {
         currentPauseStartedAt = now
         clearAlertFlags()
         driftAlert.resetConsecutive()
+        sweetSpotAlert.resetForPause()
         refreshPublished(now: now)
         writeCheckpoint(now: now)
     }
@@ -365,6 +388,7 @@ final class RunningSessionController: ObservableObject {
         drift.resumeAfterPause()
         // 漂移提醒的連續計數不跨暫停（暫停前的評估不代表恢復後仍持續漂移）
         driftAlert.resetConsecutive()
+        sweetSpotAlert.resetForPause()
         routeEngine?.resetMotionHistory()
         clearAlertFlags()
         paceSamples.removeAll()
@@ -506,8 +530,9 @@ final class RunningSessionController: ObservableObject {
         }
         if decision.shouldAnnounce, let hr = validHR {
             announce(.highHeartRate(bpm: hr))
-            // 高心率為安全警報：開啟漂移提醒抑制窗（同一 checkpoint 一併持久化）
+            // 高心率為安全警報：開啟漂移提醒與甜蜜點提醒的抑制窗（同一 checkpoint 一併持久化）
             driftAlert.noteHighHeartRateAlert(atMovingSec: moving)
+            sweetSpotAlert.noteSafetyAlert(atMovingSec: moving)
             writeCheckpoint(now: now)    // 冷卻時間戳需持久化
         }
 
@@ -524,11 +549,34 @@ final class RunningSessionController: ObservableObject {
                                                          cadenceLockSuspected: lock, isPaused: false))
         if let evaluation {
             // 樣本被忽略時 decision 沿用上一筆判定，仍以其持續高心率狀態抑制（安全側）
-            let driftDecision = driftAlert.evaluate(evaluation, isHighHeartRateSustained: decision.isSustainedHigh)
+            let driftDecision = driftAlert.evaluate(
+                evaluation,
+                isHighHeartRateSustained: decision.isSustainedHigh,
+                isSuppressedByOtherAdvisory: advisoryArbiter.isSuppressed(.cardiacDrift, atMovingSec: moving)
+            )
             if driftDecision.shouldAnnounce, let bpm = driftDecision.driftBpm {
+                advisoryArbiter.recordAnnounced(.cardiacDrift, atMovingSec: moving)
                 announce(.cardiacDrift(driftBpm: RunningAnnouncementText.spokenDriftBpm(bpm)))
-                writeCheckpoint(now: now)    // 漂移提醒冷卻需持久化
+                writeCheckpoint(now: now)    // 漂移提醒冷卻與共用仲裁窗需持久化
             }
+        }
+
+        // 輸出甜蜜點超限提醒：每 30 秒以近 60 秒有效心率滾動平均評估（與心率漂移共用 300 秒仲裁窗）
+        // 僅在真的選用賽事補給計畫（distanceSource == .fuelingPlan）時傳 plannedTotalSec；
+        // 日常無計畫跑步傳 nil，讓 horizon 走無計畫預設路徑，避免誤進 finalStretch 或短跑失準。
+        let plannedTotalSec: Double? = (finishTarget?.distanceSource == .fuelingPlan) ? finishTarget?.timeSec : nil
+        let ssDecision = sweetSpotAlert.ingest(
+            movingSec: moving,
+            heartRateBpm: validHR,
+            plannedTotalSec: plannedTotalSec,
+            isSafetyAlertSustained: decision.isSustainedHigh,
+            isSuppressedByOtherAdvisory: advisoryArbiter.isSuppressed(.sweetSpot, atMovingSec: moving)
+        )
+        if ssDecision.shouldAnnounce, let cur = ssDecision.rollingAvgHR, let cap = ssDecision.capBpm {
+            advisoryArbiter.recordAnnounced(.sweetSpot, atMovingSec: moving)
+            announce(.sweetSpot(currentBpm: RunningAnnouncementText.spokenHeartRateBpm(cur),
+                                capBpm: RunningAnnouncementText.spokenHeartRateBpm(cap)))
+            writeCheckpoint(now: now)
         }
 
         // 配速視窗
@@ -741,6 +789,9 @@ final class RunningSessionController: ObservableObject {
         drift           = CardiacDriftTracker(targetPaceSecPerKm: preferences.targetPaceSecPerKm)
         // 開關與門檻為場次開始（或復原）時的快照，場次中改設定從下一場生效
         driftAlert      = CardiacDriftAlertEngine(config: CardiacDriftAlertConfig(preferences: preferences))
+        sweetSpotAlert  = SweetSpotAlertEngine(config: SweetSpotAlertConfig(isEnabled: preferences.sweetSpotAlertEnabled),
+                                               estimate: nil)
+        advisoryArbiter = AdvisoryArbiter()
         schedule        = CheckpointWriteSchedule()
         kmSplitEnabled  = preferences.kmSplitAnnouncementEnabled
         highHRThresholdBpm = preferences.highHRThresholdBpm
@@ -1031,7 +1082,11 @@ final class RunningSessionController: ObservableObject {
         cp.highHRAlertState          = hrEngine.persistedState
         cp.cadenceLockSuspectedCount = cadenceDetector.suspectedCount
         cp.cardiacDriftBaseline      = drift.persistedState
-        cp.cardiacDriftAlertState    = driftAlert.persistedState
+        var driftState = driftAlert.persistedState
+        driftState.lastSweetSpotAlertMovingSec = sweetSpotAlert.lastAlertMovingSec
+        driftState.lastAdvisoryMovingSec       = advisoryArbiter.lastAdvisoryMovingSec
+        driftState.lastAdvisoryKind            = advisoryArbiter.lastAdvisoryKind
+        cp.cardiacDriftAlertState              = driftState
         cp.sessionStats              = stats
         cp.kmSplitState              = split
         if let engine = routeEngine, let summary = routeShadowSummary {

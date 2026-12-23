@@ -553,9 +553,12 @@ struct RunningDashboardView: View {
             sportSettings.running.selectedFuelingPlanID = nil
             plan = nil
         }
+        // 開跑前補算並快照輸出甜蜜點推估（場次進行中不變）
+        let estimate = dataStore.sweetSpotEstimate(for: .running)
         // 課表只在新場次套用；模式不符的課表由控制器忽略
         if !locationManager.startRun(plan: plan, preferences: sportSettings.running,
-                                     workoutPlan: workoutPlan) {
+                                     workoutPlan: workoutPlan,
+                                     sweetSpotEstimate: estimate) {
             // 檢查後到啟動前出現 checkpoint（或已有進行中場次）：改走復原提示，不覆寫
             let latest = SessionCheckpointStore().recoveryDecision()
             if latest != .none { recoveryDecision = latest }

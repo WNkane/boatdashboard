@@ -8,23 +8,47 @@ struct RecordsView: View {
     @Query(sort: \DragonBoatActivity.startTime, order: .reverse)
     private var activities: [DragonBoatActivity]
     @Environment(\.modelContext) private var modelContext
+    @EnvironmentObject var sportSettings: SportSettingsStore
     @State private var selectedActivity: DragonBoatActivity? = nil
+
+    private var modeActivities: [DragonBoatActivity] {
+        ActivityModeFilter.activities(activities, for: sportSettings.sportMode)
+    }
 
     var body: some View {
         Group {
             if activities.isEmpty {
-                VStack(spacing: 12) {
-                    Image(systemName: "tray")
-                        .font(.system(size: 44)).foregroundStyle(.gray)
-                    Text("尚無訓練紀錄")
-                        .font(.headline).foregroundStyle(.white)
-                    Text("完成第一次划槳後紀錄將出現在這裡")
-                        .font(.caption).foregroundStyle(.gray).multilineTextAlignment(.center)
+                VStack(spacing: 16) {
+                    if sportSettings.sportMode != .dragonBoat {
+                        SweetSpotCardView(mode: sportSettings.sportMode,
+                                          activityCount: 0,
+                                          latestActivityID: nil)
+                            .padding(.horizontal)
+                            .padding(.top, 12)
+                    }
+                    Spacer()
+                    VStack(spacing: 12) {
+                        Image(systemName: "tray")
+                            .font(.system(size: 44)).foregroundStyle(.gray)
+                        Text("尚無訓練紀錄")
+                            .font(.headline).foregroundStyle(.white)
+                        Text("完成第一次訓練後紀錄將出現在這裡")
+                            .font(.caption).foregroundStyle(.gray).multilineTextAlignment(.center)
+                    }
+                    Spacer()
                 }
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
                 .background(Color.black.ignoresSafeArea())
             } else {
                 List {
+                    if sportSettings.sportMode != .dragonBoat {
+                        SweetSpotCardView(mode: sportSettings.sportMode,
+                                          activityCount: modeActivities.count,
+                                          latestActivityID: modeActivities.first?.id)
+                            .listRowInsets(EdgeInsets(top: 8, leading: 16, bottom: 8, trailing: 16))
+                            .listRowBackground(Color.black)
+                            .listRowSeparator(.hidden)
+                    }
                     ForEach(activities) { activity in
                         ActivityRow(activity: activity)
                             .contentShape(Rectangle())

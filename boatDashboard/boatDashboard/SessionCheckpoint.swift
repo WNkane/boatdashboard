@@ -305,6 +305,8 @@ struct CyclingSessionCheckpoint: Codable, Equatable {
     /// 累計極速 / 心率統計與 GPS 中斷總秒數（Optional：缺少時復原後從 0 累計）
     var sessionStats: RunningSessionStats?
     var gpsGapTotalSec: Double?
+    /// 輸出甜蜜點提醒冷卻 / 超功率抑制窗（移動時間）。Optional：舊版 checkpoint 為 nil
+    var sweetSpotAlertState: SweetSpotAlertPersistedState?
 
     init(activityUUID: UUID, startedAt: Date, state: CheckpointSessionState = .running) {
         self.schemaVersion        = Self.currentSchemaVersion
@@ -318,12 +320,14 @@ struct CyclingSessionCheckpoint: Codable, Equatable {
         self.lastCheckpointAt     = startedAt
         self.sessionStats         = nil
         self.gpsGapTotalSec       = nil
+        self.sweetSpotAlertState  = nil
     }
 
     private enum CodingKeys: String, CodingKey {
         case schemaVersion, activityUUID, startedAt, state
         case movingDurationSec, pausedAccumulatedSec, distanceMeters
         case workoutState, lastCheckpointAt, sessionStats, gpsGapTotalSec
+        case sweetSpotAlertState
     }
 
     init(from decoder: Decoder) throws {
@@ -340,6 +344,8 @@ struct CyclingSessionCheckpoint: Codable, Equatable {
         self.workoutState         = try? c.decodeIfPresent(WorkoutIntervalEngineSnapshot.self, forKey: .workoutState)
         self.sessionStats         = try? c.decodeIfPresent(RunningSessionStats.self, forKey: .sessionStats)
         self.gpsGapTotalSec       = try? c.decodeIfPresent(Double.self, forKey: .gpsGapTotalSec)
+        self.sweetSpotAlertState  = try? c.decodeIfPresent(SweetSpotAlertPersistedState.self,
+                                                           forKey: .sweetSpotAlertState)
     }
 }
 

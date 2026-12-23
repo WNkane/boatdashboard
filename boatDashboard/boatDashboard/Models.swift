@@ -75,6 +75,10 @@ class DragonBoatActivity {
     /// 課表執行摘要（`WorkoutExecutionSummary` JSON）；未依課表執行或既有紀錄為 nil（輕量遷移）
     var workoutSummaryJSON: Data? = nil
 
+    /// 輸出甜蜜點單場樣本快取（`SweetSpotSampleEnvelope` JSON）；
+    /// nil = 尚未計算，envelope.sample == nil = 已計算但不合格（輕量遷移）
+    var sweetSpotSampleJSON: Data? = nil
+
     init(id: UUID = UUID(), name: String, startTime: Date,
          endTime: Date? = nil, totalDistanceMeters: Double,
          averageSpeedKmh: Double, maxSpeedKmh: Double,

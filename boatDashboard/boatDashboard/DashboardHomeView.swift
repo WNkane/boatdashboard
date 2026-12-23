@@ -54,8 +54,14 @@ struct DashboardHomeView: View {
                 // 跑步模式：待機摘要卡（龍舟模式不顯示，維持既有首頁）
                 if sportSettings.sportMode == .running {
                     RunningStandbyCard(onOpen: onOpenRunning)
+                    SweetSpotCardView(mode: .running,
+                                      activityCount: modeActivities.count,
+                                      latestActivityID: lastActivity?.id)
                 } else if sportSettings.sportMode == .roadCycling {
                     CyclingStandbyCard(onOpen: onOpenCycling)
+                    SweetSpotCardView(mode: .roadCycling,
+                                      activityCount: modeActivities.count,
+                                      latestActivityID: lastActivity?.id)
                 }
 
                 if let activity = lastActivity {

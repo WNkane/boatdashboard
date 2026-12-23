@@ -182,7 +182,9 @@ struct CyclingDashboardView: View {
 
     /// 復原失敗（例如有其他運動場次進行中）時不清 checkpoint，提示使用者可重試或放棄
     private func resumeFromCheckpoint(_ cp: CyclingSessionCheckpoint) {
-        guard !locationManager.resumeCycling(from: cp, preferences: sportSettings.cycling) else { return }
+        let estimate = dataStore.sweetSpotEstimate(for: .roadCycling)
+        guard !locationManager.resumeCycling(from: cp, preferences: sportSettings.cycling,
+                                             sweetSpotEstimate: estimate) else { return }
         // 等復原提示收起後再顯示，避免連續 alert 被吞掉
         DispatchQueue.main.asyncAfter(deadline: .now() + 0.4) { resumeFailed = true }
     }
@@ -525,8 +527,10 @@ struct CyclingDashboardView: View {
             recovery = CyclingRecovery(checkpoint: store.load())
             return
         }
+        let estimate = dataStore.sweetSpotEstimate(for: .roadCycling)
         // 課表只在新場次套用；模式不符的課表由控制器忽略
-        if !locationManager.startCycling(preferences: sportSettings.cycling, workoutPlan: workoutPlan),
+        if !locationManager.startCycling(preferences: sportSettings.cycling, workoutPlan: workoutPlan,
+                                         sweetSpotEstimate: estimate),
            store.hasStoredData {
             // 檢查後到啟動前出現 checkpoint：改走復原提示，不覆寫
             recovery = CyclingRecovery(checkpoint: store.load())
@@ -844,6 +848,14 @@ struct CyclingSettingsView: View {
                 Text("超功率警戒")
             } footer: {
                 Text("3 秒平均功率連續超過門檻達設定秒數時語音提醒，冷卻期間不重複。預設值為暫定（TBD），請依實測調整。")
+            }
+
+            Section {
+                Toggle("甜蜜點超限提醒", isOn: $sportSettings.cycling.sweetSpotAlertEnabled)
+            } header: {
+                Text("輸出甜蜜點")
+            } footer: {
+                Text("累積至少 3 場 20 分鐘以上有功率計紀錄後推估各時長的心率上限。騎乘 10 分鐘後，若近 1 分鐘平均心率持續超過對應時長上限即語音提醒降一點功率，冷卻 10 分鐘。超功率警戒期間不播報。設定從下一場開始生效。")
             }
 
             Section {

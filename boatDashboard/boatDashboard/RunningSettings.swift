@@ -42,6 +42,8 @@ struct RunningPreferences: Codable, Equatable {
     var driftAlertEnabled: Bool
     /// 心率漂移提醒門檻（配速校正後心率上升 bpm）
     var driftAlertThresholdBpm: Int
+    /// 輸出甜蜜點超限語音提醒（可關，下一場生效）
+    var sweetSpotAlertEnabled: Bool
 
     init(highHRThresholdBpm: Int = RunningPreferences.defaultHighHRThresholdBpm,
          kmSplitAnnouncementEnabled: Bool = true,
@@ -50,7 +52,8 @@ struct RunningPreferences: Codable, Equatable {
          targetFinishTimeSec: Int = RunningPreferences.defaultTargetFinishTimeSec,
          targetDistanceMeters: Double = RunningPreferences.defaultTargetDistanceMeters,
          driftAlertEnabled: Bool = true,
-         driftAlertThresholdBpm: Int = RunningPreferences.defaultDriftAlertThresholdBpm) {
+         driftAlertThresholdBpm: Int = RunningPreferences.defaultDriftAlertThresholdBpm,
+         sweetSpotAlertEnabled: Bool = true) {
         self.highHRThresholdBpm         = RunningPreferences.clampedThreshold(highHRThresholdBpm)
         self.kmSplitAnnouncementEnabled = kmSplitAnnouncementEnabled
         self.targetPaceSecPerKm         = targetPaceSecPerKm
@@ -59,12 +62,14 @@ struct RunningPreferences: Codable, Equatable {
         self.targetDistanceMeters       = RunningPreferences.clampedTargetDistance(targetDistanceMeters)
         self.driftAlertEnabled          = driftAlertEnabled
         self.driftAlertThresholdBpm     = RunningPreferences.clampedDriftThreshold(driftAlertThresholdBpm)
+        self.sweetSpotAlertEnabled      = sweetSpotAlertEnabled
     }
 
     private enum CodingKeys: String, CodingKey {
         case highHRThresholdBpm, kmSplitAnnouncementEnabled, targetPaceSecPerKm, selectedFuelingPlanID
         case targetFinishTimeSec, targetDistanceMeters
         case driftAlertEnabled, driftAlertThresholdBpm
+        case sweetSpotAlertEnabled
     }
 
     init(from decoder: Decoder) throws {
@@ -87,6 +92,7 @@ struct RunningPreferences: Codable, Equatable {
         let driftThreshold = (try? c.decodeIfPresent(Int.self, forKey: .driftAlertThresholdBpm))
             ?? RunningPreferences.defaultDriftAlertThresholdBpm
         self.driftAlertThresholdBpm     = RunningPreferences.clampedDriftThreshold(driftThreshold)
+        self.sweetSpotAlertEnabled      = (try? c.decodeIfPresent(Bool.self, forKey: .sweetSpotAlertEnabled)) ?? true
     }
 
     static func clampedThreshold(_ value: Int) -> Int {

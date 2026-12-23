@@ -129,6 +129,14 @@ struct RunningSettingsView: View {
             }
 
             Section {
+                Toggle("甜蜜點超限提醒", isOn: $sportSettings.running.sweetSpotAlertEnabled)
+            } header: {
+                Text("輸出甜蜜點")
+            } footer: {
+                Text("累積至少 3 場 20 分鐘以上紀錄後推估各時長的心率上限。開跑 10 分鐘後，若近 1 分鐘平均心率持續超過對應剩餘時長的上限即語音提醒降一點配速；最後 10 分鐘不提醒，冷卻 10 分鐘。與心率漂移提醒 5 分鐘內不重複播報，高心率警報優先。設定從下一場開始生效。")
+            }
+
+            Section {
                 Toggle("每公里報時", isOn: $sportSettings.running.kmSplitAnnouncementEnabled)
             } header: {
                 Text("語音")
@@ -323,8 +331,10 @@ struct CheckpointRecoveryPrompt: ViewModifier {
     /// 「繼續記錄」：復原成功後才同步運動模式為跑步並導頁；失敗（已有進行中場次等）不切換
     private func resume(_ cp: ActiveSessionCheckpoint) {
         decision = .none
-        guard cp.sportMode == .running,
-              locationManager.resumeRun(from: cp, preferences: sportSettings.running) else { return }
+        guard cp.sportMode == .running else { return }
+        let estimate = dataStore.sweetSpotEstimate(for: .running)
+        guard locationManager.resumeRun(from: cp, preferences: sportSettings.running,
+                                        sweetSpotEstimate: estimate) else { return }
         sportSettings.forceSelectForRecovery(.running)
         onResume()
     }

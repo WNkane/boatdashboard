@@ -121,6 +121,10 @@ final class CyclingSessionController: ObservableObject {
     private(set) var np      = NormalizedPowerCalculator()
     private var overPower    = PowerOverThresholdAlertEngine(config: CyclingPreferences().overPowerAlertConfig)
     private var fueling      = CyclingFuelingReminder(config: CyclingPreferences().fuelingReminderConfig)
+    /// 輸出甜蜜點超限提醒（場次開始 / 復原時快照歷史推估，場次中不變）
+    private var sweetSpotAlert = SweetSpotAlertEngine(config: SweetSpotAlertConfig(), estimate: nil)
+    /// 建議型提醒共用同窗仲裁
+    private var advisoryArbiter = AdvisoryArbiter()
     /// 課表間歇引擎（距離段以距離管線累計距離計算）
     private(set) var workoutEngine: WorkoutIntervalEngine?
     private var schedule     = CheckpointWriteSchedule()
@@ -159,9 +163,14 @@ final class CyclingSessionController: ObservableObject {
     /// - Parameter workoutPlan: 依課表執行。課表所屬模式不是公路車時忽略課表：
     ///   場次照常開始，但不執行其他模式的課表。
     @discardableResult
-    func start(preferences: CyclingPreferences, now: Date, workoutPlan: WorkoutPlan? = nil) -> Bool {
+    func start(preferences: CyclingPreferences, now: Date, workoutPlan: WorkoutPlan? = nil,
+               sweetSpotEstimate: SweetSpotEstimate? = nil) -> Bool {
         guard !isActive, !checkpointStore.hasStoredData else { return false }
         resetSessionState(preferences: preferences)
+        sweetSpotAlert = SweetSpotAlertEngine(
+            config: SweetSpotAlertConfig(isEnabled: preferences.sweetSpotAlertEnabled),
+            estimate: sweetSpotEstimate
+        )
         activityUUID = UUID()
         startedAt    = now
         // 模式不符（含舊資料 nil = 龍舟）的課表不執行
@@ -192,7 +201,8 @@ final class CyclingSessionController: ObservableObject {
     /// 從復原時刻重新累計；定時補給提醒以復原的移動時間對齊下一次提醒，不補發已過期的提醒。
     /// 已在進行中時回傳 false。
     @discardableResult
-    func restore(from cp: CyclingSessionCheckpoint, preferences: CyclingPreferences, now: Date) -> Bool {
+    func restore(from cp: CyclingSessionCheckpoint, preferences: CyclingPreferences, now: Date,
+                 sweetSpotEstimate: SweetSpotEstimate? = nil) -> Bool {
         guard !isActive else { return false }
         resetSessionState(preferences: preferences)
         activityUUID = cp.activityUUID
@@ -209,6 +219,13 @@ final class CyclingSessionController: ObservableObject {
                                              lastValidFix: nil)
         stats = cp.sessionStats ?? RunningSessionStats()
         _ = fueling.ingest(movingSec: moving)
+        advisoryArbiter = AdvisoryArbiter(lastAdvisoryMovingSec: cp.sweetSpotAlertState?.lastAdvisoryMovingSec,
+                                          lastAdvisoryKind: cp.sweetSpotAlertState?.lastAdvisoryKind)
+        sweetSpotAlert  = SweetSpotAlertEngine(
+            config: SweetSpotAlertConfig(isEnabled: preferences.sweetSpotAlertEnabled),
+            estimate: sweetSpotEstimate,
+            restored: cp.sweetSpotAlertState
+        )
         workoutEngine = cp.workoutState.flatMap { WorkoutIntervalEngine(snapshot: $0) }
         phase = .paused
         refreshPublished(now: now)
@@ -222,6 +239,7 @@ final class CyclingSessionController: ObservableObject {
         currentPauseStartedAt = now
         overPower.resetWindow()
         threeSec.reset()
+        sweetSpotAlert.resetForPause()
         isOverPowerSustained  = false
         refreshPublished(now: now)
         writeCheckpoint(now: now)
@@ -238,6 +256,7 @@ final class CyclingSessionController: ObservableObject {
         pipeline.resetReference()
         overPower.resetWindow()
         threeSec.reset()
+        sweetSpotAlert.resetForPause()
         refreshPublished(now: now)
         writeCheckpoint(now: now)
     }
@@ -348,16 +367,35 @@ final class CyclingSessionController: ObservableObject {
             threeSec.reset()
         }
 
+        let moving = movingDuration(at: now)
+
         if overPowerAlertEnabled {
             let avg = input.powerWatts == nil ? nil : threeSec.average
             let decision = overPower.ingest(timestamp: now, threeSecPowerWatts: avg)
             if !decision.sampleIgnored { isOverPowerSustained = decision.isSustainedOver }
             if decision.shouldAnnounce, let avg {
                 announce(.overPower(watts: Int(avg.rounded()), thresholdWatts: Int(overPowerThresholdWatts.rounded())))
+                sweetSpotAlert.noteSafetyAlert(atMovingSec: moving)
+                writeCheckpoint(now: now)
             }
         }
 
-        let due = fueling.ingest(movingSec: movingDuration(at: now))
+        // 輸出甜蜜點超限提醒（公路車無計畫總時長，horizon 剩餘採預設 45 分鐘；超功率警戒優先抑制）
+        let ssDecision = sweetSpotAlert.ingest(
+            movingSec: moving,
+            heartRateBpm: heartRateBpm,
+            plannedTotalSec: nil,
+            isSafetyAlertSustained: overPowerAlertEnabled && isOverPowerSustained,
+            isSuppressedByOtherAdvisory: advisoryArbiter.isSuppressed(.sweetSpot, atMovingSec: moving)
+        )
+        if ssDecision.shouldAnnounce, let cur = ssDecision.rollingAvgHR, let cap = ssDecision.capBpm {
+            advisoryArbiter.recordAnnounced(.sweetSpot, atMovingSec: moving)
+            announce(.sweetSpot(currentBpm: RunningAnnouncementText.spokenHeartRateBpm(cur),
+                                capBpm: RunningAnnouncementText.spokenHeartRateBpm(cap)))
+            writeCheckpoint(now: now)
+        }
+
+        let due = fueling.ingest(movingSec: moving)
         if !due.isEmpty { announce(.fueling(due)) }
 
         advanceWorkout(now: now)
@@ -389,6 +427,9 @@ final class CyclingSessionController: ObservableObject {
         np                    = NormalizedPowerCalculator()
         overPower             = PowerOverThresholdAlertEngine(config: preferences.overPowerAlertConfig)
         fueling               = CyclingFuelingReminder(config: preferences.fuelingReminderConfig)
+        sweetSpotAlert        = SweetSpotAlertEngine(config: SweetSpotAlertConfig(isEnabled: preferences.sweetSpotAlertEnabled),
+                                                     estimate: nil)
+        advisoryArbiter       = AdvisoryArbiter()
         stats                 = RunningSessionStats()
         activityUUID          = UUID()
         pausedAccumulatedSec  = 0
@@ -538,6 +579,12 @@ final class CyclingSessionController: ObservableObject {
         cp.workoutState         = workoutEngine?.snapshot
         cp.sessionStats         = stats
         cp.gpsGapTotalSec       = pipeline.gpsGapTotalSec
+        cp.sweetSpotAlertState  = SweetSpotAlertPersistedState(
+            lastAlertMovingSec: sweetSpotAlert.lastAlertMovingSec,
+            lastSafetyAlertMovingSec: sweetSpotAlert.lastSafetyAlertMovingSec,
+            lastAdvisoryMovingSec: advisoryArbiter.lastAdvisoryMovingSec,
+            lastAdvisoryKind: advisoryArbiter.lastAdvisoryKind
+        )
         return cp
     }
 
