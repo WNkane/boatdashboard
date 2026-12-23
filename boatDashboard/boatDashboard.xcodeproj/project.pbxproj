@@ -74,6 +74,17 @@
 		AA002B002F670002004803AC /* SweetSpot.swift in Sources */ = {isa = PBXBuildFile; fileRef = AA002B012F670002004803AC /* SweetSpot.swift */; };
 		AA002C002F670002004803AC /* SweetSpotViews.swift in Sources */ = {isa = PBXBuildFile; fileRef = AA002C012F670002004803AC /* SweetSpotViews.swift */; };
 		AA002D002F670002004803AC /* SweetSpotTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = AA002D012F670002004803AC /* SweetSpotTests.swift */; };
+		AA0030002F670002004803AC /* TeamTracking.swift in Sources */ = {isa = PBXBuildFile; fileRef = AA0030012F670002004803AC /* TeamTracking.swift */; };
+		AA0031002F670002004803AC /* TeamSupabaseClient.swift in Sources */ = {isa = PBXBuildFile; fileRef = AA0031012F670002004803AC /* TeamSupabaseClient.swift */; };
+		AA0032002F670002004803AC /* TeamBLEManager.swift in Sources */ = {isa = PBXBuildFile; fileRef = AA0032012F670002004803AC /* TeamBLEManager.swift */; };
+		AA0033002F670002004803AC /* TeamTrackingController.swift in Sources */ = {isa = PBXBuildFile; fileRef = AA0033012F670002004803AC /* TeamTrackingController.swift */; };
+		AA0034002F670002004803AC /* TeamTrackingViews.swift in Sources */ = {isa = PBXBuildFile; fileRef = AA0034012F670002004803AC /* TeamTrackingViews.swift */; };
+		AA0035002F670002004803AC /* CoachMode.swift in Sources */ = {isa = PBXBuildFile; fileRef = AA0035012F670002004803AC /* CoachMode.swift */; };
+		AA0036002F670002004803AC /* CoachSupabaseClient.swift in Sources */ = {isa = PBXBuildFile; fileRef = AA0036012F670002004803AC /* CoachSupabaseClient.swift */; };
+		AA0037002F670002004803AC /* CoachModeController.swift in Sources */ = {isa = PBXBuildFile; fileRef = AA0037012F670002004803AC /* CoachModeController.swift */; };
+		AA0038002F670002004803AC /* CoachModeViews.swift in Sources */ = {isa = PBXBuildFile; fileRef = AA0038012F670002004803AC /* CoachModeViews.swift */; };
+		AA0039002F670002004803AC /* TeamTrackingTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = AA0039012F670002004803AC /* TeamTrackingTests.swift */; };
+		AA003A002F670002004803AC /* CoachModeTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = AA003A012F670002004803AC /* CoachModeTests.swift */; };
 		AA0028022F670002004803AC /* boatDashboardLiveActivity.appex in Embed App Extensions */ = {isa = PBXBuildFile; fileRef = AA0028012F670002004803AC /* boatDashboardLiveActivity.appex */; settings = {ATTRIBUTES = (RemoveHeadersOnCopy, ); }; };
 /* End PBXBuildFile section */
 
@@ -186,6 +197,17 @@
 		AA002B012F670002004803AC /* SweetSpot.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SweetSpot.swift; sourceTree = "<group>"; };
 		AA002C012F670002004803AC /* SweetSpotViews.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SweetSpotViews.swift; sourceTree = "<group>"; };
 		AA002D012F670002004803AC /* SweetSpotTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SweetSpotTests.swift; sourceTree = "<group>"; };
+		AA0030012F670002004803AC /* TeamTracking.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = TeamTracking.swift; sourceTree = "<group>"; };
+		AA0031012F670002004803AC /* TeamSupabaseClient.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = TeamSupabaseClient.swift; sourceTree = "<group>"; };
+		AA0032012F670002004803AC /* TeamBLEManager.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = TeamBLEManager.swift; sourceTree = "<group>"; };
+		AA0033012F670002004803AC /* TeamTrackingController.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = TeamTrackingController.swift; sourceTree = "<group>"; };
+		AA0034012F670002004803AC /* TeamTrackingViews.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = TeamTrackingViews.swift; sourceTree = "<group>"; };
+		AA0035012F670002004803AC /* CoachMode.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = CoachMode.swift; sourceTree = "<group>"; };
+		AA0036012F670002004803AC /* CoachSupabaseClient.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = CoachSupabaseClient.swift; sourceTree = "<group>"; };
+		AA0037012F670002004803AC /* CoachModeController.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = CoachModeController.swift; sourceTree = "<group>"; };
+		AA0038012F670002004803AC /* CoachModeViews.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = CoachModeViews.swift; sourceTree = "<group>"; };
+		AA0039012F670002004803AC /* TeamTrackingTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = TeamTrackingTests.swift; sourceTree = "<group>"; };
+		AA003A012F670002004803AC /* CoachModeTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = CoachModeTests.swift; sourceTree = "<group>"; };
 		AA0028012F670002004803AC /* boatDashboardLiveActivity.appex */ = {isa = PBXFileReference; explicitFileType = "wrapper.app-extension"; includeInIndex = 0; path = boatDashboardLiveActivity.appex; sourceTree = BUILT_PRODUCTS_DIR; };
 		AA00280E2F670002004803AC /* Info.plist */ = {isa = PBXFileReference; lastKnownFileType = text.plist.xml; path = Info.plist; sourceTree = "<group>"; };
 /* End PBXFileReference section */
@@ -273,6 +295,15 @@
 				AA0029012F670002004803AC /* CardiacDriftAlert.swift */,
 				AA002B012F670002004803AC /* SweetSpot.swift */,
 				AA002C012F670002004803AC /* SweetSpotViews.swift */,
+				AA0030012F670002004803AC /* TeamTracking.swift */,
+				AA0031012F670002004803AC /* TeamSupabaseClient.swift */,
+				AA0032012F670002004803AC /* TeamBLEManager.swift */,
+				AA0033012F670002004803AC /* TeamTrackingController.swift */,
+				AA0034012F670002004803AC /* TeamTrackingViews.swift */,
+				AA0035012F670002004803AC /* CoachMode.swift */,
+				AA0036012F670002004803AC /* CoachSupabaseClient.swift */,
+				AA0037012F670002004803AC /* CoachModeController.swift */,
+				AA0038012F670002004803AC /* CoachModeViews.swift */,
 				AA000B012F670002004803AC /* DistancePipeline.swift */,
 				AA000D012F670002004803AC /* RunningSettings.swift */,
 				AA000E012F670002004803AC /* RunningSessionController.swift */,
@@ -326,6 +357,8 @@
 				AA0026012F670002004803AC /* RunningLiveActivityTests.swift */,
 				AA002A012F670002004803AC /* CardiacDriftAlertTests.swift */,
 				AA002D012F670002004803AC /* SweetSpotTests.swift */,
+				AA0039012F670002004803AC /* TeamTrackingTests.swift */,
+				AA003A012F670002004803AC /* CoachModeTests.swift */,
 			);
 			path = boatDashboardTests;
 			sourceTree = "<group>";
@@ -538,6 +571,15 @@
 				AA0029002F670002004803AC /* CardiacDriftAlert.swift in Sources */,
 				AA002B002F670002004803AC /* SweetSpot.swift in Sources */,
 				AA002C002F670002004803AC /* SweetSpotViews.swift in Sources */,
+				AA0030002F670002004803AC /* TeamTracking.swift in Sources */,
+				AA0031002F670002004803AC /* TeamSupabaseClient.swift in Sources */,
+				AA0032002F670002004803AC /* TeamBLEManager.swift in Sources */,
+				AA0033002F670002004803AC /* TeamTrackingController.swift in Sources */,
+				AA0034002F670002004803AC /* TeamTrackingViews.swift in Sources */,
+				AA0035002F670002004803AC /* CoachMode.swift in Sources */,
+				AA0036002F670002004803AC /* CoachSupabaseClient.swift in Sources */,
+				AA0037002F670002004803AC /* CoachModeController.swift in Sources */,
+				AA0038002F670002004803AC /* CoachModeViews.swift in Sources */,
 				AA000B002F670002004803AC /* DistancePipeline.swift in Sources */,
 				AA000D002F670002004803AC /* RunningSettings.swift in Sources */,
 				AA000E002F670002004803AC /* RunningSessionController.swift in Sources */,
@@ -576,6 +618,8 @@
 				AA0026002F670002004803AC /* RunningLiveActivityTests.swift in Sources */,
 				AA002A002F670002004803AC /* CardiacDriftAlertTests.swift in Sources */,
 				AA002D002F670002004803AC /* SweetSpotTests.swift in Sources */,
+				AA0039002F670002004803AC /* TeamTrackingTests.swift in Sources */,
+				AA003A002F670002004803AC /* CoachModeTests.swift in Sources */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
@@ -752,7 +796,7 @@
 				ENABLE_PREVIEWS = YES;
 				GENERATE_INFOPLIST_FILE = YES;
 				INFOPLIST_KEY_CFBundleDisplayName = "零撞牆";
-				INFOPLIST_KEY_NSBluetoothAlwaysUsageDescription = "需要藍牙以連接 Garmin 手錶讀取即時心率數據。";
+				INFOPLIST_KEY_NSBluetoothAlwaysUsageDescription = "需要藍牙以連接心率/功率感測器，並在隊友追蹤時偵測附近隊友是否掉隊。";
 				INFOPLIST_KEY_NSHealthShareUsageDescription = "零撞牆需要讀取您的心率資料，以便在訓練時顯示即時心跳與心率區間。";
 				INFOPLIST_KEY_NSHealthUpdateUsageDescription = "零撞牆不會寫入健康資料。";
 				INFOPLIST_KEY_NSLocationAlwaysAndWhenInUseUsageDescription = "需要持續定位以追蹤划槳路線與計算距離。";
@@ -793,7 +837,7 @@
 				ENABLE_PREVIEWS = YES;
 				GENERATE_INFOPLIST_FILE = YES;
 				INFOPLIST_KEY_CFBundleDisplayName = "零撞牆";
-				INFOPLIST_KEY_NSBluetoothAlwaysUsageDescription = "需要藍牙以連接 Garmin 手錶讀取即時心率數據。";
+				INFOPLIST_KEY_NSBluetoothAlwaysUsageDescription = "需要藍牙以連接心率/功率感測器，並在隊友追蹤時偵測附近隊友是否掉隊。";
 				INFOPLIST_KEY_NSHealthShareUsageDescription = "零撞牆需要讀取您的心率資料，以便在訓練時顯示即時心跳與心率區間。";
 				INFOPLIST_KEY_NSHealthUpdateUsageDescription = "零撞牆不會寫入健康資料。";
 				INFOPLIST_KEY_NSLocationAlwaysAndWhenInUseUsageDescription = "需要持續定位以追蹤划槳路線與計算距離。";

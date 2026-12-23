@@ -5,3 +5,6 @@ boatDashboard/DerivedData/
 boatDashboard/*.xcworkspace/xcuserdata/
 
 .DS_Store
+
+# 車隊追蹤 Supabase 真實設定（範例見 boatDashboard/TeamSupabaseConfig.example.plist）
+boatDashboard/boatDashboard/TeamSupabaseConfig.plist

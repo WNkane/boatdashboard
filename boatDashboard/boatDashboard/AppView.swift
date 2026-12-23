@@ -20,6 +20,10 @@ enum AppRoute: Equatable {
     case cyclingLive(WorkoutPlan?)
     /// 公路車設定（FTP、超功率警戒、定時補給）
     case cyclingSettings
+    /// 隊友追蹤（BLE 掉隊 + Supabase 位置共享）
+    case teamTracking
+    /// 教練模式（派課表 / 完成燈號）
+    case coachMode
 }
 
 // MARK: - App Root
@@ -28,6 +32,9 @@ struct AppView: View {
     @StateObject private var dataStore = DataStore()
     @StateObject private var sportSettings = SportSettingsStore()
     @StateObject private var fuelingStore = FuelingPlanStore()
+    /// App 層長期持有：切頁不中斷位置共享 / 教練隊狀態（控制器為 @MainActor，AppView 於主執行緒建立）
+    @StateObject private var teamTrackingController = MainActor.assumeIsolated { TeamTrackingController() }
+    @StateObject private var coachModeController = MainActor.assumeIsolated { CoachModeController() }
     @State private var currentRoute: AppRoute = .dashboard
     @State private var menuOpen = false
     @State private var recoveryDecision: CheckpointRecoveryDecision = .none
@@ -142,6 +149,18 @@ struct AppView: View {
                 .toolbar(.hidden, for: .navigationBar)
         case .cyclingSettings:
             CyclingSettingsView()
+        case .teamTracking:
+            TeamTrackingView(controller: teamTrackingController)
+                .navigationTitle("隊友追蹤")
+        case .coachMode:
+            CoachModeView(controller: coachModeController) { plan, _ in
+                switch plan.sportMode {
+                case .running:     currentRoute = .runningLive(plan)
+                case .roadCycling: currentRoute = .cyclingLive(plan)
+                case .dragonBoat:  currentRoute = .live(plan)
+                }
+            }
+            .navigationTitle("教練模式")
         }
     }
 }
@@ -182,6 +201,8 @@ struct SideMenuView: View {
             MenuItem(id: "workout",      route: .workout,      title: "課表",         icon: "list.bullet.clipboard"),
             MenuItem(id: "fuelingPlans", route: .fuelingPlans, title: "賽事補給與水站", icon: "drop.fill"),
             MenuItem(id: "records",      route: .records,      title: "訓練紀錄",     icon: "chart.bar.fill"),
+            MenuItem(id: "teamTracking", route: .teamTracking, title: "隊友追蹤",     icon: "person.2.fill"),
+            MenuItem(id: "coachMode",    route: .coachMode,    title: "教練模式",     icon: "megaphone.fill"),
             settings,
             start,
         ]
@@ -278,6 +299,8 @@ struct SideMenuView: View {
         case (.settings, .settings):         return true
         case (.cyclingLive, .cyclingLive):         return true
         case (.cyclingSettings, .cyclingSettings): return true
+        case (.teamTracking, .teamTracking): return true
+        case (.coachMode, .coachMode):       return true
         default:                       return false
         }
     }

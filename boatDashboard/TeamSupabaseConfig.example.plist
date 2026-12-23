@@ -1,0 +1,36 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!--
+  車隊位置共享 / 教練模式（Supabase）設定範例。
+
+  預設不需要本檔：App 已內建預設專案（TeamSupabaseConfig.builtInURL / builtInPublishableKey），
+  下方兩個值即為該內建預設的實際值（publishable key 為公開金鑰，非秘密）。
+
+  需要改用自己的 Supabase 專案時（擇一）：
+  A. App 內設定（免檔案，建議）：
+     開啟「車隊追蹤」頁 → 展開「自訂伺服器」→ 貼上 Project URL 與 publishable key（sb_publishable_…）→ 儲存。
+     App 內設定優先於本檔與內建預設；按「恢復內建設定」即移除覆寫。
+  B. 設定檔：
+     1. 將本檔複製為 boatDashboard/boatDashboard/TeamSupabaseConfig.plist
+     2. 把下方兩個值換成你的 Supabase「Project Settings > API」中的 Project URL 與 publishable key
+     3. 在 Xcode 將 TeamSupabaseConfig.plist 加入 boatDashboard target（Copy Bundle Resources）
+     真檔已列入 .gitignore。
+  讀取順序：App 內設定 → 本檔（TeamSupabaseConfig.plist）→ 內建預設。值不合法（含 YOUR_ 開頭佔位值）時跳過該層。
+
+  金鑰與 header：sb_publishable_… 只放 apikey header；舊式 eyJ… JWT anon key 才同時放 Authorization: Bearer。
+  GET /rest/v1/ 根端點回 401 是正常行為，不代表金鑰無效。
+  請勿在此放 service_role / secret key（本檔會隨 App 打包，可被取出）。
+
+  隱私與安全（誠實說明）：
+  - 無登入模式下 RLS 僅做基本的過期過濾與欄位約束，不是嚴格存取控制：
+    知道 4 位數代碼的人可以讀寫同隊資料。僅適合熟人小團體。
+  - 停止共享 / 離隊會嘗試刪除伺服器上的位置；失敗或斷網時，位置約 30 分鐘後不再顯示，並於清理時移除。
+-->
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+	<key>SUPABASE_URL</key>
+	<string>https://xhliuxjhtiikrwfgxlpu.supabase.co</string>
+	<key>SUPABASE_ANON_KEY</key>
+	<string>sb_publishable_VpQ2cYvXdbBOJrZd1J2mCg_mpEaS9Hz</string>
+</dict>
+</plist>
