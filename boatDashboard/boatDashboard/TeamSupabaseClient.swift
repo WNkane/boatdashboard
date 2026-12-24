@@ -14,10 +14,10 @@ import Foundation
 /// → 內建預設（下方 builtIn，publishable key 為公開金鑰，可進版控）。
 /// 注意：無登入模式下 RLS 僅做基本過期過濾與欄位約束，不是嚴格存取控制；知道代碼者可讀寫同隊資料。
 struct TeamSupabaseConfig: Equatable {
-    /// 內建預設專案（2026-12-23 建立）。publishable key 不是秘密；
+    /// 內建預設專案（2026-12-24 換新加坡區新專案，舊專案在歐洲區已棄用）。publishable key 不是秘密；
     /// 切勿在此放 service_role / secret key。
-    static let builtInURL = "https://xhliuxjhtiikrwfgxlpu.supabase.co"
-    static let builtInPublishableKey = "sb_publishable_VpQ2cYvXdbBOJrZd1J2mCg_mpEaS9Hz"
+    static let builtInURL = "https://bvzbquogprcfkidvthti.supabase.co"
+    static let builtInPublishableKey = "sb_publishable_W-RDqxMiLGAwGDEBcUGTHg_A0ZQ9ycx"
     static let defaultsURLKey = "team_supabase_url"
     static let defaultsAnonKeyKey = "team_supabase_anon_key"
     static let plistName = "TeamSupabaseConfig"

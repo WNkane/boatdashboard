@@ -470,7 +470,7 @@ final class TeamTrackingTests: XCTestCase {
         let loaded = TeamSupabaseConfig.loadWithSource(defaults: makeDefaults(), bundle: Bundle(for: Self.self))
         XCTAssertEqual(loaded?.config, TeamSupabaseConfig.builtIn)
         XCTAssertEqual(loaded?.source, .builtIn)
-        XCTAssertEqual(loaded?.config.host, "xhliuxjhtiikrwfgxlpu.supabase.co")
+        XCTAssertEqual(loaded?.config.host, "bvzbquogprcfkidvthti.supabase.co")
         XCTAssertFalse(loaded!.config.isJWTKey, "內建為 publishable key，不放 Bearer")
     }
 
