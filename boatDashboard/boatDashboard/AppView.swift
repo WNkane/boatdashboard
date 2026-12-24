@@ -27,6 +27,22 @@ enum AppRoute: Equatable {
     /// 龍舟室內測功儀（手錶感應 / 手動點按 / FTMS）。獨立 route，不影響水上龍舟 `.live` 畫面。
     /// 帶課表時於開始時依課表執行；nil = 不依課表
     case ergLive(WorkoutPlan?)
+
+    /// 運動模式切換後應停留的 route（純邏輯，供 `AppView` 的 `onChange` 與測試共用）。
+    /// - 隊友追蹤：新模式不支援隊友追蹤 → 導回首頁。
+    /// - 賽事補給與水站：新模式不支援補給提醒 → 導回首頁。
+    /// - 公路車設定（含定時補給補水 / 能量膠開關）：切到龍舟 → 導回首頁，避免龍舟露出補水 UI。
+    /// - 其餘 route 維持不變。僅決定導頁，不自動離隊或停止共享（使用者可能切回原模式）。
+    static func resolvedAfterModeChange(current: AppRoute, newMode: SportMode) -> AppRoute {
+        switch current {
+        case .teamTracking where !newMode.supportsTeamTracking,
+             .fuelingPlans where !newMode.supportsFuelingReminders,
+             .cyclingSettings where newMode == .dragonBoat:
+            return .dashboard
+        default:
+            return current
+        }
+    }
 }
 
 // MARK: - App Root
@@ -71,6 +87,11 @@ struct AppView: View {
         .environmentObject(sportSettings)
         .environmentObject(fuelingStore)
         .preferredColorScheme(.dark)
+        .onChange(of: sportSettings.sportMode) { _, newMode in
+            // 切到不支援的模式（龍舟）時，若停在隊友追蹤 / 補給 / 公路車設定頁則導回首頁（規則見 AppRoute）。
+            let resolved = AppRoute.resolvedAfterModeChange(current: currentRoute, newMode: newMode)
+            if resolved != currentRoute { currentRoute = resolved }
+        }
         .onAppear {
             // ModelContext 必須先注入，提示中的「結束並儲存」才寫得進 SwiftData
             dataStore.modelContext = modelContext
@@ -178,20 +199,28 @@ struct SideMenuView: View {
     @Binding var currentRoute: AppRoute
     @Binding var menuOpen: Bool
 
-    /// `id` 為穩定識別（不隨顯示文字 / 運動模式變動），切換模式時「開始」項目原地更新而非重建
-    private struct MenuItem: Identifiable {
+    /// `id` 為穩定識別（不隨顯示文字 / 運動模式變動），切換模式時「開始」項目原地更新而非重建。
+    /// internal 以便單元測試透過 `@testable` 讀取 `id` 驗證選單組裝。
+    struct MenuItem: Identifiable {
         let id: String
         let route: AppRoute
         let title: String
         let icon: String
     }
 
-    /// 「開始」與「設定」項目依運動模式切換：龍舟 → `.live(nil)`（既有）；跑步 → `.runningLive(nil)`；
-    /// 公路車 → `.cyclingLive(nil)` / `.cyclingSettings`
     private var items: [MenuItem] {
+        Self.menuItems(for: sportSettings.sportMode)
+    }
+
+    /// 依運動模式組裝側選單項目（純邏輯，供畫面與測試共用）。
+    /// 「開始」與「設定」項目依運動模式切換：龍舟 → `.live(nil)`（既有）；跑步 → `.runningLive(nil)`；
+    /// 公路車 → `.cyclingLive(nil)` / `.cyclingSettings`。
+    /// 「賽事補給與水站」「隊友追蹤」依 `SportMode` 能力旗標顯示（龍舟不顯示）。
+    /// 純值運算、不讀任何狀態，標 `nonisolated` 讓非 MainActor 的測試可直接呼叫。
+    nonisolated static func menuItems(for mode: SportMode) -> [MenuItem] {
         let start: MenuItem
         let settings: MenuItem
-        switch sportSettings.sportMode {
+        switch mode {
         case .running:
             start    = MenuItem(id: "start", route: .runningLive(nil), title: "開始跑步", icon: "figure.run")
             settings = MenuItem(id: "settings", route: .settings, title: "跑步設定", icon: "gearshape.fill")
@@ -202,17 +231,24 @@ struct SideMenuView: View {
             start    = MenuItem(id: "start", route: .live(nil), title: "開始划槳", icon: "oar.2.crossed")
             settings = MenuItem(id: "settings", route: .settings, title: "跑步設定", icon: "gearshape.fill")
         }
-        return [
+        var result: [MenuItem] = [
             MenuItem(id: "dashboard",    route: .dashboard,    title: "首頁",         icon: "house.fill"),
             MenuItem(id: "workout",      route: .workout,      title: "課表",         icon: "list.bullet.clipboard"),
-            MenuItem(id: "fuelingPlans", route: .fuelingPlans, title: "賽事補給與水站", icon: "drop.fill"),
-            MenuItem(id: "records",      route: .records,      title: "訓練紀錄",     icon: "chart.bar.fill"),
-            MenuItem(id: "teamTracking", route: .teamTracking, title: "隊友追蹤",     icon: "person.2.fill"),
+        ]
+        if mode.supportsFuelingReminders {
+            result.append(MenuItem(id: "fuelingPlans", route: .fuelingPlans, title: "賽事補給與水站", icon: "drop.fill"))
+        }
+        result.append(MenuItem(id: "records",      route: .records,      title: "訓練紀錄",     icon: "chart.bar.fill"))
+        if mode.supportsTeamTracking {
+            result.append(MenuItem(id: "teamTracking", route: .teamTracking, title: "隊友追蹤",     icon: "person.2.fill"))
+        }
+        result += [
             MenuItem(id: "coachMode",    route: .coachMode,    title: "教練模式",     icon: "megaphone.fill"),
             settings,
             start,
             MenuItem(id: "ergLive",      route: .ergLive(nil), title: "室內測功儀",   icon: "figure.rower"),
         ]
+        return result
     }
 
     var body: some View {

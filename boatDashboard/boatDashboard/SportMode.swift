@@ -28,4 +28,20 @@ enum SportMode: String, Codable, CaseIterable, Identifiable {
         case .roadCycling: return 28.0
         }
     }
+
+    /// 是否提供隊友追蹤（BLE 掉隊 + 位置共享）。龍舟全隊同船，無隊友追蹤需求。
+    var supportsTeamTracking: Bool {
+        switch self {
+        case .dragonBoat:            return false
+        case .running, .roadCycling: return true
+        }
+    }
+
+    /// 是否提供賽事補給與水站（補水 / 補給提醒）。龍舟訓練與賽事無補水規劃。
+    var supportsFuelingReminders: Bool {
+        switch self {
+        case .dragonBoat:            return false
+        case .running, .roadCycling: return true
+        }
+    }
 }

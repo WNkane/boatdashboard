@@ -277,3 +277,85 @@ final class WorkoutCatalogSeedingTests: XCTestCase {
         XCTAssertTrue(catalog.filteredPlans(for: .roadCycling).isEmpty)
     }
 }
+
+// MARK: - SportMode 能力旗標（龍舟無隊友追蹤 / 補水）
+
+final class SportModeCapabilityTests: XCTestCase {
+
+    func test_dragonBoat_hidesTeamTrackingAndFueling() {
+        XCTAssertFalse(SportMode.dragonBoat.supportsTeamTracking)
+        XCTAssertFalse(SportMode.dragonBoat.supportsFuelingReminders)
+    }
+
+    func test_running_supportsTeamTrackingAndFueling() {
+        XCTAssertTrue(SportMode.running.supportsTeamTracking)
+        XCTAssertTrue(SportMode.running.supportsFuelingReminders)
+    }
+
+    func test_roadCycling_supportsTeamTrackingAndFueling() {
+        XCTAssertTrue(SportMode.roadCycling.supportsTeamTracking)
+        XCTAssertTrue(SportMode.roadCycling.supportsFuelingReminders)
+    }
+}
+
+// MARK: - 側選單組裝（依運動模式）
+
+final class SideMenuItemsTests: XCTestCase {
+
+    /// 跑步 / 公路車的完整 9 項原順序
+    private let fullOrder = ["dashboard", "workout", "fuelingPlans", "records", "teamTracking",
+                             "coachMode", "settings", "start", "ergLive"]
+
+    func test_dragonBoat_hidesFuelingAndTeamTracking_keepsCoachAndErg() {
+        let ids = SideMenuView.menuItems(for: .dragonBoat).map(\.id)
+        XCTAssertEqual(ids, ["dashboard", "workout", "records", "coachMode", "settings", "start", "ergLive"])
+        XCTAssertFalse(ids.contains("fuelingPlans"))
+        XCTAssertFalse(ids.contains("teamTracking"))
+        XCTAssertTrue(ids.contains("coachMode"))
+        XCTAssertTrue(ids.contains("ergLive"))
+    }
+
+    func test_running_hasFullNineItemsInOrder() {
+        XCTAssertEqual(SideMenuView.menuItems(for: .running).map(\.id), fullOrder)
+    }
+
+    func test_roadCycling_hasFullNineItemsInOrder() {
+        XCTAssertEqual(SideMenuView.menuItems(for: .roadCycling).map(\.id), fullOrder)
+    }
+}
+
+// MARK: - 切換運動模式後的導頁
+
+final class AppRouteModeChangeTests: XCTestCase {
+
+    private func resolve(_ route: AppRoute, _ mode: SportMode) -> AppRoute {
+        AppRoute.resolvedAfterModeChange(current: route, newMode: mode)
+    }
+
+    func test_teamTrackingAndFueling_switchToDragonBoat_goesToDashboard() {
+        XCTAssertEqual(resolve(.teamTracking, .dragonBoat), .dashboard)
+        XCTAssertEqual(resolve(.fuelingPlans, .dragonBoat), .dashboard)
+    }
+
+    func test_teamTrackingAndFueling_betweenRunningAndRoadCycling_stays() {
+        for mode in [SportMode.running, .roadCycling] {
+            XCTAssertEqual(resolve(.teamTracking, mode), .teamTracking, "\(mode)")
+            XCTAssertEqual(resolve(.fuelingPlans, mode), .fuelingPlans, "\(mode)")
+        }
+    }
+
+    func test_otherRoutes_switchToDragonBoat_stay() {
+        for route in [AppRoute.coachMode, .records, .workout, .dashboard] {
+            XCTAssertEqual(resolve(route, .dragonBoat), route, "\(route)")
+        }
+    }
+
+    func test_cyclingSettings_switchToDragonBoat_goesToDashboard() {
+        // 公路車設定含定時補給（補水 / 能量膠）開關，龍舟不得露出
+        XCTAssertEqual(resolve(.cyclingSettings, .dragonBoat), .dashboard)
+    }
+
+    func test_cyclingSettings_switchToRoadCycling_stays() {
+        XCTAssertEqual(resolve(.cyclingSettings, .roadCycling), .cyclingSettings)
+    }
+}
