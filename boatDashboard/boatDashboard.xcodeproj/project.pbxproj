@@ -277,6 +277,7 @@
 		AA00500E2F670002004803AC /* Info.plist */ = {isa = PBXFileReference; lastKnownFileType = text.plist.xml; path = Info.plist; sourceTree = "<group>"; };
 		AA0028012F670002004803AC /* boatDashboardLiveActivity.appex */ = {isa = PBXFileReference; explicitFileType = "wrapper.app-extension"; includeInIndex = 0; path = boatDashboardLiveActivity.appex; sourceTree = BUILT_PRODUCTS_DIR; };
 		AA00280E2F670002004803AC /* Info.plist */ = {isa = PBXFileReference; lastKnownFileType = text.plist.xml; path = Info.plist; sourceTree = "<group>"; };
+		AA0053012F670002004803AC /* Info.plist */ = {isa = PBXFileReference; lastKnownFileType = text.plist.xml; path = Info.plist; sourceTree = "<group>"; };
 		AA0050012F670002004803AC /* boatDashboardWatch.app */ = {isa = PBXFileReference; explicitFileType = wrapper.application; includeInIndex = 0; path = boatDashboardWatch.app; sourceTree = BUILT_PRODUCTS_DIR; };
 /* End PBXFileReference section */
 
@@ -414,6 +415,7 @@
 				AA004A012F670002004803AC /* ErgWatchLink.swift */,
 				AA004B012F670002004803AC /* ErgDashboardView.swift */,
 				AA0003012F670002004803AC /* boatDashboard.entitlements */,
+				AA0053012F670002004803AC /* Info.plist */,
 				5A0EC4C42F66FF0A004803AC /* ContentView.swift */,
 				5A0EC4C52F66FF0A004803AC /* LocationManager.swift */,
 				5A0EC4C92F66FF0A004803AC /* ActivitySummaryView.swift */,
@@ -969,6 +971,7 @@
 				DEVELOPMENT_TEAM = 9WDY93MS5V;
 				ENABLE_PREVIEWS = YES;
 				GENERATE_INFOPLIST_FILE = YES;
+				INFOPLIST_FILE = boatDashboard/Info.plist;
 				INFOPLIST_KEY_CFBundleDisplayName = "零撞牆";
 				INFOPLIST_KEY_NSBluetoothAlwaysUsageDescription = "需要藍牙以連接心率/功率感測器，並在隊友追蹤時偵測附近隊友是否掉隊。";
 				INFOPLIST_KEY_NSHealthShareUsageDescription = "零撞牆需要讀取您的心率資料，以便在訓練時顯示即時心跳與心率區間。";
@@ -976,12 +979,8 @@
 				INFOPLIST_KEY_NSLocationAlwaysAndWhenInUseUsageDescription = "需要持續定位以追蹤划槳路線與計算距離。";
 				INFOPLIST_KEY_NSLocationWhenInUseUsageDescription = "需要存取您的位置以顯示地圖和即時速度資訊。";
 				INFOPLIST_KEY_NSPhotoLibraryAddUsageDescription = "儲存訓練總結截圖至相簿。";
-				INFOPLIST_KEY_NSSupportsLiveActivities = YES;
 				INFOPLIST_KEY_UIApplicationSceneManifest_Generation = YES;
 				INFOPLIST_KEY_UIApplicationSupportsIndirectInputEvents = YES;
-				INFOPLIST_KEY_UIBackgroundModes_audio = audio;
-				INFOPLIST_KEY_UIBackgroundModes_bluetooth_central = "bluetooth-central";
-				INFOPLIST_KEY_UIBackgroundModes_location = location;
 				INFOPLIST_KEY_UILaunchScreen_Generation = YES;
 				INFOPLIST_KEY_UISupportedInterfaceOrientations_iPad = "UIInterfaceOrientationPortrait UIInterfaceOrientationPortraitUpsideDown UIInterfaceOrientationLandscapeLeft UIInterfaceOrientationLandscapeRight";
 				INFOPLIST_KEY_UISupportedInterfaceOrientations_iPhone = "UIInterfaceOrientationPortrait UIInterfaceOrientationLandscapeLeft UIInterfaceOrientationLandscapeRight";
@@ -1010,6 +1009,7 @@
 				DEVELOPMENT_TEAM = 9WDY93MS5V;
 				ENABLE_PREVIEWS = YES;
 				GENERATE_INFOPLIST_FILE = YES;
+				INFOPLIST_FILE = boatDashboard/Info.plist;
 				INFOPLIST_KEY_CFBundleDisplayName = "零撞牆";
 				INFOPLIST_KEY_NSBluetoothAlwaysUsageDescription = "需要藍牙以連接心率/功率感測器，並在隊友追蹤時偵測附近隊友是否掉隊。";
 				INFOPLIST_KEY_NSHealthShareUsageDescription = "零撞牆需要讀取您的心率資料，以便在訓練時顯示即時心跳與心率區間。";
@@ -1017,12 +1017,8 @@
 				INFOPLIST_KEY_NSLocationAlwaysAndWhenInUseUsageDescription = "需要持續定位以追蹤划槳路線與計算距離。";
 				INFOPLIST_KEY_NSLocationWhenInUseUsageDescription = "需要存取您的位置以顯示地圖和即時速度資訊。";
 				INFOPLIST_KEY_NSPhotoLibraryAddUsageDescription = "儲存訓練總結截圖至相簿。";
-				INFOPLIST_KEY_NSSupportsLiveActivities = YES;
 				INFOPLIST_KEY_UIApplicationSceneManifest_Generation = YES;
 				INFOPLIST_KEY_UIApplicationSupportsIndirectInputEvents = YES;
-				INFOPLIST_KEY_UIBackgroundModes_audio = audio;
-				INFOPLIST_KEY_UIBackgroundModes_bluetooth_central = "bluetooth-central";
-				INFOPLIST_KEY_UIBackgroundModes_location = location;
 				INFOPLIST_KEY_UILaunchScreen_Generation = YES;
 				INFOPLIST_KEY_UISupportedInterfaceOrientations_iPad = "UIInterfaceOrientationPortrait UIInterfaceOrientationPortraitUpsideDown UIInterfaceOrientationLandscapeLeft UIInterfaceOrientationLandscapeRight";
 				INFOPLIST_KEY_UISupportedInterfaceOrientations_iPhone = "UIInterfaceOrientationPortrait UIInterfaceOrientationLandscapeLeft UIInterfaceOrientationLandscapeRight";
@@ -1110,6 +1106,7 @@
 		AA0028092F670002004803AC /* Debug */ = {
 			isa = XCBuildConfiguration;
 			buildSettings = {
+				APPLICATION_EXTENSION_API_ONLY = YES;
 				CODE_SIGN_STYLE = Automatic;
 				CURRENT_PROJECT_VERSION = 1;
 				DEVELOPMENT_TEAM = 9WDY93MS5V;
@@ -1123,7 +1120,7 @@
 					"@executable_path/../../Frameworks",
 				);
 				MARKETING_VERSION = 1.1;
-				PRODUCT_BUNDLE_IDENTIFIER = boatDashboard.boatDashboard.boatDashboardLiveActivity;
+				PRODUCT_BUNDLE_IDENTIFIER = boatDashboard.boatDashboard.LiveActivity;
 				PRODUCT_NAME = "$(TARGET_NAME)";
 				SKIP_INSTALL = YES;
 				SWIFT_EMIT_LOC_STRINGS = YES;
@@ -1135,6 +1132,7 @@
 		AA00280A2F670002004803AC /* Release */ = {
 			isa = XCBuildConfiguration;
 			buildSettings = {
+				APPLICATION_EXTENSION_API_ONLY = YES;
 				CODE_SIGN_STYLE = Automatic;
 				CURRENT_PROJECT_VERSION = 1;
 				DEVELOPMENT_TEAM = 9WDY93MS5V;
@@ -1148,7 +1146,7 @@
 					"@executable_path/../../Frameworks",
 				);
 				MARKETING_VERSION = 1.1;
-				PRODUCT_BUNDLE_IDENTIFIER = boatDashboard.boatDashboard.boatDashboardLiveActivity;
+				PRODUCT_BUNDLE_IDENTIFIER = boatDashboard.boatDashboard.LiveActivity;
 				PRODUCT_NAME = "$(TARGET_NAME)";
 				SKIP_INSTALL = YES;
 				SWIFT_EMIT_LOC_STRINGS = YES;
