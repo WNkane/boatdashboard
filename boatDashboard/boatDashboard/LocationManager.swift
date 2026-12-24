@@ -427,6 +427,23 @@ class LocationManager: NSObject, ObservableObject, CLLocationManagerDelegate {
                                 gpsSpeedKmh: effectiveGPSSpeed(now: now))
     }
 
+    /// 隊友追蹤分享用的感測器讀值（主執行緒呼叫）：
+    /// - 心率：`validHeartRate`（BLE 心率帶優先、Apple Watch 備援，含新鮮度判斷；無資料 nil）。
+    /// - 功率：功率計未連線 → nil；連線中 → 公路車場次有 3 秒平均時用 3 秒平均（瞬時值跳動大，
+    ///   會讓 ±50 W 提前送門檻頻繁觸發），否則用瞬時功率（連線但 ≥ 3 秒無封包為 0，視為真值）。
+    func teamSensorReading(now: Date = Date()) -> TeamSensorReading {
+        let instant = CyclingSensorFusion.powerWatts(isConnected: powerManager.connectionState.isConnected,
+                                                     lastPacketAt: powerManager.lastPacketAt,
+                                                     latestWatts: powerManager.latestPowerWatts,
+                                                     now: now)
+        var power = instant
+        if instant != nil, cyclingSession.isActive,
+           let avg = cyclingSession.threeSecPowerWatts, avg.isFinite, avg >= 0 {
+            power = Int(avg.rounded())
+        }
+        return TeamSensorReading(heartRateBpm: validHeartRate(now: now), powerWatts: power)
+    }
+
     /// 跑步中把控制器的過濾後統計鏡像到既有 Published 欄位（供共用 UI 讀取），不使用未過濾的龍舟累計
     private func mirrorRunningStats() {
         let stats = runningSession.stats

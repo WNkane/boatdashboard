@@ -19,6 +19,9 @@ import UIKit
 //   位置約 30 分鐘後不再顯示給隊友，並於清理函數執行時移除。
 // - 無登入模式下 RLS 只有基本的過期過濾與欄位約束，不是嚴格存取控制：
 //   知道 4 位數代碼的人可以讀寫同隊資料。
+// - 心率 / 功率（hr_bpm / power_w）隨位置上傳，同樣只存最新一筆、不存歷史、隊伍過期即刪；
+//   預設分享、可關閉（shareMetrics，UserDefaults 持久化），關閉時立即送 null 覆寫舊值。
+// - 伺服器未套用 hr_bpm / power_w migration 時自動降級為只送位置（見 upload(_:…)），位置共享不中斷。
 //
 // 生命週期建議：由 App 層長期持有（例如 AppView 的 @StateObject 經 environmentObject 傳入），
 // 避免切換頁面時被釋放而中斷共享。TeamTrackingView 也支援自行建立（預設）。
@@ -34,6 +37,21 @@ struct TeamMateRow: Identifiable, Equatable {
     var isDropped: Bool
     /// 只有 BLE 看得到（無伺服器 / 尚未上傳位置）
     var isBLEOnly: Bool
+    /// 隊友分享的心率 / 功率（無資料、未分享、舊版 App、伺服器未 migration 皆為 nil，UI 顯示 —）
+    var hrBpm: Int? = nil
+    var powerW: Int? = nil
+}
+
+/// 自己目前分享出去的狀態（隊友畫面「我」那列）
+enum TeamSelfMetricsState: Equatable {
+    /// 尚未成功上傳過任何位置
+    case notSentYet
+    /// 使用者關閉心率 / 功率分享
+    case disabledByUser
+    /// 伺服器尚未套用 hr_bpm / power_w migration，本次車隊只分享位置
+    case serverUnsupported
+    /// 最近一次成功送出的值（可能皆為 nil = 無感測器資料）
+    case sent(TeamSharedMetrics, at: Date)
 }
 
 @MainActor
@@ -67,6 +85,25 @@ final class TeamTrackingController: ObservableObject {
     @Published private(set) var configSource: TeamSupabaseConfig.Source? = nil
     @Published private(set) var locationDenied = false
 
+    /// 是否隨位置分享心率 / 功率（預設開啟，UserDefaults 持久化）。
+    /// 關閉時立即送一筆 hr_bpm / power_w = null 覆寫伺服器舊值（見 `handleShareMetricsChanged`）。
+    @Published var shareMetrics: Bool {
+        didSet {
+            guard shareMetrics != oldValue else { return }
+            defaults.set(shareMetrics, forKey: Self.shareMetricsKey)
+            handleShareMetricsChanged()
+        }
+    }
+    /// 伺服器尚未套用 hr_bpm / power_w migration（本次車隊期間降級為只送位置；重新建立 / 加入車隊或換伺服器時重試）
+    @Published private(set) var metricsServerUnsupported = false
+    /// 最近一次「成功送出」的心率 / 功率（提前送比較基準，也是「我」那列顯示的值）
+    @Published private(set) var lastSentMetrics: TeamSharedMetrics? = nil
+    @Published private(set) var lastSentAt: Date? = nil
+
+    /// 感測器讀值來源（App 層注入：LocationManager 的有效心率 / 功率）。未注入時一律視為無資料（送 null）。
+    /// 於主執行緒呼叫（控制器為 @MainActor）。
+    var metricsProvider: (() -> TeamSensorReading)?
+
     var isConfigured: Bool { config != nil }
     /// UserDefaults 有 App 內自訂覆寫（才顯示「恢復內建設定」）
     var hasCustomConfig: Bool { configSource == .custom }
@@ -79,6 +116,10 @@ final class TeamTrackingController: ObservableObject {
 
     static let deviceIdKey = "team_device_id"
     static let nicknameKey = "team_nickname"
+    static let shareMetricsKey = "team_share_metrics"
+    /// 提前送 / 隱私清除若沒有新定位（停車時 distanceFilter 不回報），沿用最後定位的最長時間
+    static let maxFixAgeForEarlySend: TimeInterval = 120
+    static let metricsUnsupportedMessage = "伺服器尚未支援心率／功率欄位：請在 Supabase SQL Editor 貼上 migration 段落。目前只分享位置。"
 
     private let defaults: UserDefaults
     private let ble = TeamBLEManager()
@@ -99,6 +140,17 @@ final class TeamTrackingController: ObservableObject {
     private var membersRefreshTask: Task<Void, Never>?
     private var isLeaving = false
 
+    /// 最近一筆合法定位（提前送 / 隱私清除在沒有新定位時沿用）
+    private struct Fix {
+        var coord: TeamCoordinate
+        var speedKmh: Double?
+        var heading: Double?
+        var at: Date
+    }
+    private var lastFix: Fix?
+    /// 關閉心率 / 功率分享後，尚待送出一筆 null 覆寫伺服器舊值（當下無定位或上傳中時延後）
+    private var pendingMetricsClear = false
+
     init(defaults: UserDefaults = .standard) {
         self.defaults = defaults
         let id: String
@@ -110,6 +162,8 @@ final class TeamTrackingController: ObservableObject {
         }
         deviceId = id
         nickname = TeamNickname.sanitize(defaults.string(forKey: Self.nicknameKey) ?? "", deviceId: id)
+        // 預設分享（未設定過 → true）；init 內賦值不觸發 didSet
+        shareMetrics = (defaults.object(forKey: Self.shareMetricsKey) as? Bool) ?? true
         let resolved = TeamSupabaseConfig.loadWithSource(defaults: defaults)
         config = resolved?.config
         configSource = resolved?.source
@@ -173,6 +227,7 @@ final class TeamTrackingController: ObservableObject {
         config = resolved?.config
         configSource = resolved?.source
         client = resolved.map { TeamSupabaseClient(config: $0.config) }
+        metricsServerUnsupported = false  // 換伺服器：重新嘗試帶心率 / 功率
     }
 
     func commitNickname() {
@@ -300,6 +355,7 @@ final class TeamTrackingController: ObservableObject {
         isSharing = true
         lastUpload = nil
         uploadRetryAfter = nil
+        resetMetricsUploadState()
         locationFeed.start()
         statusMessage = "開始共享位置"
     }
@@ -327,6 +383,43 @@ final class TeamTrackingController: ObservableObject {
         task.cancel()
         await task.value
         uploadTask = nil
+    }
+
+    // MARK: - Metrics sharing（心率 / 功率）
+
+    /// 「我」那列：自己目前分享出去的狀態
+    var selfMetricsState: TeamSelfMetricsState {
+        if metricsServerUnsupported { return .serverUnsupported }
+        if !shareMetrics { return .disabledByUser }
+        guard let lastSentMetrics, let lastSentAt else { return .notSentYet }
+        return .sent(lastSentMetrics, at: lastSentAt)
+    }
+
+    /// 此刻要隨位置送出的值（已套用隱私開關、範圍清理；伺服器不支援時為 none）
+    private func currentSharedMetrics() -> TeamSharedMetrics {
+        guard !metricsServerUnsupported else { return TeamSharedMetrics.empty }
+        let raw: TeamSensorReading = metricsProvider?() ?? TeamSensorReading.empty
+        return TeamSharedMetrics.resolve(heartRateBpm: raw.heartRateBpm, powerWatts: raw.powerWatts,
+                                         shareEnabled: shareMetrics)
+    }
+
+    /// 隱私開關切換：
+    /// - 關閉且正在共享 → 標記待清除並立即嘗試送一筆 null（繞過節流；仍需有定位、遵守失敗退避）。
+    ///   當下無定位或上傳進行中 → 保留標記，下次定位 / tick（每 2 秒）再送；之後的每筆上傳本來就帶 null。
+    /// - 開啟 → 取消待清除；下一筆上傳（一般節流或提前送）自然帶上數值。
+    private func handleShareMetricsChanged() {
+        if shareMetrics {
+            pendingMetricsClear = false
+            evaluateUpload(fromNewLocation: false)
+            return
+        }
+        guard isSharing else { return }
+        // 伺服器沒有這兩欄：沒有舊值可清
+        pendingMetricsClear = !metricsServerUnsupported
+        evaluateUpload(fromNewLocation: false)
+        if pendingMetricsClear, lastFix == nil {
+            statusMessage = "已關閉心率／功率分享，取得定位後會清除伺服器上的舊值"
+        }
     }
 
     // MARK: - Derived
@@ -375,7 +468,8 @@ final class TeamTrackingController: ObservableObject {
             let gap = myCoordinate.flatMap { TeamDistance.gapDescription(from: $0, to: p.coordinate) }
             rows[p.deviceId] = TeamMateRow(id: p.deviceId, nickname: p.nickname, coordinate: p.coordinate,
                                            gap: gap, updatedAt: p.updatedAt,
-                                           isDropped: isDropped(p.deviceId), isBLEOnly: false)
+                                           isDropped: isDropped(p.deviceId), isBLEOnly: false,
+                                           hrBpm: p.hrBpm, powerW: p.powerW)
         }
         // BLE 看得到但不在名單內（BLE-only 模式或尚未同步）
         for (key, s) in bleSeen {
@@ -403,6 +497,8 @@ final class TeamTrackingController: ObservableObject {
     private func enterTeam(code: String, teamId: String?) {
         teamCode = code
         self.teamId = teamId
+        metricsServerUnsupported = false  // 每次車隊 session 重新嘗試帶心率 / 功率（使用者可能剛貼完 migration）
+        resetMetricsUploadState()
         dropEngine.reset()
         bleDroppedKeys = []
         bleDroppedNames = []
@@ -441,6 +537,16 @@ final class TeamTrackingController: ObservableObject {
         uploadRetryAfter = nil
         uploadTask?.cancel()
         uploadTask = nil
+        metricsServerUnsupported = false  // 下次車隊 / 伺服器重新嘗試帶心率 / 功率
+        resetMetricsUploadState()
+    }
+
+    /// 清除上傳相關的心率 / 功率狀態（開始 / 停止共享、進出車隊）
+    private func resetMetricsUploadState() {
+        lastFix = nil
+        lastSentMetrics = nil
+        lastSentAt = nil
+        pendingMetricsClear = false
     }
 
     private func refreshMembersAndPositions() async {
@@ -538,6 +644,8 @@ final class TeamTrackingController: ObservableObject {
 
     private func tick() {
         guard isInTeam else { return }
+        // 心率 / 功率提前送與隱私清除：不必等新定位（停車時 distanceFilter 不回報）
+        evaluateUpload(fromNewLocation: false)
         // 藍牙未運作時不判定掉隊（關閉藍牙不應讓所有隊友「掉隊」）
         guard bleState.isWorking else { return }
         handleDropEvents(dropEngine.tick(now: Date()))
@@ -572,6 +680,7 @@ final class TeamTrackingController: ObservableObject {
         locationFeed.stop()
         lastUpload = nil
         uploadRetryAfter = nil
+        resetMetricsUploadState()
     }
 
     private func handleAuthorization(_ status: CLAuthorizationStatus) {
@@ -585,36 +694,119 @@ final class TeamTrackingController: ObservableObject {
         let coord = TeamCoordinate(lat: loc.coordinate.latitude, lng: loc.coordinate.longitude)
         guard coord.isValid, loc.horizontalAccuracy >= 0, loc.horizontalAccuracy <= 100 else { return }
         myCoordinate = coord
-        guard isSharing, uploadTask == nil, let client, let teamId else { return }
-
+        guard isSharing else { return }
         let speedKmh: Double? = loc.speed >= 0 ? loc.speed * 3.6 : nil
+        lastFix = Fix(coord: coord, speedKmh: speedKmh,
+                      heading: loc.course >= 0 && loc.course < 360 ? loc.course : nil,
+                      at: Date())
+        evaluateUpload(fromNewLocation: true)
+    }
+
+    /// 判斷是否上傳（新定位 / tick / 隱私開關切換時呼叫），規則見 `TeamPositionUploadDecision`
+    private func evaluateUpload(fromNewLocation: Bool) {
+        guard isSharing, uploadTask == nil, let client, let teamId, let fix = lastFix else { return }
         let now = Date()
         if let retry = uploadRetryAfter, now < retry { return }
-        guard PositionUploadThrottle.shouldUpload(last: lastUpload, newCoord: coord, now: now,
-                                                  speedKmh: speedKmh) else { return }
+        let metrics = currentSharedMetrics()
+        guard let reason = TeamPositionUploadDecision.decide(
+            fromNewLocation: fromNewLocation, lastUpload: lastUpload,
+            fixCoord: fix.coord, fixAt: fix.at, speedKmh: fix.speedKmh, now: now,
+            maxFixAge: Self.maxFixAgeForEarlySend,
+            lastSentMetrics: lastSentMetrics, currentMetrics: metrics,
+            pendingMetricsClear: pendingMetricsClear)
+        else { return }
+
         let position = TeamPosition(teamId: teamId, deviceId: deviceId, nickname: nickname,
-                                    lat: coord.lat, lng: coord.lng,
-                                    speedKmh: speedKmh.map { min($0, 200) },
-                                    heading: loc.course >= 0 && loc.course < 360 ? loc.course : nil,
-                                    updatedAt: now)
-        positions[deviceId] = position
+                                    lat: fix.coord.lat, lng: fix.coord.lng,
+                                    speedKmh: fix.speedKmh.map { min($0, 200) },
+                                    heading: fix.heading,
+                                    updatedAt: now,
+                                    hrBpm: metrics.hrBpm, powerW: metrics.powerW)
+        upload(position, coord: fix.coord, now: now, reason: reason, client: client, teamId: teamId)
+    }
+
+    /// 送出位置；伺服器未套用 hr_bpm / power_w migration 時自動降級（流程見 `TeamPositionUploader`）：
+    /// 降級重送成功（或第一次錯誤已明確點名 hr_bpm / power_w）才記住本次車隊降級，位置共享不中斷。
+    private func upload(_ position: TeamPosition, coord: TeamCoordinate, now: Date, reason: TeamUploadReason,
+                        client: TeamSupabaseClient, teamId: String) {
+        let includeMetrics = !metricsServerUnsupported
+        // 樂觀更新自己的位置（地圖即時移動），但心率 / 功率只帶「已確認送出」的值：
+        // 上傳失敗或降級時不會殘留伺服器上不存在的徽章數值；成功後才換成本次送出的值。
+        positions[deviceId] = Self.withMetrics(position, includeMetrics ? (lastSentMetrics ?? .empty) : .empty)
         uploadTask = Task { [weak self] in
+            let result: Result<TeamPositionUploader.Outcome, Error>
             do {
-                try await client.upsertPosition(position)
-                guard let self, !Task.isCancelled, self.isSharing, self.teamId == teamId else { return }
-                // 成功才更新節流基準；失敗時下次定位（短退避後）可立即重試，停車也不會被「靜止不送」擋住
-                self.lastUpload = (coord, now)
-                self.uploadRetryAfter = nil
-            } catch is CancellationError {
-                // 停止共享 / 離隊時主動取消：靜默
+                result = .success(try await TeamPositionUploader.upload(position, includeMetrics: includeMetrics,
+                                                                        client: client))
             } catch {
-                guard let self, !Task.isCancelled, self.isSharing else { return }
-                self.uploadRetryAfter = Date().addingTimeInterval(Self.uploadRetryBackoff)
-                self.statusMessage = "位置上傳失敗：\(self.describe(error))"
+                result = .failure(error)
             }
             // 被取消時由 cancelPendingUpload / exitTeamLocally 負責清除，避免覆寫之後新建的 task
-            if let self, !Task.isCancelled { self.uploadTask = nil }
+            guard let self, !Task.isCancelled else { return }
+            // 先清 uploadTask 再處理結果：finishUpload 可能立即排下一筆（隱私清除補送）
+            self.uploadTask = nil
+            self.finishUpload(result, position: position, coord: coord, now: now, reason: reason, teamId: teamId)
         }
+    }
+
+    private func finishUpload(_ result: Result<TeamPositionUploader.Outcome, Error>, position: TeamPosition,
+                              coord: TeamCoordinate, now: Date, reason: TeamUploadReason, teamId: String) {
+        switch result {
+        case .success(let outcome):
+            guard isSharing, self.teamId == teamId else { return }
+            if outcome.detectedServerUnsupported { markMetricsServerUnsupported() }
+            // 成功才更新節流基準；失敗時下次定位（短退避後）可立即重試，停車也不會被「靜止不送」擋住
+            lastUpload = (coord, now)
+            uploadRetryAfter = nil
+            let sent = outcome.includedMetrics ? position.metrics : TeamSharedMetrics.empty
+            lastSentMetrics = sent
+            lastSentAt = now
+            positions[deviceId] = Self.withMetrics(position, sent)
+            // 這筆是在關閉分享後組成（null）或伺服器根本沒有欄位：舊值已清除
+            if pendingMetricsClear, sent.isEmpty, !outcome.includedMetrics || !shareMetrics {
+                pendingMetricsClear = false
+                if reason == .privacyClear, outcome.includedMetrics {
+                    statusMessage = "已停止分享心率／功率，伺服器上的舊值已清除"
+                }
+            }
+        case .failure(let error):
+            var underlying = error
+            var confirmedUnsupported = false
+            if let e = error as? TeamPositionUploader.DegradedResendError {
+                underlying = e.underlying
+                confirmedUnsupported = e.serverUnsupportedConfirmed
+            }
+            if underlying is CancellationError { return }
+            guard isSharing, self.teamId == teamId else { return }
+            if confirmedUnsupported { markMetricsServerUnsupported() }
+            // 短退避：不立即重試（降級重送也只送一次，不會無限重試）
+            uploadRetryAfter = Date().addingTimeInterval(Self.uploadRetryBackoff)
+            statusMessage = "位置上傳失敗：\(describe(underlying))"
+                + (confirmedUnsupported ? "（伺服器尚未支援心率／功率，之後只分享位置）" : "")
+        }
+        // 上傳期間關閉了心率 / 功率分享：上一筆結束後立即補送清除（不等下一次 tick）。
+        // evaluateUpload 只會建立新的 Task，不會同步遞迴；失敗時有 uploadRetryAfter 擋住。
+        if pendingMetricsClear {
+            evaluateUpload(fromNewLocation: false)
+        }
+    }
+
+    private func markMetricsServerUnsupported() {
+        guard !metricsServerUnsupported else { return }
+        metricsServerUnsupported = true
+        pendingMetricsClear = false  // 伺服器沒有這兩欄，沒有舊值可清
+        lastSentMetrics = lastSentMetrics.map { _ in TeamSharedMetrics.empty }
+        // 自己的地圖徽章不可顯示伺服器上不存在的數值
+        if let mine = positions[deviceId] { positions[deviceId] = Self.withMetrics(mine, .empty) }
+        statusMessage = Self.metricsUnsupportedMessage
+        print("[TeamTracking] positions 缺 hr_bpm / power_w 欄位，本次車隊降級為只分享位置；請套用 migration SQL")
+    }
+
+    private static func withMetrics(_ p: TeamPosition, _ m: TeamSharedMetrics) -> TeamPosition {
+        var q = p
+        q.hrBpm = m.hrBpm
+        q.powerW = m.powerW
+        return q
     }
 
     private func describe(_ error: Error?) -> String {
@@ -622,6 +814,51 @@ final class TeamTrackingController: ObservableObject {
         return (error as? LocalizedError)?.errorDescription ?? error.localizedDescription
     }
 }
+
+#if DEBUG
+// MARK: - 測試注入（僅 DEBUG；單元測試以 URLProtocol stub 驅動真實上傳 / 降級流程）
+//
+// 跳過 BLE、Realtime 與 CLLocationManager，只開放「進入共享狀態」與「餵定位」兩個入口；
+// 上傳判定、降級、隱私清除走與正式版相同的 private 路徑。
+extension TeamTrackingController {
+    /// 直接進入「雲端車隊 + 共享中」狀態，REST 改用注入的 session（不啟動 BLE / Realtime / 定位）
+    func enterSharingForTesting(teamId: String, code: String = "1234",
+                                config: TeamSupabaseConfig, session: URLSession) {
+        self.config = config
+        client = TeamSupabaseClient(config: config, session: session)
+        teamCode = code
+        self.teamId = teamId
+        metricsServerUnsupported = false
+        resetMetricsUploadState()
+        lastUpload = nil
+        uploadRetryAfter = nil
+        isSharing = true
+    }
+
+    /// 模擬一筆新定位（等同 handleLocation 通過精度過濾後）
+    func feedLocationForTesting(_ coord: TeamCoordinate, speedKmh: Double? = nil) {
+        myCoordinate = coord
+        lastFix = Fix(coord: coord, speedKmh: speedKmh, heading: nil, at: Date())
+        evaluateUpload(fromNewLocation: true)
+    }
+
+    /// 清除節流基準與失敗退避，讓下一筆定位必送（測「之後的上傳」用）
+    func resetUploadThrottleForTesting() {
+        lastUpload = nil
+        uploadRetryAfter = nil
+    }
+
+    var isUploadInFlightForTesting: Bool { uploadTask != nil }
+
+    /// 等待進行中的上傳（含其結束時立即排出的下一筆）全部完成
+    func waitForUploadsForTesting() async {
+        while let t = uploadTask {
+            await t.value
+            if uploadTask == t { break }  // 被取消的 task 不會清除自己，避免死迴圈
+        }
+    }
+}
+#endif
 
 // MARK: - Location Feed
 

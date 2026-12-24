@@ -673,4 +673,645 @@ final class TeamTrackingTests: XCTestCase {
         XCTAssertEqual(c.displayName(forDeviceKey: "id:ABCDEF"), "隊友 ABCD")
         XCTAssertNil(c.displayName(forDeviceKey: "5E0C2A9B-0000-0000-0000-000000000000"))
     }
+
+    // MARK: - 心率 / 功率分享：payload 組裝
+
+    func test_sharedMetrics_resolve_withSensors() {
+        let m = TeamSharedMetrics.resolve(heartRateBpm: 152, powerWatts: 245, shareEnabled: true)
+        XCTAssertEqual(m, TeamSharedMetrics(hrBpm: 152, powerW: 245))
+    }
+
+    func test_sharedMetrics_resolve_noSensorsIsNull_runningHasOnlyHeartRate() {
+        XCTAssertEqual(TeamSharedMetrics.resolve(heartRateBpm: nil, powerWatts: nil, shareEnabled: true), .empty)
+        XCTAssertEqual(TeamSharedMetrics.resolve(heartRateBpm: 140, powerWatts: nil, shareEnabled: true),
+                       TeamSharedMetrics(hrBpm: 140, powerW: nil), "跑步：只有心率、功率 null")
+    }
+
+    func test_sharedMetrics_resolve_privacyOffIsAllNull() {
+        let m = TeamSharedMetrics.resolve(heartRateBpm: 152, powerWatts: 245, shareEnabled: false)
+        XCTAssertEqual(m, .empty)
+        XCTAssertTrue(m.isEmpty)
+    }
+
+    func test_sharedMetrics_powerZeroIsRealValue_heartRateZeroIsNull() {
+        let m = TeamSharedMetrics.resolve(heartRateBpm: 0, powerWatts: 0, shareEnabled: true)
+        XCTAssertNil(m.hrBpm, "心率 0 = 無資料，不可冒充")
+        XCTAssertEqual(m.powerW, 0, "功率計連線中 0 W（滑行）是真值")
+        XCTAssertNil(TeamSharedMetrics.resolve(heartRateBpm: -5, powerWatts: nil, shareEnabled: true).hrBpm)
+    }
+
+    func test_sharedMetrics_outOfCheckRangeIsNull() {
+        let m = TeamSharedMetrics.resolve(heartRateBpm: 251, powerWatts: 3001, shareEnabled: true)
+        XCTAssertNil(m.hrBpm, "超出 DB check 送 null，避免整筆 upsert 被拒")
+        XCTAssertNil(m.powerW)
+        let edge = TeamSharedMetrics.resolve(heartRateBpm: 250, powerWatts: 3000, shareEnabled: true)
+        XCTAssertEqual(edge, TeamSharedMetrics(hrBpm: 250, powerW: 3000))
+        XCTAssertNil(TeamSharedMetrics.resolve(heartRateBpm: nil, powerWatts: -1, shareEnabled: true).powerW)
+    }
+
+    func test_teamPosition_encodesMetricsKeysWithExplicitNull() throws {
+        let p = TeamPosition(teamId: "T1", deviceId: "D1", nickname: "小明", lat: 25, lng: 121,
+                             updatedAt: t0, hrBpm: nil, powerW: 0)
+        let obj = try JSONSerialization.jsonObject(with: JSONEncoder().encode(p)) as! [String: Any]
+        XCTAssertTrue(obj.keys.contains("hr_bpm"))
+        XCTAssertTrue(obj["hr_bpm"] is NSNull, "無資料送 null（覆寫伺服器舊值）")
+        XCTAssertEqual(obj["power_w"] as? Int, 0)
+
+        let q = TeamPosition(teamId: "T1", deviceId: "D1", nickname: "小明", lat: 25, lng: 121,
+                             hrBpm: 0, powerW: 5000)
+        let obj2 = try JSONSerialization.jsonObject(with: JSONEncoder().encode(q)) as! [String: Any]
+        XCTAssertTrue(obj2["hr_bpm"] is NSNull, "編碼端再保險：心率 0 送 null")
+        XCTAssertTrue(obj2["power_w"] is NSNull, "編碼端再保險：超出範圍送 null")
+    }
+
+    func test_teamPosition_legacyPayloadOmitsMetricsKeys() throws {
+        let p = TeamPosition(teamId: "T1", deviceId: "D1", nickname: "小明", lat: 25, lng: 121,
+                             speedKmh: 20, heading: 90, updatedAt: t0, hrBpm: 150, powerW: 220)
+        let obj = try JSONSerialization.jsonObject(with: JSONEncoder().encode(p.legacyPayload)) as! [String: Any]
+        XCTAssertNil(obj["hr_bpm"], "降級 payload 不可含新欄位 key（連 null 都不行）")
+        XCTAssertNil(obj["power_w"])
+        XCTAssertFalse(obj.keys.contains("hr_bpm"))
+        XCTAssertFalse(obj.keys.contains("power_w"))
+        XCTAssertEqual(Set(obj.keys), ["team_id", "device_id", "nickname", "lat", "lng",
+                                       "speed_kmh", "heading", "updated_at"], "與舊版 payload 欄位完全相同")
+    }
+
+    func test_teamPosition_decodesLegacyAndMalformedMetricsWithoutThrowing() throws {
+        let rows = try JSONDecoder().decode([TeamPosition].self, from: Data("""
+        [{"team_id":"T","device_id":"A","nickname":"舊版","lat":25,"lng":121},
+         {"team_id":"T","device_id":"B","nickname":"空值","lat":25,"lng":121,"hr_bpm":null,"power_w":null},
+         {"team_id":"T","device_id":"C","nickname":"新版","lat":25,"lng":121,"hr_bpm":148,"power_w":0},
+         {"team_id":"T","device_id":"D","nickname":"字串","lat":25,"lng":121,"hr_bpm":"150","power_w":"210.4"},
+         {"team_id":"T","device_id":"E","nickname":"亂碼","lat":25,"lng":121,"hr_bpm":{"x":1},"power_w":true}]
+        """.utf8))
+        XCTAssertEqual(rows.count, 5, "任何新欄位格式問題都不能讓整列解碼失敗")
+        XCTAssertNil(rows[0].hrBpm); XCTAssertNil(rows[0].powerW)
+        XCTAssertNil(rows[1].hrBpm); XCTAssertNil(rows[1].powerW)
+        XCTAssertEqual(rows[2].hrBpm, 148); XCTAssertEqual(rows[2].powerW, 0)
+        XCTAssertEqual(rows[3].hrBpm, 150); XCTAssertEqual(rows[3].powerW, 210)
+        XCTAssertNil(rows[4].hrBpm, "物件型別 → nil")
+        XCTAssertNil(rows[4].powerW, "JSON true 不可被當成 1 W")
+    }
+
+    func test_teamPosition_decodesOutOfRangeAndBooleanMetricsAsNil() throws {
+        let rows = try JSONDecoder().decode([TeamPosition].self, from: Data("""
+        [{"team_id":"T","device_id":"A","nickname":"超範圍","lat":25,"lng":121,"hr_bpm":0,"power_w":5000},
+         {"team_id":"T","device_id":"B","nickname":"負值","lat":25,"lng":121,"hr_bpm":-3,"power_w":-1},
+         {"team_id":"T","device_id":"C","nickname":"上限外","lat":25,"lng":121,"hr_bpm":251,"power_w":3001},
+         {"team_id":"T","device_id":"D","nickname":"布林","lat":25,"lng":121,"hr_bpm":true,"power_w":false},
+         {"team_id":"T","device_id":"E","nickname":"邊界","lat":25,"lng":121,"hr_bpm":250,"power_w":0}]
+        """.utf8))
+        XCTAssertEqual(rows.count, 5)
+        XCTAssertNil(rows[0].hrBpm, "hr_bpm 0 = 無資料")
+        XCTAssertNil(rows[0].powerW, "power_w 5000 超出 0–3000")
+        XCTAssertNil(rows[1].hrBpm); XCTAssertNil(rows[1].powerW)
+        XCTAssertNil(rows[2].hrBpm); XCTAssertNil(rows[2].powerW)
+        XCTAssertNil(rows[3].hrBpm, "true 不可冒充 1 bpm")
+        XCTAssertNil(rows[3].powerW, "false 不可冒充 0 W")
+        XCTAssertEqual(rows[4].hrBpm, 250); XCTAssertEqual(rows[4].powerW, 0, "數字 0 W 仍是真值")
+    }
+
+    func test_realtimeParser_includesMetricsAndToleratesMissing() {
+        let withMetrics = """
+        {"topic":"x","event":"postgres_changes","payload":{"data":{"eventType":"UPDATE",
+         "record":{"team_id":"T1","device_id":"D1","nickname":"阿明","lat":25.0,"lng":121.5,
+                   "hr_bpm":162,"power_w":285,"updated_at":"2026-12-24T10:00:00Z"}}}}
+        """
+        let p = TeamRealtimeMessageParser.parse(Data(withMetrics.utf8))
+        XCTAssertEqual(p?.hrBpm, 162)
+        XCTAssertEqual(p?.powerW, 285)
+        // 既有（舊 schema）訊息仍可解析，數值為 nil
+        let legacy = TeamRealtimeMessageParser.parse(Data(realtimeUpdateNew.utf8))
+        XCTAssertEqual(legacy?.deviceId, "D9")
+        XCTAssertNil(legacy?.hrBpm)
+        XCTAssertNil(legacy?.powerW)
+    }
+
+    // MARK: - 心率 / 功率分享：提前送
+
+    func test_earlySend_heartRateThreshold() {
+        let last = TeamSharedMetrics(hrBpm: 140, powerW: nil)
+        let at = t0
+        XCTAssertFalse(TeamMetricsEarlySend.shouldSendEarly(lastSent: last, lastSentAt: at,
+                       current: TeamSharedMetrics(hrBpm: 149, powerW: nil), now: t0.addingTimeInterval(3)), "差 9 不送")
+        XCTAssertTrue(TeamMetricsEarlySend.shouldSendEarly(lastSent: last, lastSentAt: at,
+                      current: TeamSharedMetrics(hrBpm: 150, powerW: nil), now: t0.addingTimeInterval(3)), "差 10 送")
+        XCTAssertTrue(TeamMetricsEarlySend.shouldSendEarly(lastSent: last, lastSentAt: at,
+                      current: TeamSharedMetrics(hrBpm: 130, powerW: nil), now: t0.addingTimeInterval(3)), "下降也算")
+    }
+
+    func test_earlySend_powerThreshold() {
+        let last = TeamSharedMetrics(hrBpm: nil, powerW: 200)
+        XCTAssertFalse(TeamMetricsEarlySend.shouldSendEarly(lastSent: last, lastSentAt: t0,
+                       current: TeamSharedMetrics(hrBpm: nil, powerW: 249), now: t0.addingTimeInterval(5)))
+        XCTAssertTrue(TeamMetricsEarlySend.shouldSendEarly(lastSent: last, lastSentAt: t0,
+                      current: TeamSharedMetrics(hrBpm: nil, powerW: 250), now: t0.addingTimeInterval(5)))
+        XCTAssertTrue(TeamMetricsEarlySend.shouldSendEarly(lastSent: last, lastSentAt: t0,
+                      current: TeamSharedMetrics(hrBpm: nil, powerW: 0), now: t0.addingTimeInterval(5)),
+                      "200 → 0 W（停止踩踏）")
+    }
+
+    func test_earlySend_twoSecondFloor() {
+        let last = TeamSharedMetrics(hrBpm: 120, powerW: nil)
+        let cur = TeamSharedMetrics(hrBpm: 170, powerW: nil)
+        XCTAssertFalse(TeamMetricsEarlySend.shouldSendEarly(lastSent: last, lastSentAt: t0, current: cur,
+                                                            now: t0.addingTimeInterval(1.9)))
+        XCTAssertTrue(TeamMetricsEarlySend.shouldSendEarly(lastSent: last, lastSentAt: t0, current: cur,
+                                                           now: t0.addingTimeInterval(2)))
+        XCTAssertFalse(TeamMetricsEarlySend.shouldSendEarly(lastSent: last, lastSentAt: t0, current: cur,
+                                                            now: t0.addingTimeInterval(-10)), "時鐘倒退不提前送")
+    }
+
+    func test_earlySend_nullTransitionsCountAsChange() {
+        let now = t0.addingTimeInterval(3)
+        XCTAssertTrue(TeamMetricsEarlySend.shouldSendEarly(lastSent: .empty, lastSentAt: t0,
+                      current: TeamSharedMetrics(hrBpm: 120, powerW: nil), now: now), "null → 有值")
+        XCTAssertTrue(TeamMetricsEarlySend.shouldSendEarly(lastSent: TeamSharedMetrics(hrBpm: 120, powerW: 0),
+                      lastSentAt: t0, current: TeamSharedMetrics(hrBpm: 120, powerW: nil), now: now), "有值 → null（功率計斷線）")
+        XCTAssertFalse(TeamMetricsEarlySend.shouldSendEarly(lastSent: .empty, lastSentAt: t0,
+                       current: .empty, now: now), "null → null 不算")
+        XCTAssertFalse(TeamMetricsEarlySend.shouldSendEarly(lastSent: nil, lastSentAt: nil,
+                       current: TeamSharedMetrics(hrBpm: 120, powerW: nil), now: now), "從未送出交給一般節流")
+    }
+
+    func test_uploadDecision_privacyClearBypassesThrottleAndFloor() {
+        let last = (coord: taipei101, at: t0)
+        let r = TeamPositionUploadDecision.decide(
+            fromNewLocation: false, lastUpload: last, fixCoord: taipei101, fixAt: t0,
+            speedKmh: 0, now: t0.addingTimeInterval(0.5), maxFixAge: 120,
+            lastSentMetrics: TeamSharedMetrics(hrBpm: 150, powerW: nil), currentMetrics: .empty,
+            pendingMetricsClear: true)
+        XCTAssertEqual(r, .privacyClear)
+        let invalid = TeamPositionUploadDecision.decide(
+            fromNewLocation: false, lastUpload: last, fixCoord: TeamCoordinate(lat: 0, lng: 0), fixAt: t0,
+            speedKmh: nil, now: t0, maxFixAge: 120, lastSentMetrics: nil, currentMetrics: .empty,
+            pendingMetricsClear: true)
+        XCTAssertNil(invalid, "沒有合法位置就不送（等定位）")
+    }
+
+    func test_uploadDecision_regularThrottleUnchangedAndEarlySendWhileStopped() {
+        let last = (coord: taipei101, at: t0)
+        let same = TeamSharedMetrics(hrBpm: 140, powerW: nil)
+        // 停車、數值沒變：維持「停車不送」
+        XCTAssertNil(TeamPositionUploadDecision.decide(
+            fromNewLocation: true, lastUpload: last, fixCoord: taipei101, fixAt: t0.addingTimeInterval(10),
+            speedKmh: 0, now: t0.addingTimeInterval(10), maxFixAge: 120,
+            lastSentMetrics: same, currentMetrics: same, pendingMetricsClear: false))
+        // 停車但心率 +12：提前送
+        XCTAssertEqual(TeamPositionUploadDecision.decide(
+            fromNewLocation: false, lastUpload: last, fixCoord: taipei101, fixAt: t0,
+            speedKmh: 0, now: t0.addingTimeInterval(3), maxFixAge: 120,
+            lastSentMetrics: same, currentMetrics: TeamSharedMetrics(hrBpm: 152, powerW: nil),
+            pendingMetricsClear: false), .metricsChanged)
+        // tick 觸發但最後定位過舊：不送
+        XCTAssertNil(TeamPositionUploadDecision.decide(
+            fromNewLocation: false, lastUpload: last, fixCoord: taipei101, fixAt: t0,
+            speedKmh: 0, now: t0.addingTimeInterval(121), maxFixAge: 120,
+            lastSentMetrics: same, currentMetrics: TeamSharedMetrics(hrBpm: 152, powerW: nil),
+            pendingMetricsClear: false))
+        // 首筆：一般節流必送
+        XCTAssertEqual(TeamPositionUploadDecision.decide(
+            fromNewLocation: true, lastUpload: nil, fixCoord: taipei101, fixAt: t0,
+            speedKmh: 10, now: t0, maxFixAge: 120,
+            lastSentMetrics: nil, currentMetrics: same, pendingMetricsClear: false), .regular)
+    }
+
+    // MARK: - 心率 / 功率分享：過期判定
+
+    func test_freshness_staleBoundaryIsStrictlyOver30Seconds() {
+        XCTAssertFalse(TeamMetricsFreshness.isStale(updatedAt: t0, now: t0.addingTimeInterval(30)), "恰 30 秒仍新鮮")
+        XCTAssertTrue(TeamMetricsFreshness.isStale(updatedAt: t0, now: t0.addingTimeInterval(30.001)))
+        XCTAssertFalse(TeamMetricsFreshness.isStale(updatedAt: t0, now: t0.addingTimeInterval(-5)), "對方時鐘較快：不算過期")
+        XCTAssertTrue(TeamMetricsFreshness.isStale(updatedAt: nil, now: t0), "無時間戳視為過期")
+    }
+
+    func test_freshness_ageAndValueTexts() {
+        XCTAssertEqual(TeamMetricsFreshness.ageText(updatedAt: t0, now: t0.addingTimeInterval(45)), "45 秒前")
+        XCTAssertEqual(TeamMetricsFreshness.ageText(updatedAt: t0, now: t0.addingTimeInterval(125)), "2 分鐘前")
+        XCTAssertEqual(TeamMetricsFreshness.ageText(updatedAt: t0, now: t0.addingTimeInterval(-3)), "0 秒前")
+        XCTAssertNil(TeamMetricsFreshness.ageText(updatedAt: nil, now: t0))
+        XCTAssertEqual(TeamMetricsFreshness.heartRateText(nil), "—")
+        XCTAssertEqual(TeamMetricsFreshness.powerText(nil), "—")
+        XCTAssertEqual(TeamMetricsFreshness.powerText(0), "0 W")
+        XCTAssertEqual(TeamMetricsFreshness.heartRateText(142), "142")
+    }
+
+    // MARK: - 心率 / 功率分享：未 migration 降級
+
+    func test_supabaseError_missingPositionMetricsColumnDetection() {
+        let pgrst = #"{"code":"PGRST204","details":null,"hint":null,"message":"Could not find the 'hr_bpm' column of 'positions' in the schema cache"}"#
+        let undefined = #"{"code":"42703","details":null,"hint":null,"message":"column \"power_w\" of relation \"positions\" does not exist"}"#
+        let cacheOnly = #"{"code":"PGRST204","message":"Could not find a column in the schema cache"}"#
+        XCTAssertTrue(TeamSupabaseError.http(status: 400, body: pgrst).isMissingPositionMetricsColumn)
+        XCTAssertTrue(TeamSupabaseError.http(status: 400, body: undefined).isMissingPositionMetricsColumn)
+        XCTAssertTrue(TeamSupabaseError.http(status: 400, body: cacheOnly).isMissingPositionMetricsColumn)
+        XCTAssertTrue(TeamSupabaseError.http(status: 400, body: #"column "hr_bpm" does not exist"#).isMissingPositionMetricsColumn,
+                      "無錯誤碼但訊息明確")
+    }
+
+    func test_supabaseError_missingPositionMetricsColumn_rejectsOtherErrors() {
+        let check = #"{"code":"23514","message":"new row for relation \"positions\" violates check constraint \"positions_hr_bpm_check\""}"#
+        XCTAssertFalse(TeamSupabaseError.http(status: 400, body: check).isMissingPositionMetricsColumn,
+                       "check constraint 違規不是缺欄位，降級無法修復")
+        XCTAssertFalse(TeamSupabaseError.http(status: 400, body: "invalid input syntax").isMissingPositionMetricsColumn)
+        XCTAssertFalse(TeamSupabaseError.http(status: 500, body: #"{"code":"42703","message":"hr_bpm"}"#).isMissingPositionMetricsColumn)
+        XCTAssertFalse(TeamSupabaseError.http(status: 401, body: "").isMissingPositionMetricsColumn)
+        XCTAssertFalse(TeamSupabaseError.network("offline").isMissingPositionMetricsColumn)
+        XCTAssertFalse(TeamSupabaseError.decode("x").isMissingPositionMetricsColumn)
+    }
+
+    func test_supabaseError_missingPositionMetricsColumn_rejectsOtherNamedColumns() {
+        let speed = #"{"code":"PGRST204","details":null,"hint":null,"message":"Could not find the 'speed_kmh' column of 'positions' in the schema cache"}"#
+        XCTAssertFalse(TeamSupabaseError.http(status: 400, body: speed).isMissingPositionMetricsColumn,
+                       "點名其他欄位的 schema cache 錯誤：降級 payload 仍含該欄位，不可判定為缺 hr_bpm / power_w")
+        let heading = #"{"code":"42703","message":"column \"heading\" of relation \"positions\" does not exist"}"#
+        XCTAssertFalse(TeamSupabaseError.http(status: 400, body: heading).isMissingPositionMetricsColumn)
+        XCTAssertFalse(TeamSupabaseError.http(status: 400, body: speed).namesPositionMetricsColumn)
+        let hr = #"{"code":"PGRST204","message":"Could not find the 'hr_bpm' column of 'positions' in the schema cache"}"#
+        XCTAssertTrue(TeamSupabaseError.http(status: 400, body: hr).namesPositionMetricsColumn)
+        XCTAssertEqual(TeamSupabaseError.namedColumns(in: speed.lowercased()), ["speed_kmh"])
+        XCTAssertEqual(TeamSupabaseError.namedColumns(in: heading.lowercased()), ["heading"])
+        XCTAssertEqual(TeamSupabaseError.namedColumns(in: "could not find a column in the schema cache"), [])
+    }
+
+    // MARK: - 心率 / 功率分享：隱私開關
+
+    @MainActor
+    func test_controller_shareMetricsDefaultsOnAndPersists() {
+        let d = makeDefaults()
+        let c1 = TeamTrackingController(defaults: d)
+        XCTAssertTrue(c1.shareMetrics, "預設分享")
+        XCTAssertFalse(c1.metricsServerUnsupported)
+        XCTAssertEqual(c1.selfMetricsState, .notSentYet)
+        c1.shareMetrics = false
+        XCTAssertEqual(d.object(forKey: TeamTrackingController.shareMetricsKey) as? Bool, false)
+        XCTAssertEqual(c1.selfMetricsState, .disabledByUser)
+        let c2 = TeamTrackingController(defaults: d)
+        XCTAssertFalse(c2.shareMetrics, "重開 App 沿用關閉設定")
+        c2.shareMetrics = true
+        XCTAssertTrue(TeamTrackingController(defaults: d).shareMetrics)
+    }
+}
+
+// MARK: - 心率 / 功率未 migration 降級：以 URLProtocol stub 實測上傳流程
+
+/// 依序回應預先排好的 stub，並記錄每個請求（含 body）。佇列用完時回網路錯誤，讓「多送的請求」在計數斷言上現形。
+final class TeamStubURLProtocol: URLProtocol {
+    struct Stub {
+        var status: Int = 201
+        var body: String = ""
+        var networkError: URLError.Code? = nil
+    }
+
+    private static let lock = NSLock()
+    private static var queue: [Stub] = []
+    private static var recorded: [(request: URLRequest, body: Data)] = []
+    /// 收到第 n 個請求（0 起算）時、回應之前呼叫（測取消用）
+    private static var hook: ((Int) -> Void)?
+
+    static func reset(_ stubs: [Stub] = [], onRequest: ((Int) -> Void)? = nil) {
+        lock.lock(); defer { lock.unlock() }
+        queue = stubs
+        recorded = []
+        hook = onRequest
+    }
+
+    static var requests: [(request: URLRequest, body: Data)] {
+        lock.lock(); defer { lock.unlock() }
+        return recorded
+    }
+
+    static func makeSession() -> URLSession {
+        let cfg = URLSessionConfiguration.ephemeral
+        cfg.protocolClasses = [TeamStubURLProtocol.self]
+        return URLSession(configuration: cfg)
+    }
+
+    override class func canInit(with request: URLRequest) -> Bool { true }
+    override class func canonicalRequest(for request: URLRequest) -> URLRequest { request }
+
+    override func startLoading() {
+        let body = Self.bodyData(of: request)
+        Self.lock.lock()
+        let index = Self.recorded.count
+        Self.recorded.append((request, body))
+        let stub: Stub? = Self.queue.isEmpty ? nil : Self.queue.removeFirst()
+        let onRequest = Self.hook
+        Self.lock.unlock()
+        onRequest?(index)
+
+        guard let stub else {
+            client?.urlProtocol(self, didFailWithError: URLError(.cannotConnectToHost))
+            return
+        }
+        if let code = stub.networkError {
+            client?.urlProtocol(self, didFailWithError: URLError(code))
+            return
+        }
+        let response = HTTPURLResponse(url: request.url!, statusCode: stub.status, httpVersion: "HTTP/1.1",
+                                       headerFields: ["Content-Type": "application/json"])!
+        client?.urlProtocol(self, didReceive: response, cacheStoragePolicy: .notAllowed)
+        client?.urlProtocol(self, didLoad: Data(stub.body.utf8))
+        client?.urlProtocolDidFinishLoading(self)
+    }
+
+    override func stopLoading() {}
+
+    /// URLSession 交給 URLProtocol 時 httpBody 常轉成 stream
+    private static func bodyData(of request: URLRequest) -> Data {
+        if let b = request.httpBody { return b }
+        guard let stream = request.httpBodyStream else { return Data() }
+        stream.open()
+        defer { stream.close() }
+        var data = Data()
+        var buffer = [UInt8](repeating: 0, count: 4096)
+        while stream.hasBytesAvailable {
+            let n = stream.read(&buffer, maxLength: buffer.count)
+            if n <= 0 { break }
+            data.append(buffer, count: n)
+        }
+        return data
+    }
+}
+
+final class TeamPositionDegradeTests: XCTestCase {
+
+    private let taipei101 = TeamCoordinate(lat: 25.0340, lng: 121.5645)
+    private let taipeiMainStation = TeamCoordinate(lat: 25.0478, lng: 121.5170)
+    private let config = TeamSupabaseConfig.make(url: "https://stub.supabase.co",
+                                                 anonKey: "sb_publishable_unit_test_key_000000")!
+
+    private let missingHR = TeamStubURLProtocol.Stub(
+        status: 400,
+        body: #"{"code":"PGRST204","details":null,"hint":null,"message":"Could not find the 'hr_bpm' column of 'positions' in the schema cache"}"#)
+    private let missingUnnamed = TeamStubURLProtocol.Stub(
+        status: 400, body: #"{"code":"PGRST204","message":"Could not find a column in the schema cache"}"#)
+    private let missingSpeed = TeamStubURLProtocol.Stub(
+        status: 400,
+        body: #"{"code":"PGRST204","message":"Could not find the 'speed_kmh' column of 'positions' in the schema cache"}"#)
+    private let ok = TeamStubURLProtocol.Stub(status: 201)
+    private let offline = TeamStubURLProtocol.Stub(networkError: .notConnectedToInternet)
+
+    override func setUp() {
+        super.setUp()
+        TeamStubURLProtocol.reset()
+    }
+
+    override func tearDown() {
+        TeamStubURLProtocol.reset()
+        super.tearDown()
+    }
+
+    private func makeDefaults() -> UserDefaults {
+        let name = "TeamPositionDegradeTests-\(UUID().uuidString)"
+        let d = UserDefaults(suiteName: name)!
+        d.removePersistentDomain(forName: name)
+        return d
+    }
+
+    private func position(hr: Int? = 150, power: Int? = 220) -> TeamPosition {
+        TeamPosition(teamId: "T1", deviceId: "D1", nickname: "小明", lat: taipei101.lat, lng: taipei101.lng,
+                     speedKmh: 12, heading: 90, updatedAt: Date(), hrBpm: hr, powerW: power)
+    }
+
+    private func json(_ data: Data) -> [String: Any] {
+        ((try? JSONSerialization.jsonObject(with: data)) as? [String: Any]) ?? [:]
+    }
+
+    private func assertLegacyBody(_ data: Data, file: StaticString = #filePath, line: UInt = #line) {
+        let keys = Set(json(data).keys)
+        XCTAssertFalse(keys.isEmpty, "body 應為 JSON 物件", file: file, line: line)
+        XCTAssertFalse(keys.contains("hr_bpm"), "降級 payload 不可含 hr_bpm", file: file, line: line)
+        XCTAssertFalse(keys.contains("power_w"), "降級 payload 不可含 power_w", file: file, line: line)
+        XCTAssertTrue(keys.contains("lat") && keys.contains("lng"), "位置照送", file: file, line: line)
+    }
+
+    // MARK: TeamPositionUploader（真實 TeamSupabaseClient + stub session）
+
+    func test_uploader_missingColumn_resendsLegacyOnceAndSucceeds() async throws {
+        TeamStubURLProtocol.reset([missingHR, ok])
+        let client = TeamSupabaseClient(config: config, session: TeamStubURLProtocol.makeSession())
+        let outcome = try await TeamPositionUploader.upload(position(), includeMetrics: true, client: client)
+        XCTAssertEqual(outcome, TeamPositionUploader.Outcome(includedMetrics: false, detectedServerUnsupported: true))
+
+        let reqs = TeamStubURLProtocol.requests
+        XCTAssertEqual(reqs.count, 2, "失敗一次 → 立即重送一次")
+        for r in reqs {
+            XCTAssertEqual(r.request.httpMethod, "POST")
+            XCTAssertEqual(r.request.url?.path, "/rest/v1/positions")
+        }
+        XCTAssertEqual(json(reqs[0].body)["hr_bpm"] as? Int, 150, "第一次帶新欄位")
+        assertLegacyBody(reqs[1].body)
+    }
+
+    func test_uploader_resendAlsoFails_throwsWithoutFurtherRetry() async {
+        TeamStubURLProtocol.reset([missingHR, offline, ok, ok])
+        let client = TeamSupabaseClient(config: config, session: TeamStubURLProtocol.makeSession())
+        do {
+            _ = try await TeamPositionUploader.upload(position(), includeMetrics: true, client: client)
+            XCTFail("重送失敗應拋錯")
+        } catch let e as TeamPositionUploader.DegradedResendError {
+            XCTAssertTrue(e.serverUnsupportedConfirmed, "第一次錯誤已點名 hr_bpm：即使重送斷網仍確認降級")
+            if case .network(_)? = e.underlying as? TeamSupabaseError {} else {
+                XCTFail("重送錯誤應為網路錯誤：\(e.underlying)")
+            }
+        } catch {
+            XCTFail("非預期錯誤：\(error)")
+        }
+        XCTAssertEqual(TeamStubURLProtocol.requests.count, 2, "只重送一次，不無限重試")
+    }
+
+    func test_uploader_unnamedSchemaCacheThenResendFails_isNotConfirmed() async {
+        TeamStubURLProtocol.reset([missingUnnamed, offline])
+        let client = TeamSupabaseClient(config: config, session: TeamStubURLProtocol.makeSession())
+        do {
+            _ = try await TeamPositionUploader.upload(position(), includeMetrics: true, client: client)
+            XCTFail("重送失敗應拋錯")
+        } catch let e as TeamPositionUploader.DegradedResendError {
+            XCTAssertFalse(e.serverUnsupportedConfirmed, "未點名欄位且重送未成功：不可鎖死降級")
+        } catch {
+            XCTFail("非預期錯誤：\(error)")
+        }
+        XCTAssertEqual(TeamStubURLProtocol.requests.count, 2)
+    }
+
+    func test_uploader_otherColumnMissing_doesNotResend() async {
+        TeamStubURLProtocol.reset([missingSpeed, ok])
+        let client = TeamSupabaseClient(config: config, session: TeamStubURLProtocol.makeSession())
+        do {
+            _ = try await TeamPositionUploader.upload(position(), includeMetrics: true, client: client)
+            XCTFail("應拋出原始錯誤")
+        } catch let e as TeamSupabaseError {
+            XCTAssertEqual(e, TeamSupabaseError.http(status: 400, body: missingSpeed.body))
+        } catch {
+            XCTFail("非預期錯誤：\(error)")
+        }
+        XCTAssertEqual(TeamStubURLProtocol.requests.count, 1, "缺的是其他欄位：降級救不了，不重送")
+    }
+
+    func test_uploader_legacyMode_sendsSingleLegacyRequest() async throws {
+        TeamStubURLProtocol.reset([ok])
+        let client = TeamSupabaseClient(config: config, session: TeamStubURLProtocol.makeSession())
+        let outcome = try await TeamPositionUploader.upload(position(), includeMetrics: false, client: client)
+        XCTAssertEqual(outcome, TeamPositionUploader.Outcome(includedMetrics: false, detectedServerUnsupported: false))
+        XCTAssertEqual(TeamStubURLProtocol.requests.count, 1)
+        assertLegacyBody(TeamStubURLProtocol.requests[0].body)
+    }
+
+    /// 第一個請求送出、回應 400 之前取消（模擬停止共享 / 離隊）：不可再送降級重送
+    @MainActor
+    func test_uploader_cancelledDuringFirstRequest_doesNotResend() async {
+        final class Box: @unchecked Sendable { var task: Task<Error?, Never>? }
+        let box = Box()
+        TeamStubURLProtocol.reset([missingHR, ok], onRequest: { index in
+            if index == 0 { box.task?.cancel() }
+        })
+        let client = TeamSupabaseClient(config: config, session: TeamStubURLProtocol.makeSession())
+        let p = position()
+        // @MainActor：Task 本體要等本函式 await 才開始，box.task 一定先賦值
+        box.task = Task { () -> Error? in
+            do {
+                _ = try await TeamPositionUploader.upload(p, includeMetrics: true, client: client)
+                return nil
+            } catch {
+                return error
+            }
+        }
+        let error = await box.task?.value
+        XCTAssertTrue(error is CancellationError, "取消一律拋 CancellationError，實際：\(String(describing: error))")
+        XCTAssertEqual(TeamStubURLProtocol.requests.count, 1, "取消後不可再送降級重送")
+    }
+
+    // MARK: 控制器（真實上傳路徑，跳過 BLE / Realtime / 定位）
+
+    @MainActor
+    private func makeSharingController() -> TeamTrackingController {
+        let c = TeamTrackingController(defaults: makeDefaults())
+        c.metricsProvider = { TeamSensorReading(heartRateBpm: 150, powerWatts: 220) }
+        c.enterSharingForTesting(teamId: "T1", config: config, session: TeamStubURLProtocol.makeSession())
+        return c
+    }
+
+    @MainActor
+    func test_controller_successfulUpload_showsOnlyConfirmedMetrics() async {
+        TeamStubURLProtocol.reset([ok])
+        let c = makeSharingController()
+        c.feedLocationForTesting(taipei101, speedKmh: 10)
+        XCTAssertTrue(c.isUploadInFlightForTesting)
+        XCTAssertNotNil(c.positions[c.deviceId], "位置樂觀更新")
+        XCTAssertNil(c.positions[c.deviceId]?.hrBpm, "未確認的心率不可先寫入")
+        XCTAssertNil(c.positions[c.deviceId]?.powerW)
+        await c.waitForUploadsForTesting()
+        XCTAssertEqual(TeamStubURLProtocol.requests.count, 1)
+        XCTAssertEqual(c.positions[c.deviceId]?.hrBpm, 150, "成功後才換成送出的值")
+        XCTAssertEqual(c.positions[c.deviceId]?.powerW, 220)
+        XCTAssertEqual(c.lastSentMetrics, TeamSharedMetrics(hrBpm: 150, powerW: 220))
+    }
+
+    @MainActor
+    func test_controller_firstMissingColumn_degradesThenSendsLegacyDirectly() async {
+        TeamStubURLProtocol.reset([missingHR, ok, ok])
+        let c = makeSharingController()
+        c.feedLocationForTesting(taipei101, speedKmh: 10)
+        await c.waitForUploadsForTesting()
+
+        var reqs = TeamStubURLProtocol.requests
+        XCTAssertEqual(reqs.count, 2, "400 → 立即以舊 payload 重送")
+        XCTAssertTrue(json(reqs[0].body).keys.contains("hr_bpm"))
+        assertLegacyBody(reqs[1].body)
+        XCTAssertTrue(c.metricsServerUnsupported, "重送成功後記住降級")
+        XCTAssertEqual(c.selfMetricsState, .serverUnsupported)
+        XCTAssertNil(c.positions[c.deviceId]?.hrBpm, "降級後自己不顯示伺服器沒有的數值")
+        XCTAssertNil(c.positions[c.deviceId]?.powerW)
+        XCTAssertEqual(c.statusMessage, TeamTrackingController.metricsUnsupportedMessage)
+
+        // 之後的上傳：直接送舊 payload，不再先失敗一次
+        c.resetUploadThrottleForTesting()
+        c.feedLocationForTesting(taipeiMainStation, speedKmh: 10)
+        await c.waitForUploadsForTesting()
+        reqs = TeamStubURLProtocol.requests
+        XCTAssertEqual(reqs.count, 3, "只多一個請求")
+        assertLegacyBody(reqs[2].body)
+    }
+
+    @MainActor
+    func test_controller_degradedResendFails_noRetryLoopAndNoStaleBadge() async {
+        TeamStubURLProtocol.reset([missingHR, offline, ok, ok])
+        let c = makeSharingController()
+        c.feedLocationForTesting(taipei101, speedKmh: 10)
+        await c.waitForUploadsForTesting()
+
+        XCTAssertEqual(TeamStubURLProtocol.requests.count, 2, "重送失敗不再重試")
+        XCTAssertFalse(c.isUploadInFlightForTesting)
+        XCTAssertTrue(c.metricsServerUnsupported, "第一次錯誤明確點名 hr_bpm：重送斷網仍記住降級")
+        XCTAssertNil(c.positions[c.deviceId]?.hrBpm, "失敗時不可殘留未確認的心率徽章")
+        XCTAssertNil(c.positions[c.deviceId]?.powerW)
+        XCTAssertNil(c.lastSentAt, "沒有成功送出")
+        XCTAssertTrue(c.statusMessage?.contains("位置上傳失敗") == true)
+
+        // 失敗退避期間：新定位不送
+        c.feedLocationForTesting(taipeiMainStation, speedKmh: 10)
+        XCTAssertFalse(c.isUploadInFlightForTesting, "退避期間不重試")
+        await c.waitForUploadsForTesting()
+        XCTAssertEqual(TeamStubURLProtocol.requests.count, 2)
+    }
+
+    @MainActor
+    func test_controller_unnamedSchemaCacheResendFails_doesNotLockDegrade() async {
+        TeamStubURLProtocol.reset([missingUnnamed, offline])
+        let c = makeSharingController()
+        c.feedLocationForTesting(taipei101, speedKmh: 10)
+        await c.waitForUploadsForTesting()
+        XCTAssertEqual(TeamStubURLProtocol.requests.count, 2)
+        XCTAssertFalse(c.metricsServerUnsupported, "重送未成功且訊息未點名：不可鎖死降級")
+        XCTAssertNil(c.positions[c.deviceId]?.hrBpm)
+    }
+
+    @MainActor
+    func test_controller_afterDegrade_privacyOffSendsNoClearRequest() async {
+        TeamStubURLProtocol.reset([missingHR, ok])
+        let c = makeSharingController()
+        c.feedLocationForTesting(taipei101, speedKmh: 10)
+        await c.waitForUploadsForTesting()
+        XCTAssertTrue(c.metricsServerUnsupported)
+        XCTAssertEqual(TeamStubURLProtocol.requests.count, 2)
+
+        c.shareMetrics = false
+        XCTAssertFalse(c.isUploadInFlightForTesting, "伺服器沒有這兩欄：不為清除發請求")
+        await c.waitForUploadsForTesting()
+        XCTAssertEqual(TeamStubURLProtocol.requests.count, 2)
+    }
+
+    @MainActor
+    func test_controller_privacyOffDuringUpload_sendsClearRightAfter() async {
+        TeamStubURLProtocol.reset([ok, ok])
+        let c = makeSharingController()
+        c.feedLocationForTesting(taipei101, speedKmh: 10)
+        XCTAssertTrue(c.isUploadInFlightForTesting)
+        c.shareMetrics = false  // 上傳中關閉：當下不能送，需在上一筆結束後立即補送
+        await c.waitForUploadsForTesting()
+
+        let reqs = TeamStubURLProtocol.requests
+        XCTAssertEqual(reqs.count, 2, "上一筆結束後立即補送清除（不等 tick）")
+        XCTAssertEqual(json(reqs[0].body)["hr_bpm"] as? Int, 150, "第一筆是關閉前組成的")
+        let clear = json(reqs[1].body)
+        XCTAssertTrue(clear["hr_bpm"] is NSNull, "清除筆送 null 覆寫舊值")
+        XCTAssertTrue(clear["power_w"] is NSNull)
+        XCTAssertEqual(c.lastSentMetrics, .empty)
+        XCTAssertEqual(c.selfMetricsState, .disabledByUser)
+        XCTAssertFalse(c.isUploadInFlightForTesting)
+    }
+
+    @MainActor
+    func test_controller_leaveTeamResetsMetricsServerUnsupported() async {
+        TeamStubURLProtocol.reset([missingHR, ok, ok, ok])  // 降級 2 筆 + 離隊 DELETE 2 筆
+        let c = makeSharingController()
+        c.feedLocationForTesting(taipei101, speedKmh: 10)
+        await c.waitForUploadsForTesting()
+        XCTAssertTrue(c.metricsServerUnsupported)
+        await c.leaveTeam()
+        XCTAssertFalse(c.isInTeam)
+        XCTAssertFalse(c.metricsServerUnsupported, "離隊後下次車隊重新嘗試帶心率 / 功率")
+        XCTAssertEqual(TeamStubURLProtocol.requests.count, 4)
+    }
 }

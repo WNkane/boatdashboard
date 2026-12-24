@@ -10,6 +10,7 @@ import CryptoKit
 // - TeamNickname        暱稱清理（1–20 字）
 // - DropDetectionEngine BLE 掉隊判定狀態機
 // - PositionUploadThrottle 位置上傳節流
+// - TeamSharedMetrics / TeamMetricsEarlySend / TeamMetricsFreshness  隊友心率 / 功率分享（payload、提前送、過期）
 // - TeamDistance        haversine 距離 / 方位 / 文字格式
 // - TeamPosition / TeamMember / TeamRecord  對齊 Supabase 欄位（snake_case）的模型
 //
@@ -299,6 +300,157 @@ enum PositionUploadThrottle {
     }
 }
 
+// MARK: - Shared Metrics（心率 / 功率）
+
+/// 感測器原始讀值（App 層注入給車隊控制器；尚未經隱私開關與範圍清理）
+struct TeamSensorReading: Equatable {
+    var heartRateBpm: Int?
+    var powerWatts: Int?
+
+    static let empty = TeamSensorReading(heartRateBpm: nil, powerWatts: nil)
+}
+
+/// 隨位置一起分享的即時數值。`nil` = 無資料（感測器未連線、資料過期或使用者關閉分享），
+/// 上傳時送 JSON null，**不可**以 0 冒充。
+///
+/// - 心率：0 或負值視為無資料（BLE 心率帶接觸不良時會回 0）；超出 DB check（0–250）送 null。
+/// - 功率：0 W 在功率計連線中是真值（滑行不踩），照送 0；負值或超出 DB check（0–3000）送 null。
+///   超出範圍一律送 null 而非截斷：違反 check constraint 會讓整筆位置 upsert 被拒（23514），不能拖垮位置共享。
+struct TeamSharedMetrics: Equatable {
+    var hrBpm: Int?
+    var powerW: Int?
+
+    static let empty = TeamSharedMetrics(hrBpm: nil, powerW: nil)
+    static let hrRange: ClosedRange<Int> = 1...250
+    static let powerRange: ClosedRange<Int> = 0...3000
+
+    init(hrBpm: Int?, powerW: Int?) {
+        self.hrBpm = hrBpm
+        self.powerW = powerW
+    }
+
+    var isEmpty: Bool { hrBpm == nil && powerW == nil }
+
+    static func sanitizedHeartRate(_ raw: Int?) -> Int? {
+        guard let raw, hrRange.contains(raw) else { return nil }
+        return raw
+    }
+
+    static func sanitizedPower(_ raw: Int?) -> Int? {
+        guard let raw, powerRange.contains(raw) else { return nil }
+        return raw
+    }
+
+    /// 組上傳值（純函式）：隱私開關關閉 → 兩者皆 null；否則各自清理。
+    static func resolve(heartRateBpm: Int?, powerWatts: Int?, shareEnabled: Bool) -> TeamSharedMetrics {
+        guard shareEnabled else { return TeamSharedMetrics.empty }
+        return TeamSharedMetrics(hrBpm: sanitizedHeartRate(heartRateBpm),
+                                 powerW: sanitizedPower(powerWatts))
+    }
+}
+
+/// 心率 / 功率變化時的「提前送」判定（純函式）。
+///
+/// 一般位置節流（`PositionUploadThrottle`）不變；本規則是額外的提前觸發：
+/// - 必須曾成功送出過（否則交給一般節流的「首筆必送」）。
+/// - 距上次「已送出」≥ 2 秒（硬下限；最壞情況每 2 秒 1 筆）。時鐘倒退視為不滿足，等一般節流重建基準。
+/// - 與上次「已送出」值比較：心率差 ≥ 10 bpm 或功率差 ≥ 50 W；null ↔ 有值也算變化（例如感測器斷線、關閉分享）。
+enum TeamMetricsEarlySend {
+    static let minInterval: TimeInterval = 2
+    static let heartRateDeltaBpm = 10
+    static let powerDeltaWatts = 50
+
+    static func hasSignificantChange(from last: TeamSharedMetrics, to current: TeamSharedMetrics) -> Bool {
+        changed(last.hrBpm, current.hrBpm, threshold: heartRateDeltaBpm)
+            || changed(last.powerW, current.powerW, threshold: powerDeltaWatts)
+    }
+
+    static func shouldSendEarly(lastSent: TeamSharedMetrics?, lastSentAt: Date?,
+                                current: TeamSharedMetrics, now: Date) -> Bool {
+        guard let lastSent, let lastSentAt else { return false }
+        let elapsed = now.timeIntervalSince(lastSentAt)
+        guard elapsed >= minInterval else { return false }
+        return hasSignificantChange(from: lastSent, to: current)
+    }
+
+    private static func changed(_ a: Int?, _ b: Int?, threshold: Int) -> Bool {
+        switch (a, b) {
+        case (nil, nil):            return false
+        case (nil, _?), (_?, nil):  return true
+        case let (x?, y?):          return abs(x - y) >= threshold
+        }
+    }
+}
+
+/// 本次為何上傳（nil = 不上傳）
+enum TeamUploadReason: Equatable {
+    /// 一般位置節流通過（新定位）
+    case regular
+    /// 心率 / 功率顯著變化提前送
+    case metricsChanged
+    /// 使用者關閉分享，送一筆 null 清除伺服器舊值（繞過節流）
+    case privacyClear
+}
+
+/// 位置上傳觸發判定（純函式；控制器在「新定位」與每 2 秒 tick 時呼叫）。依序：
+/// 1. 定位非法 → 不送。
+/// 2. 待隱私清除 → 送（繞過節流與 2 秒下限；失敗退避由呼叫端處理）。
+/// 3. 新定位且 `PositionUploadThrottle` 通過 → 送（原規則不變：5 秒 / 50 m / 停車不送 / 30 秒心跳）。
+/// 4. tick 觸發（無新定位）時，最後定位須在 `maxFixAge` 內（避免以過舊位置刷新 updated_at）。
+/// 5. `TeamMetricsEarlySend` 成立 → 提前送。停車時也允許（位置不變但數值是新資訊），上限每 2 秒 1 筆。
+enum TeamPositionUploadDecision {
+    static func decide(fromNewLocation: Bool,
+                       lastUpload: (coord: TeamCoordinate, at: Date)?,
+                       fixCoord: TeamCoordinate,
+                       fixAt: Date,
+                       speedKmh: Double?,
+                       now: Date,
+                       maxFixAge: TimeInterval,
+                       lastSentMetrics: TeamSharedMetrics?,
+                       currentMetrics: TeamSharedMetrics,
+                       pendingMetricsClear: Bool) -> TeamUploadReason? {
+        guard fixCoord.isValid else { return nil }
+        if pendingMetricsClear { return .privacyClear }
+        if fromNewLocation,
+           PositionUploadThrottle.shouldUpload(last: lastUpload, newCoord: fixCoord, now: now, speedKmh: speedKmh) {
+            return .regular
+        }
+        if !fromNewLocation {
+            let age = now.timeIntervalSince(fixAt)
+            guard age >= 0, age <= maxFixAge else { return nil }
+        }
+        if TeamMetricsEarlySend.shouldSendEarly(lastSent: lastSentMetrics, lastSentAt: lastUpload?.at,
+                                                current: currentMetrics, now: now) {
+            return .metricsChanged
+        }
+        return nil
+    }
+}
+
+/// 隊友數值新鮮度（純函式）：`updated_at` 距今 > 30 秒視為過期（UI 灰階 + 「x 秒前」）。
+/// `updated_at` 由上傳端時鐘填寫，裝置間時鐘誤差會直接反映在秒數上（未來時間視為 0 秒）。
+enum TeamMetricsFreshness {
+    static let staleAfterSeconds: TimeInterval = 30
+
+    /// 無時間戳視為過期（無從判斷新鮮度）；恰好 30 秒仍算新鮮，> 30 秒才過期。
+    static func isStale(updatedAt: Date?, now: Date) -> Bool {
+        guard let updatedAt else { return true }
+        return now.timeIntervalSince(updatedAt) > staleAfterSeconds
+    }
+
+    /// 「12 秒前」「3 分鐘前」；無時間戳回傳 nil
+    static func ageText(updatedAt: Date?, now: Date) -> String? {
+        guard let updatedAt else { return nil }
+        let s = max(0, Int(now.timeIntervalSince(updatedAt)))
+        if s < 60 { return "\(s) 秒前" }
+        return "\(s / 60) 分鐘前"
+    }
+
+    /// 「♥ 142」「⚡ 230 W」顯示文字；無資料顯示 "—"
+    static func heartRateText(_ bpm: Int?) -> String { bpm.map { "\($0)" } ?? "—" }
+    static func powerText(_ watts: Int?) -> String { watts.map { "\($0) W" } ?? "—" }
+}
+
 // MARK: - Distance
 
 /// 與隊友的直線距離描述。直線距離無法判斷沿路線誰在前 / 後，所以只給距離與方位。
@@ -432,6 +584,27 @@ extension KeyedDecodingContainer {
         return try decodeLenientDouble(forKey: key)
     }
 
+    /// 容錯整數：缺 key / null / 型別不符 / 非有限值一律回 nil，**永不 throw**
+    /// （舊資料沒有此欄位、Realtime 送字串或小數時都不能讓整列解碼失敗）。
+    func decodeLenientIntIfPresent(forKey key: Key) -> Int? {
+        guard contains(key) else { return nil }
+        if (try? decodeNil(forKey: key)) == true { return nil }
+        // JSON true / false 不可被當成 1 / 0（功率 0 W 是真值，false 冒充成 0 W 會誤導）。
+        // 數字 0 / 1 不會被 decode(Bool) 接受，此判斷只排除真正的布林值。
+        if (try? decode(Bool.self, forKey: key)) != nil { return nil }
+        if let i = try? decode(Int.self, forKey: key) { return i }
+        let d: Double?
+        if let v = try? decode(Double.self, forKey: key) {
+            d = v
+        } else if let s = try? decode(String.self, forKey: key) {
+            d = Double(s.trimmingCharacters(in: .whitespaces))
+        } else {
+            d = nil
+        }
+        guard let d, d.isFinite, abs(d) < 1_000_000 else { return nil }
+        return Int(d.rounded())
+    }
+
     func decodeDateIfPresent(forKey key: Key) -> Date? {
         guard let s = try? decodeIfPresent(String.self, forKey: key) else { return nil }
         return TeamDateCoding.parse(s)
@@ -540,6 +713,12 @@ struct TeamMember: Codable, Equatable, Identifiable {
 }
 
 /// public.positions（每人只存最新一筆，不存軌跡）
+///
+/// hr_bpm / power_w（2026-12-24 新增，nullable）：
+/// - 解碼容錯：舊資料 / 舊版 App 寫入的列 / 未套用 migration 的伺服器沒有這兩個 key → nil；
+///   型別異常（字串、小數）也只會變 nil，不會讓整列解碼失敗。
+/// - 編碼：`encode(to:)` 一律寫出兩個 key（無資料為 null，覆寫伺服器舊值）；
+///   伺服器尚未 migration 時改用 `legacyPayload`（不含兩欄）。
 struct TeamPosition: Codable, Equatable, Identifiable {
     var teamId: String
     var deviceId: String
@@ -549,9 +728,12 @@ struct TeamPosition: Codable, Equatable, Identifiable {
     var speedKmh: Double?
     var heading: Double?
     var updatedAt: Date?
+    var hrBpm: Int?
+    var powerW: Int?
 
     var id: String { deviceId }
     var coordinate: TeamCoordinate { TeamCoordinate(lat: lat, lng: lng) }
+    var metrics: TeamSharedMetrics { TeamSharedMetrics(hrBpm: hrBpm, powerW: powerW) }
 
     enum CodingKeys: String, CodingKey {
         case teamId = "team_id"
@@ -560,14 +742,24 @@ struct TeamPosition: Codable, Equatable, Identifiable {
         case speedKmh = "speed_kmh"
         case heading
         case updatedAt = "updated_at"
+        case hrBpm = "hr_bpm"
+        case powerW = "power_w"
     }
 
+    /// 需要 migration 才存在的欄位名（降級判定與測試用）
+    static let metricsColumnNames = [CodingKeys.hrBpm.rawValue, CodingKeys.powerW.rawValue]
+
     init(teamId: String, deviceId: String, nickname: String, lat: Double, lng: Double,
-         speedKmh: Double? = nil, heading: Double? = nil, updatedAt: Date? = nil) {
+         speedKmh: Double? = nil, heading: Double? = nil, updatedAt: Date? = nil,
+         hrBpm: Int? = nil, powerW: Int? = nil) {
         self.teamId = teamId; self.deviceId = deviceId; self.nickname = nickname
         self.lat = lat; self.lng = lng; self.speedKmh = speedKmh; self.heading = heading
         self.updatedAt = updatedAt
+        self.hrBpm = hrBpm; self.powerW = powerW
     }
+
+    /// 伺服器未套用 migration 時的上傳內容：與 2026-12-24 前的舊版 payload 完全相同（不含 hr_bpm / power_w）
+    var legacyPayload: TeamPositionLegacyPayload { TeamPositionLegacyPayload(position: self) }
 
     init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
@@ -584,10 +776,21 @@ struct TeamPosition: Codable, Equatable, Identifiable {
         speedKmh = try c.decodeLenientDoubleIfPresent(forKey: .speedKmh)
         heading = try c.decodeLenientDoubleIfPresent(forKey: .heading)
         updatedAt = c.decodeDateIfPresent(forKey: .updatedAt)
+        // 新欄位：缺 key / null / 格式錯誤 → nil；超出合理範圍（DB check 之外）也視為無資料
+        hrBpm = TeamSharedMetrics.sanitizedHeartRate(c.decodeLenientIntIfPresent(forKey: .hrBpm))
+        powerW = TeamSharedMetrics.sanitizedPower(c.decodeLenientIntIfPresent(forKey: .powerW))
     }
 
     func encode(to encoder: Encoder) throws {
         var c = encoder.container(keyedBy: CodingKeys.self)
+        try encodeBase(into: &c)
+        // 一律寫出 key：nil 送 null，才能覆寫伺服器上的舊值（關閉分享 / 感測器斷線時清除）
+        try c.encode(TeamSharedMetrics.sanitizedHeartRate(hrBpm), forKey: .hrBpm)
+        try c.encode(TeamSharedMetrics.sanitizedPower(powerW), forKey: .powerW)
+    }
+
+    /// 舊欄位（2026-12-24 前即存在）的編碼，legacy payload 共用
+    fileprivate func encodeBase(into c: inout KeyedEncodingContainer<CodingKeys>) throws {
         try c.encode(teamId, forKey: .teamId)
         try c.encode(deviceId, forKey: .deviceId)
         try c.encode(nickname, forKey: .nickname)
@@ -597,5 +800,15 @@ struct TeamPosition: Codable, Equatable, Identifiable {
         try c.encode(speedKmh.flatMap { $0.isFinite ? $0 : nil }, forKey: .speedKmh)
         try c.encode(heading.flatMap { $0.isFinite ? $0 : nil }, forKey: .heading)
         try c.encodeIfPresent(updatedAt.map(TeamDateCoding.format), forKey: .updatedAt)
+    }
+}
+
+/// 降級 payload：不含 hr_bpm / power_w（伺服器尚未貼 migration SQL 時使用）
+struct TeamPositionLegacyPayload: Encodable {
+    let position: TeamPosition
+
+    func encode(to encoder: Encoder) throws {
+        var c = encoder.container(keyedBy: TeamPosition.CodingKeys.self)
+        try position.encodeBase(into: &c)
     }
 }

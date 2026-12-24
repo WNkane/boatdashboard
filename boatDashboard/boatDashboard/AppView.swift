@@ -95,6 +95,16 @@ struct AppView: View {
         .onAppear {
             // ModelContext 必須先注入，提示中的「結束並儲存」才寫得進 SwiftData
             dataStore.modelContext = modelContext
+            // 隊友追蹤：位置上傳附帶有效心率 / 功率。龍舟模式不提供隊友追蹤，若切到龍舟仍在共享也不帶數值。
+            let lm = dataStore.locationManager
+            let settings = sportSettings
+            let controller = teamTrackingController
+            MainActor.assumeIsolated {
+                controller.metricsProvider = { [weak lm, weak settings] in
+                    guard let lm, let settings, settings.sportMode.supportsTeamTracking else { return TeamSensorReading.empty }
+                    return lm.teamSensorReading()
+                }
+            }
         }
         .task {
             // App 啟動後檢查未完成的跑步 checkpoint（僅一次）。用 .task 於畫面掛上後才觸發 alert；

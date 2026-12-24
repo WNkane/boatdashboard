@@ -192,6 +192,49 @@ enum TeamSupabaseError: Error, Equatable, LocalizedError {
         return b.contains("pgrst204") || (b.contains("column") && (b.contains("does not exist") || b.contains("could not find")))
     }
 
+    /// positions 尚未套用 hr_bpm / power_w migration（2026-12-24）。判定（皆須 4xx）：
+    /// 1. 訊息點名 hr_bpm / power_w，且有錯誤碼 PGRST204 / 42703 或「does not exist / could not find」字樣 → true。
+    /// 2. 訊息點名「其他」欄位（例如 'speed_kmh' column）→ false：降級 payload 仍含該欄位，重送也救不了。
+    /// 3. 未點名任何欄位、但為 PGRST204 / 42703 的 schema cache 訊息 → true（舊版 PostgREST 不帶欄位名）。
+    /// 其他 400（例如 check constraint 23514、型別錯誤）不算：降級無法修復，且會掩蓋真正問題。
+    var isMissingPositionMetricsColumn: Bool {
+        guard case .http(let status, let body) = self, (400..<500).contains(status) else { return false }
+        let b = body.lowercased()
+        let hasCode = b.contains("pgrst204") || b.contains("42703")
+        if namesPositionMetricsColumn {
+            return hasCode || b.contains("does not exist") || b.contains("could not find")
+        }
+        guard hasCode, b.contains("schema cache") else { return false }
+        return Self.namedColumns(in: b).isEmpty
+    }
+
+    /// 4xx 錯誤訊息是否明確點名 hr_bpm / power_w（降級重送失敗時仍可據此記住伺服器不支援）
+    var namesPositionMetricsColumn: Bool {
+        guard case .http(let status, let body) = self, (400..<500).contains(status) else { return false }
+        let b = body.lowercased()
+        return TeamPosition.metricsColumnNames.contains { b.contains($0) }
+    }
+
+    /// 從 PostgREST / Postgres 錯誤訊息擷取被點名的欄位名（小寫）：
+    /// PGRST204「the 'x' column of 'positions'」、42703「column "x" of relation」/「column x does not exist」。
+    static func namedColumns(in lowercasedBody: String) -> [String] {
+        let patterns = [
+            #"\\?['"]([a-z0-9_]+)\\?['"]\s+column"#,
+            #"column\s+\\?['"]([a-z0-9_.]+)\\?['"]"#,
+        ]
+        var names: [String] = []
+        let ns = lowercasedBody as NSString
+        for pattern in patterns {
+            guard let re = try? NSRegularExpression(pattern: pattern) else { continue }
+            for m in re.matches(in: lowercasedBody, range: NSRange(location: 0, length: ns.length))
+            where m.numberOfRanges > 1 {
+                let r = m.range(at: 1)
+                if r.location != NSNotFound { names.append(ns.substring(with: r)) }
+            }
+        }
+        return names
+    }
+
     var errorDescription: String? {
         switch self {
         case .notConfigured:
@@ -317,6 +360,8 @@ final class TeamSupabaseClient {
 
     // MARK: Positions
 
+    /// select=*（刻意不列欄位）：伺服器未套用 hr_bpm / power_w migration 時，
+    /// 指定新欄位的 select 會回 400；用 * 則新舊 schema 都能查，缺欄位由 TeamPosition 解碼為 nil。
     func fetchPositions(teamId: String) async throws -> [TeamPosition] {
         let data = try await send("GET", path: "positions", query: [
             URLQueryItem(name: "select", value: "*"),
@@ -327,12 +372,19 @@ final class TeamSupabaseClient {
         return try decodeJSON(data)
     }
 
-    /// 上傳 / 覆寫自己的最新位置（一人一列）
-    func upsertPosition(_ position: TeamPosition) async throws {
+    /// 上傳 / 覆寫自己的最新位置（一人一列）。
+    /// `includeMetrics == false`：送降級 payload（不含 hr_bpm / power_w，與舊版相同），
+    /// 供伺服器尚未套用 migration 時使用。降級判斷與重送由呼叫端（控制器）負責，見 `isMissingPositionMetricsColumn`。
+    func upsertPosition(_ position: TeamPosition, includeMetrics: Bool = true) async throws {
         guard position.coordinate.isValid else { throw TeamSupabaseError.invalidInput("座標不合法") }
         var p = position
         if p.updatedAt == nil { p.updatedAt = Date() }
-        let body = try encodeJSON(p)
+        let body: Data
+        if includeMetrics {
+            body = try encodeJSON(p)
+        } else {
+            body = try encodeJSON(p.legacyPayload)
+        }
         _ = try await send("POST", path: "positions",
                            query: [URLQueryItem(name: "on_conflict", value: "team_id,device_id")],
                            body: body,
@@ -417,6 +469,57 @@ final class TeamSupabaseClient {
     func decodeJSON<T: Decodable>(_ data: Data) throws -> T {
         do { return try JSONDecoder().decode(T.self, from: data) }
         catch { throw TeamSupabaseError.decode(error.localizedDescription) }
+    }
+}
+
+// MARK: - 位置上傳（含 hr_bpm / power_w 未 migration 降級）
+
+/// 單筆位置上傳 + 降級重送（無狀態；是否已降級由呼叫端記住後傳入 `includeMetrics`）。
+///
+/// - `includeMetrics == false`：只送舊版 payload，一次請求。
+/// - `includeMetrics == true`：先送含新欄位的 payload；若回 `isMissingPositionMetricsColumn`，
+///   檢查取消後以舊版 payload 重送「一次」（不迴圈）。
+///   - 重送成功 → `Outcome(includedMetrics: false, detectedServerUnsupported: true)`，呼叫端此時才記住降級。
+///   - 重送失敗 → 拋 `DegradedResendError`；第一次錯誤明確點名 hr_bpm / power_w 時
+///     `serverUnsupportedConfirmed == true`（例如重送時剛好斷網，仍應記住降級）。
+/// - 取消：一律拋 `CancellationError`。
+enum TeamPositionUploader {
+    struct Outcome: Equatable {
+        /// 成功送出的 payload 是否含 hr_bpm / power_w
+        var includedMetrics: Bool
+        /// 本次確認伺服器缺 hr_bpm / power_w 欄位（呼叫端應記住降級）
+        var detectedServerUnsupported: Bool
+    }
+
+    struct DegradedResendError: Error {
+        /// 降級重送本身的錯誤
+        var underlying: Error
+        /// 第一次錯誤已明確點名 hr_bpm / power_w：即使重送失敗也應記住降級
+        var serverUnsupportedConfirmed: Bool
+    }
+
+    static func upload(_ position: TeamPosition, includeMetrics: Bool,
+                       client: TeamSupabaseClient) async throws -> Outcome {
+        guard includeMetrics else {
+            try await client.upsertPosition(position, includeMetrics: false)
+            return Outcome(includedMetrics: false, detectedServerUnsupported: false)
+        }
+        do {
+            try await client.upsertPosition(position, includeMetrics: true)
+            return Outcome(includedMetrics: true, detectedServerUnsupported: false)
+        } catch let first as TeamSupabaseError where first.isMissingPositionMetricsColumn {
+            // 停止共享 / 離隊後不可再送降級重送（否則 DELETE 之後位置可能被寫回）
+            try Task.checkCancellation()
+            do {
+                try await client.upsertPosition(position, includeMetrics: false)
+            } catch is CancellationError {
+                throw CancellationError()
+            } catch {
+                throw DegradedResendError(underlying: error,
+                                          serverUnsupportedConfirmed: first.namesPositionMetricsColumn)
+            }
+            return Outcome(includedMetrics: false, detectedServerUnsupported: true)
+        }
     }
 }
 
