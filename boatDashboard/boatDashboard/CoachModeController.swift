@@ -97,7 +97,8 @@ final class CoachModeController: ObservableObject {
                 return
             }
             // 重新報到（更新 last_seen_at；名單被清理過也能補回）
-            try? await teamClient.joinTeam(teamId: t.id, deviceId: deviceId, nickname: nickname)
+            // best-effort：失敗不中斷還原流程，後續 refresh() 會反映實際名單狀態；回傳的 TeamMember 不需要
+            _ = try? await teamClient.joinTeam(teamId: t.id, deviceId: deviceId, nickname: nickname)
             team = t
             await refresh()
         } catch is CancellationError {
