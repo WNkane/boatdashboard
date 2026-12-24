@@ -910,7 +910,9 @@ struct SweetSpotAlertEngine {
         if let hr = heartRateBpm, SweetSpotSample.validHeartRateRange.contains(hr) {
             hrSamples.append((t: movingSec, hr: Double(hr)))
         }
-        hrSamples.removeAll { movingSec - $0.t >= config.rollingWindowSec }
+        // 先複製到 local：closure 若讀 self.config 會與 removeAll 修改 self.hrSamples 重疊存取（struct exclusivity）
+        let rollingWindowSec = config.rollingWindowSec
+        hrSamples.removeAll { movingSec - $0.t >= rollingWindowSec }
 
         guard config.isEnabled else {
             consecutiveCount        = 0
