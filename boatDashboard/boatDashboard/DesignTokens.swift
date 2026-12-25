@@ -128,6 +128,84 @@ enum DSColor {
         let index = min(max(zone.rawValue - 1, 0), heartRateZones.count - 1)
         return heartRateZones[index]
     }
+
+    // MARK: 功率區間（Coggan 7 區，固定色相：灰 / 藍 / 綠 / 黃 / 橘 / 紅 / 紫）
+
+    /// Z1–Z7 功率區間色，index 0 = Z1。
+    /// 淺色取深色階（於白底 surface 當文字 ≥ 4.5:1，填滿時配白字）；深色取亮色階（於黑底 ≥ 4.5:1，填滿時配深色字）
+    static let powerZones: [Color] = [
+        Color(dsLight: 0x5B6270, dark: 0x9CA3AF), // Z1 恢復
+        Color(dsLight: 0x2563EB, dark: 0x60A5FA), // Z2 耐力
+        Color(dsLight: 0x047857, dark: 0x34D399), // Z3 節奏
+        Color(dsLight: 0xA16207, dark: 0xFACC15), // Z4 閾值
+        Color(dsLight: 0xC2410C, dark: 0xFB923C), // Z5 最大攝氧
+        Color(dsLight: 0xB91C1C, dark: 0xF87171), // Z6 無氧
+        Color(dsLight: 0x7E22CE, dark: 0xC084FC), // Z7 神經肌肉
+    ]
+    /// 功率區間色填滿（如區間徽章）時其上的文字
+    static let onPowerZone = Color(dsLight: 0xFFFFFF, dark: 0x000000)
+}
+
+// MARK: - 外觀模式
+
+/// 使用者外觀偏好（設定頁「外觀」）。以 rawValue 持久化於 UserDefaults `appAppearance_v1`。
+enum AppAppearance: String, CaseIterable, Identifiable, Sendable {
+    case system
+    case light
+    case dark
+
+    /// UserDefaults / @AppStorage key
+    static let storageKey = "appAppearance_v1"
+    /// 缺值或未知值時的預設
+    static let defaultValue: AppAppearance = .system
+
+    var id: String { rawValue }
+
+    var displayName: String {
+        switch self {
+        case .system: return "跟隨系統"
+        case .light:  return "淺色"
+        case .dark:   return "深色"
+        }
+    }
+
+    /// SwiftUI 對應值；跟隨系統為 nil（供 ImageRenderer 等需要 ColorScheme 的地方參考）
+    var colorScheme: ColorScheme? {
+        switch self {
+        case .system: return nil
+        case .light:  return .light
+        case .dark:   return .dark
+        }
+    }
+
+    /// 寫入 `UIWindow.overrideUserInterfaceStyle` 的值；跟隨系統為 `.unspecified`。
+    /// App 根層外觀以 window override 套用，而不用 `preferredColorScheme`：
+    /// iOS 17 上 `preferredColorScheme` 由 `.dark` / `.light` 切回 `nil` 時不會清除既有 override，
+    /// 畫面會停在上一個外觀，必須重啟 App 才恢復跟隨系統。
+    var userInterfaceStyle: UIUserInterfaceStyle {
+        switch self {
+        case .system: return .unspecified
+        case .light:  return .light
+        case .dark:   return .dark
+        }
+    }
+
+    /// 將外觀套用到所有已連線 UIWindowScene 的每個 window（含之後呈現的 sheet / fullScreenCover，
+    /// 它們繼承所在 window 的 trait）。個別 presentation 自行設定的 `preferredColorScheme` 仍優先。
+    @MainActor
+    func applyToWindows() {
+        for scene in UIApplication.shared.connectedScenes {
+            guard let windowScene = scene as? UIWindowScene else { continue }
+            for window in windowScene.windows {
+                window.overrideUserInterfaceStyle = userInterfaceStyle
+            }
+        }
+    }
+
+    /// 由持久化字串解析；nil / 未知值回傳預設（跟隨系統）
+    static func resolve(_ rawValue: String?) -> AppAppearance {
+        rawValue.flatMap(AppAppearance.init(rawValue:)) ?? defaultValue
+    }
 }
 
 // MARK: - Accent（模式色組）

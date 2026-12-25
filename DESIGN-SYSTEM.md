@@ -64,9 +64,6 @@
 Swift 取用：`SportMode.accent`（`DSAccent` 色組，`Equatable`、`Sendable`）、`mode.accentColor`、`mode.onAccentColor`、
 `mode.accentContainerColor`；畫面根節點呼叫 `.dsAccent(mode)` 後，子元件可由環境值 `\.dsAccent` 取得。
 
-> 既有 `SportMode.tint`（`RunningSupportViews.swift`，系統 `.cyan/.orange/.green`）暫時保留，
-> 後續重構畫面改用 `accentColor` 後再移除。
-
 ### 1.5 功能色（固定語意，不隨模式改變）
 
 | Token | 語意 | 淺色 | 深色 |
@@ -92,6 +89,23 @@ Swift 取用：`SportMode.accent`（`DSAccent` 色組，`Equatable`、`Sendable`
 | Z4 | 臨界 | `#C2410C` | `#FB923C` |
 | Z5 | 最大強度 | `#B91C1C` | `#F87171` |
 
+### 1.6.1 功率區間色（Coggan 7 區，固定色相）
+
+色相與原 `PowerZone.color` 系統色一致（灰 / 藍 / 綠 / 黃 / 橘 / 紅 / 紫），改為深淺色雙值；
+`PowerZone.color` 直接對映 `DSColor.powerZones[rawValue - 1]`。淺色取深色階（白底文字 ≥ 4.5:1），深色取亮色階（黑底文字 ≥ 4.5:1）。
+區間色填滿的徽章，其上文字用 `DSColor.onPowerZone`（淺色白字 `#FFFFFF` / 深色黑字 `#000000`）。
+車表固定深色，因此車表上一律為深色值。
+
+| 區間 | 名稱 | 淺色 | 深色 |
+|---|---|---|---|
+| Z1 | 恢復 | `#5B6270` | `#9CA3AF` |
+| Z2 | 耐力 | `#2563EB` | `#60A5FA` |
+| Z3 | 節奏 | `#047857` | `#34D399` |
+| Z4 | 閾值 | `#A16207` | `#FACC15` |
+| Z5 | 最大攝氧 | `#C2410C` | `#FB923C` |
+| Z6 | 無氧 | `#B91C1C` | `#F87171` |
+| Z7 | 神經肌肉 | `#7E22CE` | `#C084FC` |
+
 ### 1.7 對比度（WCAG 2.x AA）
 
 以下為依 WCAG 相對亮度公式手算的估計值，交付前需以 Xcode Accessibility Inspector 實測確認。
@@ -109,6 +123,8 @@ Swift 取用：`SportMode.accent`（`DSAccent` 色組，`Equatable`、`Sendable`
 | 淺色 模式色於 `*Container`（teal / orange / lime） | 約 4.6 / 4.65 / 4.6 | 文字 4.5 ✓ |
 | 淺色 warning / success 於白底 | 約 5.02 / 5.48 | 文字 4.5 ✓（放在 `surfaceMuted` 上會低於 4.5，避免） |
 | 淺色 心率區間 Z1 / Z2 / Z3 / Z4 / Z5 於白底 | 約 6.1 / 5.2 / 5.5 / 5.2 / 6.5 | 文字 4.5 ✓ |
+| 淺色 功率區間 Z1–Z7 於白底（= 填滿 + 白字） | 約 6.1 / 5.2 / 5.5 / 4.9 / 5.2 / 6.5 / 7.0 | 文字 4.5 ✓（Z4 放在 `background` 上約 4.5，限用於 `surface` 卡片內） |
+| 深色 功率區間 Z1–Z7 於 `#000`（= 填滿 + 黑字） | 約 8.3 / 8.0 / 10.8 / 13.6 / 9.2 / 7.3 / 7.6 | 文字 4.5 ✓（於 `surface` 約 ×0.88，仍 ≥ 6.4） |
 | `DSTag` 預設底色（淺色 7% 疊白底）：secondary / teal / orange / lime | 約 5.96 / 4.97 / 4.68 / 4.56 | 文字 4.5 ✓ |
 | `DSTag` 預設底色（淺色 7% 疊白底）：success / warning / danger / info | 約 4.97 / 4.57 / 5.74 / 6.02 | 文字 4.5 ✓ |
 | `DSTag` 預設底色（淺色 7% 疊白底）：Z1 / Z2 / Z3 / Z4 / Z5 | 約 5.57 / 4.69 / 4.97 / 4.68 / 5.74 | 文字 4.5 ✓ |
@@ -293,7 +309,7 @@ iOS 以 `DesignTokens.swift` 為唯一實作來源。Android 版之後以 Materi
 | `border` | `outline` |
 | `danger` / `onDanger` | `error` / `onError` |
 | `brandNavy` | `inverseSurface`（品牌區塊）或自訂 extended color |
-| `success` / `warning` / `info`、心率區間色 | M3 無對應角色，以 extended colors（`CompositionLocal`）提供，hex 相同 |
+| `success` / `warning` / `info`、心率區間色、功率區間色 | M3 無對應角色，以 extended colors（`CompositionLocal`）提供，hex 相同 |
 
 其他對映：
 
@@ -303,3 +319,27 @@ iOS 以 `DesignTokens.swift` 為唯一實作來源。Android 版之後以 Materi
 - 觸控目標：iOS 44pt → Android 48dp（`minimumInteractiveComponentSize`）。
 - 卡片：`OutlinedCard`，`elevation = 0`、`border = outlineVariant` 1dp。
 - 主 / 次按鈕：`Button`（filled，高 48–52dp）/ `OutlinedButton`。
+
+---
+
+## 10. 外觀模式
+
+使用者可在設定頁（跑步 / 龍舟設定、公路車設定皆有「外觀」區塊，兩處改同一設定）選擇外觀：
+
+| 選項 | 儲存值 | 行為 |
+|---|---|---|
+| 跟隨系統（**預設**） | `system` | 依 iOS 系統淺色 / 深色設定，系統切換時即時跟隨 |
+| 淺色 | `light` | 固定淺色 token |
+| 深色 | `dark` | 固定深色 token |
+
+- 型別：`AppAppearance`（`DesignTokens.swift`），`colorScheme`：跟隨系統為 `nil`；`userInterfaceStyle`：跟隨系統為 `.unspecified`、淺色 `.light`、深色 `.dark`。
+- 持久化：UserDefaults key `appAppearance_v1`（存 rawValue）。缺值或未知值一律視為跟隨系統；日後增減選項時沿用「未知值 → 跟隨系統」，不需要 bump key。
+- 套用：`AppView` 根層 `@AppStorage` 綁定，於 `onAppear` 與 `onChange(of: appearance)` 呼叫 `appearance.applyToWindows()`，把 `userInterfaceStyle` 寫入所有已連線 `UIWindowScene` 每個 window 的 `overrideUserInterfaceStyle`。作用範圍為整個 window，其上的 sheet / fullScreenCover / alert 一併繼承，切換即時生效。
+- **根層不使用 `preferredColorScheme`**：iOS 17 上 `preferredColorScheme` 由 `.light` / `.dark` 切回 `nil`（跟隨系統）時不會清除既有 override，畫面會卡在上一個外觀直到重啟 App；因此根層只用 window override，兩者不並用以免互相覆寫。也不要用 `.id` 重建根 view 來強制刷新（會重置導覽與場次狀態）。其他畫面**不得**再自行寫 `preferredColorScheme` / `toolbarColorScheme` 硬鎖。
+- **例外：車表（`CyclingComputerView`）固定深色**：戶外陽光下黑底大字高對比、省電，不受外觀設定影響；其欄位選單 sheet 同樣固定深色以免切換閃爍。此處的 `.preferredColorScheme(.dark)` 只作用於車表自身的 presentation，優先於 window override，且固定值不會切回 `nil`，不受上述 iOS 17 問題影響。
+- 所有語意 token 皆有淺 / 深雙值，因此切換外觀不需要逐畫面調整；新增 token 時兩個值都必須提供並符合 §1.7 對比。
+
+Android 對應：同一 key 語意（`system` / `light` / `dark`，預設 `system`）存於 DataStore / SharedPreferences，
+啟動時以 `AppCompatDelegate.setDefaultNightMode()` 對映 `MODE_NIGHT_FOLLOW_SYSTEM` / `MODE_NIGHT_NO` / `MODE_NIGHT_YES`；
+Compose 端以該值決定 `darkTheme`（跟隨系統時用 `isSystemInDarkTheme()`）再選 `lightColorScheme` / `darkColorScheme`。
+Material You dynamic color 不採用（會覆蓋運動模式品牌色），維持 §9 的固定 hex 對映。車表畫面同樣固定深色。

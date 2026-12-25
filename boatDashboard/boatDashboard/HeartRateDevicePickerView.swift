@@ -5,85 +5,83 @@ import SwiftUI
 struct HeartRateDevicePickerView: View {
     @ObservedObject var hrManager: BluetoothHeartRateManager
     @Environment(\.dismiss) private var dismiss
+    /// 共用於三模式：accent 取呈現端注入的環境模式色（未注入時為龍舟色）
+    @Environment(\.dsAccent) private var accent
 
     var body: some View {
         NavigationStack {
             ZStack {
-                Color.black.ignoresSafeArea()
+                DSColor.background.ignoresSafeArea()
 
                 VStack(spacing: 0) {
 
                     // ── Garmin pairing instructions ─────────────────────────
-                    VStack(alignment: .leading, spacing: 6) {
+                    VStack(alignment: .leading, spacing: DSSpacing.xs) {
                         Label("如何開啟 Garmin 心率廣播", systemImage: "info.circle")
-                            .font(.caption.bold())
-                            .foregroundStyle(.orange)
+                            .font(DSFont.label)
+                            .foregroundStyle(accent.color)
                         Text("手錶 → 活動選單 → 廣播心率\n或長按上鍵 → 感應器與配件 → 廣播心率")
-                            .font(.caption2)
-                            .foregroundStyle(.gray)
+                            .font(DSFont.caption)
+                            .foregroundStyle(DSColor.secondaryText)
                             .fixedSize(horizontal: false, vertical: true)
                     }
-                    .padding()
                     .frame(maxWidth: .infinity, alignment: .leading)
-                    .background(Color(white: 0.1))
-                    .clipShape(RoundedRectangle(cornerRadius: 12))
-                    .padding()
+                    .bonkCard()
+                    .padding(DSSpacing.md)
 
-                    Divider().background(Color.gray.opacity(0.3))
+                    DSDivider()
 
                     // ── Currently connected ──────────────────────────────────
                     if hrManager.connectionState.isConnected {
                         ConnectedBanner(state: hrManager.connectionState, bpm: hrManager.heartRate) {
                             hrManager.disconnect()
                         }
-                        .padding()
+                        .padding(DSSpacing.md)
                     }
 
                     // ── Scan controls ────────────────────────────────────────
                     HStack {
                         Text(scanStatusText)
-                            .font(.caption)
-                            .foregroundStyle(.gray)
+                            .font(DSFont.caption)
+                            .foregroundStyle(DSColor.secondaryText)
                         Spacer()
                         if case .scanning = hrManager.connectionState {
-                            ProgressView().tint(.orange)
-                                .padding(.trailing, 4)
-                            Button("停止") { hrManager.stopScanning() }
-                                .font(.caption.bold())
-                                .foregroundStyle(.orange)
+                            ProgressView().tint(accent.color)
+                                .padding(.trailing, DSSpacing.xxs)
+                            scanActionButton("停止") { hrManager.stopScanning() }
                         } else if !hrManager.connectionState.isConnected {
-                            Button("掃描裝置") { hrManager.startScanning() }
-                                .font(.caption.bold())
-                                .foregroundStyle(.orange)
+                            scanActionButton("掃描裝置") { hrManager.startScanning() }
                         }
                     }
-                    .padding(.horizontal)
-                    .padding(.vertical, 8)
+                    .padding(.horizontal, DSSpacing.md)
+                    .padding(.vertical, DSSpacing.xxs)
 
                     // ── Device list ──────────────────────────────────────────
                     if hrManager.discoveredDevices.isEmpty {
                         Spacer()
-                        VStack(spacing: 10) {
+                        VStack(spacing: DSSpacing.sm) {
                             Image(systemName: "heart.circle")
-                                .font(.system(size: 40))
-                                .foregroundStyle(.gray)
+                                .font(.largeTitle)
+                                .foregroundStyle(DSColor.tertiaryText)
+                                .accessibilityHidden(true)
                             Text("尚未發現裝置")
-                                .font(.subheadline)
-                                .foregroundStyle(.gray)
+                                .font(DSFont.bodySmall)
+                                .foregroundStyle(DSColor.secondaryText)
                             Text("請確認 Garmin 手錶已開啟心率廣播")
-                                .font(.caption)
-                                .foregroundStyle(.gray.opacity(0.7))
+                                .font(DSFont.caption)
+                                .foregroundStyle(DSColor.tertiaryText)
                                 .multilineTextAlignment(.center)
                         }
+                        .padding(.horizontal, DSSpacing.md)
                         Spacer()
                     } else {
                         List(hrManager.discoveredDevices) { device in
-                            DeviceRow(device: device) {
+                            DeviceRow(device: device, accent: accent) {
                                 hrManager.connect(device)
                                 dismiss()
                             }
-                            .listRowBackground(Color(white: 0.1))
-                            .listRowSeparatorTint(Color.gray.opacity(0.3))
+                            .listRowBackground(DSColor.surface)
+                            .listRowSeparatorTint(DSColor.hairline)
                         }
                         .listStyle(.plain)
                         .scrollContentBackground(.hidden)
@@ -92,21 +90,29 @@ struct HeartRateDevicePickerView: View {
             }
             .navigationTitle("連接心率裝置")
             .navigationBarTitleDisplayMode(.inline)
-            .toolbarColorScheme(.dark, for: .navigationBar)
             .toolbar {
                 ToolbarItem(placement: .topBarTrailing) {
                     Button("完成") { dismiss() }
-                        .foregroundStyle(.orange)
+                        .foregroundStyle(accent.color)
                 }
             }
         }
-        .preferredColorScheme(.dark)
         .onAppear {
             if !hrManager.connectionState.isConnected {
                 hrManager.startScanning()
             }
         }
         .onDisappear { hrManager.stopScanning() }
+    }
+
+    /// 掃描列文字按鈕（模式色、44pt 觸控高度）
+    private func scanActionButton(_ title: String, action: @escaping () -> Void) -> some View {
+        Button(action: action) {
+            Text(title)
+                .font(DSFont.label).foregroundStyle(accent.color)
+                .frame(minWidth: DSSize.minTouchTarget, minHeight: DSSize.minTouchTarget)
+                .contentShape(Rectangle())
+        }
     }
 
     private var scanStatusText: String {
@@ -127,35 +133,34 @@ private struct ConnectedBanner: View {
     let onDisconnect: () -> Void
 
     var body: some View {
-        HStack(spacing: 12) {
+        HStack(spacing: DSSpacing.sm) {
+            // 心率圖示固定紅色語意（danger，與心率圖表一致）
             Image(systemName: "heart.fill")
-                .foregroundStyle(.red)
+                .foregroundStyle(DSColor.danger)
                 .font(.title3)
+                .accessibilityHidden(true)
 
-            VStack(alignment: .leading, spacing: 2) {
+            VStack(alignment: .leading, spacing: DSSpacing.xxs / 2) {
                 Text(state.label)
-                    .font(.subheadline.bold())
-                    .foregroundStyle(.white)
+                    .font(DSFont.headline)
+                    .foregroundStyle(DSColor.onSurface)
                 Text(bpm > 0 ? "\(bpm) bpm" : "等待數據…")
-                    .font(.caption)
-                    .foregroundStyle(.gray)
+                    .font(DSFont.caption.monospacedDigit())
+                    .foregroundStyle(DSColor.secondaryText)
             }
 
             Spacer()
 
             Button(action: onDisconnect) {
                 Text("斷開")
-                    .font(.caption.bold())
-                    .foregroundStyle(.white)
-                    .padding(.horizontal, 10)
-                    .padding(.vertical, 5)
-                    .background(Color.red.opacity(0.8))
-                    .clipShape(Capsule())
             }
+            .buttonStyle(SecondaryPillButtonStyle(tint: DSColor.danger,
+                                                  fullWidth: false,
+                                                  height: DSSize.pillButtonHeightCompact))
         }
-        .padding()
-        .background(RoundedRectangle(cornerRadius: 12).fill(Color.green.opacity(0.12)))
-        .overlay(RoundedRectangle(cornerRadius: 12).stroke(Color.green.opacity(0.3)))
+        .bonkCard(level: .elevated)
+        .overlay(RoundedRectangle(cornerRadius: DSRadius.md, style: .continuous)
+            .strokeBorder(DSColor.success, lineWidth: 1))
     }
 }
 
@@ -163,35 +168,35 @@ private struct ConnectedBanner: View {
 
 private struct DeviceRow: View {
     let device: DiscoveredHRDevice
+    let accent: DSAccent
     let onConnect: () -> Void
 
     var body: some View {
-        HStack(spacing: 12) {
+        HStack(spacing: DSSpacing.sm) {
             Image(systemName: "heart.circle.fill")
                 .font(.title2)
-                .foregroundStyle(.red)
+                .foregroundStyle(DSColor.danger)
+                .accessibilityHidden(true)
 
-            VStack(alignment: .leading, spacing: 2) {
+            VStack(alignment: .leading, spacing: DSSpacing.xxs / 2) {
                 Text(device.name)
-                    .font(.subheadline.bold())
-                    .foregroundStyle(.white)
+                    .font(DSFont.headline)
+                    .foregroundStyle(DSColor.onSurface)
                 Text("訊號強度 \(device.rssi) dBm")
-                    .font(.caption2)
-                    .foregroundStyle(.gray)
+                    .font(DSFont.caption)
+                    .foregroundStyle(DSColor.secondaryText)
             }
 
             Spacer()
 
             Button(action: onConnect) {
                 Text("連接")
-                    .font(.caption.bold())
-                    .foregroundStyle(.black)
-                    .padding(.horizontal, 12)
-                    .padding(.vertical, 6)
-                    .background(Color.orange)
-                    .clipShape(Capsule())
             }
+            .buttonStyle(PrimaryPillButtonStyle(tint: accent.color,
+                                                onTint: accent.onColor,
+                                                fullWidth: false,
+                                                height: DSSize.pillButtonHeightCompact))
         }
-        .padding(.vertical, 6)
+        .padding(.vertical, DSSpacing.xxs)
     }
 }

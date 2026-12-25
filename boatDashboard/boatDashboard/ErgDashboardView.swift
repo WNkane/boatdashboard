@@ -1064,7 +1064,6 @@ struct ErgFinishSheet: View {
             .padding(DSSpacing.lg)
         }
         .background(DSColor.background.ignoresSafeArea())
-        .preferredColorScheme(.dark)
         .alert("儲存失敗", isPresented: $saveFailed) {
             Button("好", role: .cancel) {}
         } message: {

@@ -40,9 +40,11 @@ struct WorkoutProgressView: View {
     let onEndEarly: () -> Void
 
     @State private var confirmEnd = false
+    /// 儀表板注入的模式色
+    @Environment(\.dsAccent) private var accent
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 10) {
+        VStack(alignment: .leading, spacing: DSSpacing.sm) {
             header
 
             if progress.isFinished {
@@ -52,18 +54,18 @@ struct WorkoutProgressView: View {
                 if let next = progress.nextInterval {
                     nextPreview(next)
                 } else {
-                    Text("最後一段").font(.caption2).foregroundStyle(.gray)
+                    Text("最後一段").font(DSFont.caption).foregroundStyle(DSColor.secondaryText)
                 }
                 if isSessionActive {
                     actionButtons
                 }
             }
         }
-        .padding(12)
         .frame(maxWidth: .infinity, alignment: .leading)
-        .background(RoundedRectangle(cornerRadius: 14).fill(Color(white: 0.1)))
-        .overlay(RoundedRectangle(cornerRadius: 14)
-            .stroke(zoneColor.opacity(progress.isFinished ? 0 : 0.8), lineWidth: 2))
+        .bonkCard(padding: DSSpacing.sm, outline: progress.isFinished)
+        // 進行中以目前段心率區間色外框標示（取代 hairline）
+        .overlay(RoundedRectangle(cornerRadius: DSRadius.md, style: .continuous)
+            .strokeBorder(zoneColor.opacity(progress.isFinished ? 0 : 1), lineWidth: 2))
         .confirmationDialog("結束課表？", isPresented: $confirmEnd, titleVisibility: .visible) {
             Button("結束課表（繼續記錄）", role: .destructive) { onEndEarly() }
             Button("取消", role: .cancel) {}
@@ -73,50 +75,48 @@ struct WorkoutProgressView: View {
     }
 
     private var zoneColor: Color {
-        guard let hr = progress.currentInterval?.targetHeartRate else { return .gray }
-        return HRZone.zone(for: hr).color
+        guard let hr = progress.currentInterval?.targetHeartRate else { return DSColor.hairline }
+        return DSColor.heartRateZone(HRZone.zone(for: hr))
     }
 
     private var header: some View {
         HStack {
             Label(progress.planName, systemImage: "list.bullet.clipboard")
-                .font(.caption.bold()).foregroundStyle(.orange)
+                .font(DSFont.label).foregroundStyle(accent.color)
                 .lineLimit(1)
             Spacer()
             if !progress.isFinished {
                 Text("第 \(progress.displayIndex) / \(progress.totalSegments) 段")
-                    .font(.caption.bold().monospacedDigit()).foregroundStyle(.white)
+                    .font(DSFont.label.monospacedDigit()).foregroundStyle(DSColor.onSurface)
             }
         }
     }
 
     private func currentContent(_ current: WorkoutInterval) -> some View {
         let zone = HRZone.zone(for: current.targetHeartRate)
+        let zoneColor = DSColor.heartRateZone(zone)
         return HStack(alignment: .bottom) {
-            VStack(alignment: .leading, spacing: 2) {
-                Text("目標心率").font(.caption2).foregroundStyle(.gray)
-                HStack(alignment: .lastTextBaseline, spacing: 4) {
+            VStack(alignment: .leading, spacing: DSSpacing.xxs) {
+                Text("目標心率").font(DSFont.label).foregroundStyle(DSColor.secondaryText)
+                HStack(alignment: .lastTextBaseline, spacing: DSSpacing.xxs) {
                     Text("\(current.targetHeartRate)")
-                        .font(.system(size: 34, weight: .bold, design: .rounded))
-                        .foregroundStyle(zone.color).monospacedDigit()
-                    Text("bpm").font(.caption2).foregroundStyle(.gray)
+                        .font(DSFont.displayScaled)
+                        .foregroundStyle(zoneColor)
+                        .lineLimit(1).minimumScaleFactor(0.6)
+                    Text("bpm").font(DSFont.unit).foregroundStyle(DSColor.secondaryText)
                 }
-                Text("\(zone.label) \(zone.name)")
-                    .font(.system(size: 10, weight: .bold))
-                    .foregroundStyle(.black)
-                    .padding(.horizontal, 6).padding(.vertical, 1)
-                    .background(Capsule().fill(zone.color))
+                DSTag(text: "\(zone.label) \(zone.name)", tint: zoneColor)
             }
             Spacer()
-            VStack(alignment: .trailing, spacing: 2) {
+            VStack(alignment: .trailing, spacing: DSSpacing.xxs) {
                 Text(current.isDistanceBased ? "本段剩餘距離" : "本段剩餘時間")
-                    .font(.caption2).foregroundStyle(.gray)
+                    .font(DSFont.label).foregroundStyle(DSColor.secondaryText)
                 Text(remainingText)
-                    .font(.system(size: 34, weight: .bold, design: .rounded))
-                    .foregroundStyle(.white).monospacedDigit()
+                    .font(DSFont.displayScaled)
+                    .foregroundStyle(DSColor.onSurface)
                     .minimumScaleFactor(0.6).lineLimit(1)
                 Text("目標 \(WorkoutFormat.target(of: current))")
-                    .font(.caption2).foregroundStyle(.gray)
+                    .font(DSFont.caption).foregroundStyle(DSColor.secondaryText)
             }
         }
     }
@@ -129,42 +129,39 @@ struct WorkoutProgressView: View {
 
     private func nextPreview(_ next: WorkoutInterval) -> some View {
         let zone = HRZone.zone(for: next.targetHeartRate)
-        return HStack(spacing: 6) {
-            Text("下一段").font(.caption2).foregroundStyle(.gray)
-            Circle().fill(zone.color).frame(width: 6, height: 6)
+        return HStack(spacing: DSSpacing.xs) {
+            Text("下一段").font(DSFont.caption).foregroundStyle(DSColor.secondaryText)
+            Circle().fill(DSColor.heartRateZone(zone)).frame(width: 6, height: 6)
+                .accessibilityHidden(true)
             Text("目標心率 \(next.targetHeartRate) · \(WorkoutFormat.target(of: next))")
-                .font(.caption.monospacedDigit()).foregroundStyle(.white)
+                .font(DSFont.caption.monospacedDigit()).foregroundStyle(DSColor.onSurface)
             Spacer(minLength: 0)
         }
     }
 
+    /// 兩個次要操作：outline pill（運動中的主按鈕由儀表板控制列提供）
     private var actionButtons: some View {
-        HStack(spacing: 10) {
+        HStack(spacing: DSSpacing.sm) {
             Button(action: onSkip) {
                 Label("跳過此段", systemImage: "forward.end.fill")
-                    .font(.subheadline.bold()).foregroundStyle(.white)
-                    .frame(maxWidth: .infinity).padding(.vertical, 10)
-                    .background(Capsule().fill(Color(white: 0.2)))
             }
+            .buttonStyle(SecondaryPillButtonStyle(height: DSSize.pillButtonHeightCompact))
             Button { confirmEnd = true } label: {
                 Label("結束課表", systemImage: "flag.checkered")
-                    .font(.subheadline.bold()).foregroundStyle(.white)
-                    .frame(maxWidth: .infinity).padding(.vertical, 10)
-                    .background(Capsule().fill(Color(white: 0.2)))
             }
+            .buttonStyle(SecondaryPillButtonStyle(height: DSSize.pillButtonHeightCompact))
         }
-        .buttonStyle(.plain)
     }
 
     private var finishedContent: some View {
-        HStack(spacing: 8) {
+        HStack(spacing: DSSpacing.xs) {
             Image(systemName: progress.isCompleted ? "checkmark.seal.fill" : "flag.checkered")
-                .foregroundStyle(progress.isCompleted ? .green : .yellow)
+                .foregroundStyle(progress.isCompleted ? DSColor.success : DSColor.warning)
             Text(progress.isCompleted ? "課表完成" : "課表已提前結束")
-                .font(.subheadline.bold()).foregroundStyle(.white)
+                .font(DSFont.headline).foregroundStyle(DSColor.onSurface)
             Spacer()
             Text("完成 \(progress.completedSegments) / \(progress.totalSegments) 段")
-                .font(.caption.monospacedDigit()).foregroundStyle(.gray)
+                .font(DSFont.caption.monospacedDigit()).foregroundStyle(DSColor.secondaryText)
         }
     }
 }
@@ -181,35 +178,36 @@ struct WorkoutPlanStandbyCard: View {
     private var matches: Bool { plan.sportMode == dashboardMode }
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 8) {
+        VStack(alignment: .leading, spacing: DSSpacing.xs) {
             HStack {
                 Label("依課表執行", systemImage: "list.bullet.clipboard")
-                    .font(.caption.bold()).foregroundStyle(.orange)
+                    .font(DSFont.label).foregroundStyle(dashboardMode.accentColor)
                 Spacer()
                 if let onClear {
                     Button(action: onClear) {
                         Label("移除課表", systemImage: "xmark.circle.fill")
-                            .font(.caption.bold()).foregroundStyle(.gray)
+                            .font(DSFont.label).foregroundStyle(DSColor.secondaryText)
+                            .frame(minHeight: DSSize.minTouchTarget)
+                            .contentShape(Rectangle())
                     }
                     .buttonStyle(.plain)
                 }
             }
-            Text(plan.name).font(.headline).foregroundStyle(.white)
+            Text(plan.name).font(DSFont.headline).foregroundStyle(DSColor.onSurface)
             if !matches {
                 Text("此課表屬於\(plan.sportMode.displayName)模式，本次\(dashboardMode.displayName)不會套用。")
-                    .font(.caption).foregroundStyle(.yellow)
+                    .font(DSFont.caption).foregroundStyle(DSColor.warning)
             } else if plan.intervals.isEmpty {
                 Text("此課表沒有任何段落，本次不會依課表執行。")
-                    .font(.caption).foregroundStyle(.yellow)
+                    .font(DSFont.caption).foregroundStyle(DSColor.warning)
             } else {
                 Text("\(plan.intervals.count) 段 · 開始後依段落自動切換並語音提示")
-                    .font(.caption).foregroundStyle(.gray)
+                    .font(DSFont.caption).foregroundStyle(DSColor.secondaryText)
                 IntervalPreviewBar(intervals: plan.intervals).frame(height: 24)
             }
         }
-        .padding()
         .frame(maxWidth: .infinity, alignment: .leading)
-        .background(RoundedRectangle(cornerRadius: 16).fill(Color(white: 0.1)))
+        .bonkCard()
     }
 }
 
@@ -218,47 +216,45 @@ struct WorkoutPlanStandbyCard: View {
 /// 紀錄詳情的課表執行摘要：課表名稱、完成段數與各段結果（完成 / 跳過 / 提前結束、實際時間或距離）
 struct WorkoutSummaryCard: View {
     let summary: WorkoutExecutionSummary
+    /// 紀錄詳情頁注入的模式色
+    @Environment(\.dsAccent) private var accent
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 8) {
+        VStack(alignment: .leading, spacing: DSSpacing.xs) {
             HStack {
                 Label(summary.planName, systemImage: "list.bullet.clipboard")
-                    .font(.caption.bold()).foregroundStyle(.orange)
+                    .font(DSFont.label).foregroundStyle(accent.color)
                     .lineLimit(1)
                 Spacer()
-                Text(statusText)
-                    .font(.caption2.bold()).foregroundStyle(statusColor)
+                DSTag(text: statusText, tint: statusColor)
             }
             Text("完成 \(summary.completedSegments) / \(summary.totalSegments) 段")
-                .font(.caption.monospacedDigit()).foregroundStyle(.white)
+                .font(DSFont.caption.monospacedDigit()).foregroundStyle(DSColor.onSurface)
 
             // 每段兩行：第 1 行段號 / 目標 / 結果標籤；第 2 行實際時間與距離（窄螢幕不擠壓）
             ForEach(summary.segments, id: \.index) { record in
-                VStack(alignment: .leading, spacing: 2) {
-                    HStack(spacing: 8) {
-                        Circle().fill(HRZone.zone(for: record.targetHeartRate).color).frame(width: 6, height: 6)
+                VStack(alignment: .leading, spacing: DSSpacing.xxs / 2) {
+                    HStack(spacing: DSSpacing.xs) {
+                        Circle().fill(DSColor.heartRateZone(HRZone.zone(for: record.targetHeartRate))).frame(width: 6, height: 6)
+                            .accessibilityHidden(true)
                         Text("第\(record.index + 1)段")
-                            .font(.caption2.bold().monospacedDigit()).foregroundStyle(.white)
+                            .font(DSFont.label.monospacedDigit()).foregroundStyle(DSColor.onSurface)
                             .fixedSize()
                         Text("目標 \(WorkoutFormat.target(of: record)) · \(record.targetHeartRate) bpm")
-                            .font(.caption2.monospacedDigit()).foregroundStyle(.gray)
+                            .font(DSFont.caption.monospacedDigit()).foregroundStyle(DSColor.secondaryText)
                             .lineLimit(1).minimumScaleFactor(0.8)
-                        Spacer(minLength: 4)
-                        Text(record.result.label)
-                            .font(.system(size: 10, weight: .bold))
-                            .foregroundStyle(.black)
-                            .padding(.horizontal, 6).padding(.vertical, 1)
-                            .background(Capsule().fill(color(for: record.result)))
+                        Spacer(minLength: DSSpacing.xxs)
+                        DSTag(text: record.result.label, tint: color(for: record.result))
                             .fixedSize()
                     }
                     Text("實際 \(RunFormat.duration(record.actualSeconds)) · \(WorkoutFormat.meters(record.actualMeters))")
-                        .font(.caption2.monospacedDigit()).foregroundStyle(.white)
+                        .font(DSFont.caption.monospacedDigit()).foregroundStyle(DSColor.onSurface)
                         .padding(.leading, 14)
                 }
             }
         }
-        .padding(12)
-        .background(RoundedRectangle(cornerRadius: 10).fill(Color(white: 0.08)))
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .bonkCard(padding: DSSpacing.sm)
     }
 
     private var statusText: String {
@@ -268,15 +264,15 @@ struct WorkoutSummaryCard: View {
     }
 
     private var statusColor: Color {
-        if summary.isCompleted { return .green }
-        return .yellow
+        if summary.isCompleted { return DSColor.success }
+        return DSColor.warning
     }
 
     private func color(for result: WorkoutSegmentResult) -> Color {
         switch result {
-        case .completed:  return .green
-        case .skipped:    return .gray
-        case .endedEarly: return .yellow
+        case .completed:  return DSColor.success
+        case .skipped:    return DSColor.secondaryText
+        case .endedEarly: return DSColor.warning
         }
     }
 }

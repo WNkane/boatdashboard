@@ -72,6 +72,7 @@ struct CyclingComputerView: View {
                     .allowsHitTesting(false)
             }
         }
+        // 例外：車表刻意固定深色（戶外陽光下黑底大字高對比、省電），不跟隨外觀設定；全 App 其他畫面皆依設定頁「外觀模式」（跟隨系統 / 淺色 / 深色）
         .preferredColorScheme(.dark)
         // 螢幕常亮只在車表顯示期間；欄位選單 sheet 疊在 cover 上不會觸發 onDisappear
         .onAppear { UIApplication.shared.isIdleTimerDisabled = true }
@@ -439,6 +440,7 @@ struct CyclingComputerFieldPicker: View {
                 }
             }
         }
+        // 例外：欄位選單 sheet 疊在車表上，與車表一致固定深色，避免切換時淺深閃爍
         .preferredColorScheme(.dark)
     }
 }

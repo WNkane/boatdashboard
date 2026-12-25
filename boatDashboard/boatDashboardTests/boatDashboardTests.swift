@@ -1,6 +1,7 @@
 import XCTest
 import SwiftData
 import AVFoundation
+import SwiftUI
 @testable import boatDashboard
 
 final class boatDashboardTests: XCTestCase {
@@ -361,5 +362,64 @@ final class boatDashboardTests: XCTestCase {
             averageHeartRate: 140,
             maxHeartRate: 165
         )
+    }
+}
+
+// MARK: - AppAppearance（外觀模式解析 / 預設值）
+
+final class AppAppearanceTests: XCTestCase {
+
+    func test_storageKey() {
+        XCTAssertEqual(AppAppearance.storageKey, "appAppearance_v1")
+    }
+
+    func test_resolve_missingValue_defaultsToSystem() {
+        XCTAssertEqual(AppAppearance.resolve(nil), .system)
+        XCTAssertEqual(AppAppearance.defaultValue, .system)
+    }
+
+    func test_resolve_unknownValue_defaultsToSystem() {
+        XCTAssertEqual(AppAppearance.resolve(""), .system)
+        XCTAssertEqual(AppAppearance.resolve("night"), .system)
+        XCTAssertEqual(AppAppearance.resolve("Dark"), .system)
+    }
+
+    func test_resolve_knownValues() {
+        XCTAssertEqual(AppAppearance.resolve("system"), .system)
+        XCTAssertEqual(AppAppearance.resolve("light"), .light)
+        XCTAssertEqual(AppAppearance.resolve("dark"), .dark)
+    }
+
+    func test_colorScheme_mapping() {
+        XCTAssertNil(AppAppearance.system.colorScheme)
+        XCTAssertEqual(AppAppearance.light.colorScheme, .light)
+        XCTAssertEqual(AppAppearance.dark.colorScheme, .dark)
+    }
+
+    func test_userInterfaceStyle_mapping() {
+        // 跟隨系統必須是 .unspecified，window override 才會回到系統外觀
+        XCTAssertEqual(AppAppearance.system.userInterfaceStyle, .unspecified)
+        XCTAssertEqual(AppAppearance.light.userInterfaceStyle, .light)
+        XCTAssertEqual(AppAppearance.dark.userInterfaceStyle, .dark)
+    }
+
+    func test_displayNames() {
+        XCTAssertEqual(AppAppearance.allCases.map(\.displayName), ["跟隨系統", "淺色", "深色"])
+    }
+
+    func test_persistedRawValue_roundTrip() {
+        let suite = "AppAppearanceTests.\(UUID().uuidString)"
+        let defaults = UserDefaults(suiteName: suite)!
+        defer { defaults.removePersistentDomain(forName: suite) }
+        XCTAssertEqual(AppAppearance.resolve(defaults.string(forKey: AppAppearance.storageKey)), .system)
+        defaults.set(AppAppearance.dark.rawValue, forKey: AppAppearance.storageKey)
+        XCTAssertEqual(AppAppearance.resolve(defaults.string(forKey: AppAppearance.storageKey)), .dark)
+    }
+
+    func test_powerZoneColor_coversAllZones() {
+        XCTAssertEqual(DSColor.powerZones.count, 7)
+        for zone in [PowerZone.z1, .z2, .z3, .z4, .z5, .z6, .z7] {
+            XCTAssertEqual(zone.color, DSColor.powerZones[zone.rawValue - 1])
+        }
     }
 }

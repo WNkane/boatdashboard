@@ -58,6 +58,8 @@ struct AppView: View {
     @State private var menuOpen = false
     @State private var recoveryDecision: CheckpointRecoveryDecision = .none
     @State private var didCheckRecovery = false
+    /// 外觀偏好（跟隨系統 / 淺色 / 深色）；缺值或未知值時為跟隨系統
+    @AppStorage(AppAppearance.storageKey) private var appearance: AppAppearance = AppAppearance.defaultValue
     @Environment(\.modelContext) private var modelContext
 
     var body: some View {
@@ -93,13 +95,21 @@ struct AppView: View {
         .environmentObject(fuelingStore)
         // 每畫面一個 accent：根層注入當前運動模式色組，子畫面由 \.dsAccent 取得
         .dsAccent(sportSettings.sportMode)
-        .preferredColorScheme(.dark)
+        // 外觀模式：只用 window overrideUserInterfaceStyle 套用（不在根層用 preferredColorScheme，
+        // iOS 17 切回跟隨系統時 preferredColorScheme(nil) 不會清除 override，見 AppAppearance.userInterfaceStyle）。
+        // 其上呈現的 sheet / fullScreenCover 繼承 window trait；車表 fullScreenCover 另以 .dark 固定（自身 presentation 範圍）。
+        .onChange(of: appearance) { _, newValue in
+            MainActor.assumeIsolated { newValue.applyToWindows() }
+        }
         .onChange(of: sportSettings.sportMode) { _, newMode in
             // 切到不支援的模式（龍舟）時，若停在隊友追蹤 / 補給 / 公路車設定頁則導回首頁（規則見 AppRoute）。
             let resolved = AppRoute.resolvedAfterModeChange(current: currentRoute, newMode: newMode)
             if resolved != currentRoute { currentRoute = resolved }
         }
         .onAppear {
+            // 啟動時套用已儲存的外觀（之後的切換由 onChange(of: appearance) 同步）
+            let currentAppearance = appearance
+            MainActor.assumeIsolated { currentAppearance.applyToWindows() }
             // ModelContext 必須先注入，提示中的「結束並儲存」才寫得進 SwiftData
             dataStore.modelContext = modelContext
             // 隊友追蹤：位置上傳附帶有效心率 / 功率。龍舟模式不提供隊友追蹤，若切到龍舟仍在共享也不帶數值。
@@ -145,7 +155,6 @@ struct AppView: View {
         NavigationStack {
             routeView
                 .navigationBarTitleDisplayMode(.inline)
-                .toolbarColorScheme(.dark, for: .navigationBar)
                 .toolbar {
                     ToolbarItem(placement: .topBarLeading) {
                         if !isLive {

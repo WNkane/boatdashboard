@@ -3,18 +3,11 @@ import SwiftUI
 // MARK: - Power Zone Style
 
 extension PowerZone {
-    /// 功率區間色（Coggan 7 區，固定色相）。設計系統尚無功率區間 token，且本色組亦被
-    /// 課表進度等其他畫面使用，本階段保留系統色不變。
+    /// 功率區間色（Coggan 7 區，固定色相），對映設計系統 `DSColor.powerZones`（深淺色雙值）。
+    /// 填滿時其上文字用 `DSColor.onPowerZone`。
     var color: Color {
-        switch self {
-        case .z1: return Color(white: 0.6)
-        case .z2: return .blue
-        case .z3: return .green
-        case .z4: return .yellow
-        case .z5: return .orange
-        case .z6: return .red
-        case .z7: return .purple
-        }
+        let index = min(max(rawValue - 1, 0), DSColor.powerZones.count - 1)
+        return DSColor.powerZones[index]
     }
 }
 
@@ -506,9 +499,9 @@ struct CyclingDashboardView: View {
                 Text("3 秒功率").font(DSFont.label).foregroundStyle(DSColor.secondaryText)
                 Spacer()
                 if let zone {
-                    // 功率區間標籤：區間色填滿 + 黑字（PowerZone 為固定亮色系統色，維持既有對比做法）
+                    // 功率區間標籤：區間色填滿 + onPowerZone 字（淺色白字 / 深色黑字）
                     Text("\(zone.label) \(zone.name)")
-                        .font(DSFont.label).foregroundStyle(Color.black)
+                        .font(DSFont.label).foregroundStyle(DSColor.onPowerZone)
                         .padding(.horizontal, DSSpacing.xs).padding(.vertical, DSSpacing.xxs / 2)
                         .background(Capsule().fill(zone.color))
                 }
@@ -823,7 +816,6 @@ struct PowerMeterPickerView: View {
             }
         }
         .dsAccent(.roadCycling)
-        .preferredColorScheme(.dark)
         .onAppear { if !powerManager.connectionState.isConnected { powerManager.startScanning() } }
         .onDisappear { powerManager.stopScanning() }
     }
@@ -889,7 +881,6 @@ struct PowerCalibrationSheet: View {
             }
             .tint(SportMode.roadCycling.accentColor)
         }
-        .preferredColorScheme(.dark)
         .onAppear { powerManager.resetCalibrationState() }
     }
 
@@ -1015,12 +1006,13 @@ struct CyclingSettingsView: View {
             }
 
             WeatherAnnouncementSettingsSection()
+
+            AppearanceSettingsSection()
         }
         .scrollContentBackground(.hidden)
         .background(DSColor.background.ignoresSafeArea())
         .tint(SportMode.roadCycling.accentColor)
         .navigationTitle("公路車設定")
-        .toolbarColorScheme(.dark, for: .navigationBar)
     }
 }
 

@@ -48,63 +48,65 @@ struct WorkoutEditorView: View {
             List {
                 Section {
                     TextField("課表名稱", text: $name)
-                        .foregroundStyle(.white)
-                        .listRowBackground(Color(white: 0.15))
-                } header: { Text("名稱").foregroundStyle(.gray) }
+                        .foregroundStyle(DSColor.onSurface)
+                        .listRowBackground(DSColor.surface)
+                } header: { Text("名稱").foregroundStyle(DSColor.secondaryText) }
 
                 Section {
                     TextField(copy.notePlaceholder, text: $note, axis: .vertical)
                         .lineLimit(2...5)
-                        .foregroundStyle(.white)
-                        .listRowBackground(Color(white: 0.15))
+                        .foregroundStyle(DSColor.onSurface)
+                        .listRowBackground(DSColor.surface)
                 } header: {
-                    Text("備註").foregroundStyle(.gray)
+                    Text("備註").foregroundStyle(DSColor.secondaryText)
                 } footer: {
                     if let hint = copy.targetHint {
-                        Text(hint).foregroundStyle(.gray)
+                        Text(hint).foregroundStyle(DSColor.secondaryText)
                     }
                 }
 
                 Section {
                     ForEach($intervals) { $interval in
                         IntervalEditorRow(interval: $interval, showsDistance: copy.supportsDistanceIntervals)
-                            .listRowBackground(Color(white: 0.12))
-                            .listRowSeparatorTint(Color.gray.opacity(0.3))
+                            .listRowBackground(DSColor.surface)
+                            .listRowSeparatorTint(DSColor.hairline)
                     }
                     .onMove { intervals.move(fromOffsets: $0, toOffset: $1) }
                     .onDelete { intervals.remove(atOffsets: $0) }
 
                     Button(action: addInterval) {
                         Label("加入區間", systemImage: "plus.circle.fill")
-                            .foregroundStyle(.orange)
+                            .font(DSFont.headline)
+                            .foregroundStyle(sportMode.accentColor)
+                            .frame(minHeight: DSSize.minTouchTarget)
                     }
-                    .listRowBackground(Color(white: 0.12))
+                    .listRowBackground(DSColor.surface)
                 } header: {
                     HStack {
-                        Text(copy.intervalsHeader).foregroundStyle(.gray)
+                        Text(copy.intervalsHeader).foregroundStyle(DSColor.secondaryText)
                         Spacer()
-                        EditButton().font(.caption).foregroundStyle(.orange)
+                        EditButton().font(DSFont.label).foregroundStyle(sportMode.accentColor)
                     }
                 } footer: {
                     if let footer = copy.intervalsFooter {
-                        Text(footer).foregroundStyle(.gray)
+                        Text(footer).foregroundStyle(DSColor.secondaryText)
                     }
                 }
 
                 Section {
                     IntervalPreviewBar(intervals: intervals).frame(height: 44)
-                        .listRowBackground(Color(white: 0.08))
-                } header: { Text("課表預覽").foregroundStyle(.gray) }
+                        .listRowBackground(DSColor.surface)
+                } header: { Text("課表預覽").foregroundStyle(DSColor.secondaryText) }
             }
             .listStyle(.insetGrouped)
             .scrollContentBackground(.hidden)
-            .background(Color.black.ignoresSafeArea())
+            .background(DSColor.background.ignoresSafeArea())
+            .tint(sportMode.accentColor)
             .navigationTitle(existingPlan == nil ? copy.newTitle : copy.editTitle)
             .navigationBarTitleDisplayMode(.inline)
-            .toolbarColorScheme(.dark, for: .navigationBar)
             .toolbar {
                 ToolbarItem(placement: .topBarLeading) {
-                    Button("取消") { dismiss() }.foregroundStyle(.gray)
+                    Button("取消") { dismiss() }.foregroundStyle(DSColor.secondaryText)
                 }
                 ToolbarItem(placement: .topBarTrailing) {
                     Button("儲存") {
@@ -112,12 +114,13 @@ struct WorkoutEditorView: View {
                                               name: name, intervals: intervals, note: note))
                         dismiss()
                     }
-                    .foregroundStyle(.orange)
+                    .font(DSFont.button)
+                    .foregroundStyle((name.isEmpty || intervals.isEmpty) ? DSColor.tertiaryText : sportMode.accentColor)
                     .disabled(name.isEmpty || intervals.isEmpty)
                 }
             }
         }
-        .preferredColorScheme(.dark)
+        .dsAccent(sportMode)
     }
 
     private func addInterval() {
@@ -233,52 +236,56 @@ struct IntervalEditorRow: View {
     }
 
     var body: some View {
-        VStack(spacing: 10) {
+        VStack(spacing: DSSpacing.xs) {
             if showsDistance {
-                HStack(spacing: 8) {
-                    Label("距離", systemImage: "ruler")
-                        .font(.caption).foregroundStyle(.gray).frame(width: 56, alignment: .leading)
+                HStack(spacing: DSSpacing.xs) {
+                    fieldLabel("距離", systemImage: "ruler")
 
                     TextField("0", text: distanceBinding)
                         .keyboardType(.numberPad).frame(width: 72).multilineTextAlignment(.center)
-                        .foregroundStyle(.white)
+                        .foregroundStyle(DSColor.onSurface)
+                        .modifier(NumberFieldBackground())
 
-                    Text("公尺").font(.caption).foregroundStyle(.gray)
+                    Text("公尺").font(DSFont.caption).foregroundStyle(DSColor.secondaryText)
                     Spacer()
                     Text(interval.isDistanceBased ? "依距離切換" : "依時間切換")
-                        .font(.caption).foregroundStyle(interval.isDistanceBased ? .cyan : .gray)
+                        .font(DSFont.caption)
+                        .foregroundStyle(interval.isDistanceBased ? DSColor.info : DSColor.secondaryText)
                 }
             }
 
             // Duration
-            HStack(spacing: 8) {
-                Label("時間", systemImage: "timer")
-                    .font(.caption).foregroundStyle(.gray).frame(width: 56, alignment: .leading)
+            HStack(spacing: DSSpacing.xs) {
+                fieldLabel("時間", systemImage: "timer")
 
                 TextField("分", value: Binding(
                     get: { interval.durationSeconds / 60 },
                     set: { interval.durationSeconds = $0 * 60 + (interval.durationSeconds % 60) }
                 ), format: .number)
-                .keyboardType(.numberPad).frame(width: 40).multilineTextAlignment(.center).foregroundStyle(.white)
+                .keyboardType(.numberPad).frame(width: 40).multilineTextAlignment(.center)
+                .foregroundStyle(DSColor.onSurface)
+                .modifier(NumberFieldBackground())
 
-                Text("分").font(.caption).foregroundStyle(.gray)
+                Text("分").font(DSFont.caption).foregroundStyle(DSColor.secondaryText)
 
                 TextField("秒", value: Binding(
                     get: { interval.durationSeconds % 60 },
                     set: { interval.durationSeconds = (interval.durationSeconds / 60) * 60 + min(max($0, 0), 59) }
                 ), format: .number)
-                .keyboardType(.numberPad).frame(width: 40).multilineTextAlignment(.center).foregroundStyle(.white)
+                .keyboardType(.numberPad).frame(width: 40).multilineTextAlignment(.center)
+                .foregroundStyle(DSColor.onSurface)
+                .modifier(NumberFieldBackground())
 
-                Text("秒").font(.caption).foregroundStyle(.gray)
+                Text("秒").font(DSFont.caption).foregroundStyle(DSColor.secondaryText)
                 Spacer()
-                Text(interval.durationFormatted).font(.caption).foregroundStyle(.gray)
+                Text(interval.durationFormatted).font(DSFont.caption.monospacedDigit()).foregroundStyle(DSColor.secondaryText)
             }
 
             // Heart Rate slider
-            HStack(spacing: 8) {
-                Label("目標心率", systemImage: "heart.fill")
-                    .font(.caption).foregroundStyle(.gray).frame(width: 56, alignment: .leading)
+            HStack(spacing: DSSpacing.xs) {
+                fieldLabel("目標心率", systemImage: "heart.fill")
 
+                let zoneColor = DSColor.heartRateZone(HRZone.zone(for: interval.targetHeartRate))
                 Slider(
                     value: Binding(
                         get: { Double(interval.targetHeartRate) },
@@ -286,26 +293,50 @@ struct IntervalEditorRow: View {
                     ),
                     in: 80...195, step: 1
                 )
-                .tint(HRZone.zone(for: interval.targetHeartRate).color)
+                .tint(zoneColor)
 
                 Text("\(interval.targetHeartRate) bpm")
-                    .font(.caption.bold())
-                    .foregroundStyle(HRZone.zone(for: interval.targetHeartRate).color)
-                    .frame(width: 60, alignment: .trailing)
+                    .font(DSFont.label.monospacedDigit())
+                    .foregroundStyle(zoneColor)
+                    .lineLimit(1)
+                    .minimumScaleFactor(0.7)
+                    .frame(width: 64, alignment: .trailing)
             }
 
             // Zone indicator
             HStack {
                 Spacer()
                 let zone = HRZone.zone(for: interval.targetHeartRate)
-                Text("\(zone.label) \(zone.name)")
-                    .font(.system(size: 10, weight: .bold))
-                    .foregroundStyle(.black)
-                    .padding(.horizontal, 8).padding(.vertical, 2)
-                    .background(Capsule().fill(zone.color))
+                DSTag(text: "\(zone.label) \(zone.name)", tint: DSColor.heartRateZone(zone))
             }
         }
-        .padding(.vertical, 6)
+        .padding(.vertical, DSSpacing.xs)
+    }
+
+    /// 欄位左側小標（固定欄寬對齊；大字級時縮小而不換行）
+    private func fieldLabel(_ title: String, systemImage: String) -> some View {
+        Label(title, systemImage: systemImage)
+            .font(DSFont.caption).foregroundStyle(DSColor.secondaryText)
+            .lineLimit(1).minimumScaleFactor(0.6)
+            .frame(width: 56, alignment: .leading)
+    }
+}
+
+/// 數字輸入框底：surfaceMuted 填色 + border 外框（輸入框邊界 ≥ 3:1），最小高度 44pt 觸控
+private struct NumberFieldBackground: ViewModifier {
+    func body(content: Content) -> some View {
+        content
+            .font(DSFont.numeric)
+            .padding(.vertical, DSSpacing.xxs)
+            .frame(minHeight: DSSize.minTouchTarget)
+            .background(
+                RoundedRectangle(cornerRadius: DSRadius.sm / 2, style: .continuous)
+                    .fill(DSColor.surfaceMuted)
+            )
+            .overlay(
+                RoundedRectangle(cornerRadius: DSRadius.sm / 2, style: .continuous)
+                    .strokeBorder(DSColor.border, lineWidth: 1)
+            )
     }
 }
 
@@ -323,23 +354,23 @@ struct IntervalPreviewBar: View {
                         ? geo.size.width * CGFloat(interval.durationSeconds) / CGFloat(total)
                         : 0
                     let zone = HRZone.zone(for: interval.targetHeartRate)
-                    RoundedRectangle(cornerRadius: 3)
-                        .fill(hrGradient(zone.color))
+                    RoundedRectangle(cornerRadius: 3, style: .continuous)
+                        .fill(DSColor.heartRateZone(zone))
                         .frame(width: max(w - 1, 0))
                         .overlay(alignment: .bottom) {
                             if w > 28 {
+                                // 保留固定 9pt：標示在固定高度預覽條內，放大會溢出色條（完整數值見上方各區間列）。
+                                // 文字色取 surface：淺色為白（區間色偏深）、深色為近黑（區間色偏亮），兩者皆 ≥ 4.5:1
                                 Text("\(interval.targetHeartRate)")
-                                    .font(.system(size: 8, weight: .bold))
-                                    .foregroundStyle(.black.opacity(0.7))
+                                    .font(.system(size: 9, weight: .bold, design: .rounded).monospacedDigit())
+                                    .foregroundStyle(DSColor.surface)
+                                    .lineLimit(1)
+                                    .minimumScaleFactor(0.7)
                                     .padding(.bottom, 2)
                             }
                         }
                 }
             }
         }
-    }
-
-    private func hrGradient(_ c: Color) -> LinearGradient {
-        LinearGradient(colors: [c.opacity(0.7), c], startPoint: .bottom, endPoint: .top)
     }
 }

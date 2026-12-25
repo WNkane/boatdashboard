@@ -82,110 +82,100 @@ struct ActivityDetailView: View {
         FITExportDocument(activity: FITExportActivity(activity: activity, points: points))
     }
 
+    /// 本紀錄的模式色（每畫面一個 accent）
+    private var accent: Color { activity.sportMode.accentColor }
+
     var body: some View {
         ScrollView {
             VStack(spacing: 0) {
                 // ── Top map (Task 5.2) ─────────────────────────────
                 // 室內測功儀無 GPS 路線：隱藏地圖，改顯示測功儀摘要卡
                 if !activity.isIndoorErg {
-                    ActivityRouteMap(coordinates: coordinates, scrubCoord: scrubCoordinate)
+                    ActivityRouteMap(coordinates: coordinates, scrubCoord: scrubCoordinate, tint: accent)
                         .frame(height: 220)
                 }
 
-                // ── Stats strip ───────────────────────────────────
-                ActivityStatStrip(activity: activity)
-                    .padding(.horizontal, 16)
-                    .padding(.vertical, 10)
+                VStack(spacing: DSSpacing.sm) {
+                    // ── Stats strip ───────────────────────────────────
+                    ActivityStatStrip(activity: activity)
+                        .bonkCard(padding: DSSpacing.sm)
 
-                if let erg = activity.ergSummary {
-                    ErgSummaryCard(summary: erg)
-                        .padding(.horizontal, 16)
-                        .padding(.bottom, 10)
-                }
-
-                if activity.sportMode == .roadCycling {
-                    PowerSummaryStrip(activity: activity)
-                        .padding(.horizontal, 16)
-                        .padding(.bottom, 10)
-                }
-
-                if let workout = workoutSummary {
-                    WorkoutSummaryCard(summary: workout)
-                        .padding(.horizontal, 16)
-                        .padding(.bottom, 10)
-                }
-
-                if let shadow = routeShadowSummary {
-                    RouteShadowSummaryCard(summary: shadow, sourceKind: activity.distanceSourceKind)
-                        .padding(.horizontal, 16)
-                        .padding(.bottom, 10)
-                } else if activity.sportMode == .running, let kind = activity.distanceSourceKind {
-                    // 無路線投影統計（未附 GPX 路線）時只顯示距離來源；舊紀錄未標註不顯示
-                    DistanceSourceRow(kind: kind)
-                        .padding(.horizontal, 16)
-                        .padding(.bottom, 10)
-                }
-
-                Divider().background(Color.gray.opacity(0.2))
-
-                // ── Three charts (Tasks 6.1–6.4, 7.1–7.3) ────────
-                VStack(spacing: 0) {
-                    SpeedChartView(points: points, scrub: scrub)
-                        .frame(height: 160)
-                        .padding(.horizontal, 16)
-                        .padding(.vertical, 10)
-
-                    Divider().background(Color.gray.opacity(0.15))
-
-                    HeartRateChartView(points: points, scrub: scrub,
-                                       avgBpm: activity.averageHeartRate,
-                                       maxBpm: activity.maxHeartRate)
-                        .frame(height: 160)
-                        .padding(.horizontal, 16)
-                        .padding(.vertical, 10)
-
-                    Divider().background(Color.gray.opacity(0.15))
+                    if let erg = activity.ergSummary {
+                        ErgSummaryCard(summary: erg)
+                    }
 
                     if activity.sportMode == .roadCycling {
-                        CadenceChartView(points: points, scrub: scrub,
-                                         label: "踏頻", unit: "rpm", emptyText: "無踏頻數據")
-                            .frame(height: 160)
-                            .padding(.horizontal, 16)
-                            .padding(.vertical, 10)
+                        PowerSummaryStrip(activity: activity)
+                            .bonkCard(padding: DSSpacing.sm)
+                    }
 
-                        Divider().background(Color.gray.opacity(0.15))
+                    if let workout = workoutSummary {
+                        WorkoutSummaryCard(summary: workout)
+                    }
 
-                        PowerChartView(points: points, scrub: scrub)
-                            .frame(height: 160)
-                            .padding(.horizontal, 16)
-                            .padding(.vertical, 10)
-                    } else {
-                        CadenceChartView(points: points, scrub: scrub)
-                            .frame(height: 160)
-                            .padding(.horizontal, 16)
-                            .padding(.vertical, 10)
+                    if let shadow = routeShadowSummary {
+                        RouteShadowSummaryCard(summary: shadow, sourceKind: activity.distanceSourceKind)
+                    } else if activity.sportMode == .running, let kind = activity.distanceSourceKind {
+                        // 無路線投影統計（未附 GPX 路線）時只顯示距離來源；舊紀錄未標註不顯示
+                        DistanceSourceRow(kind: kind)
+                    }
 
-                        // 室內測功儀有 FTMS 功率時顯示功率曲線
-                        if activity.isIndoorErg && activity.averagePowerWatts != nil {
-                            Divider().background(Color.gray.opacity(0.15))
+                    // ── Three charts (Tasks 6.1–6.4, 7.1–7.3) ────────
+                    // 固定高度改 minHeight：大字級時標題列變高，圖表區仍保有最小高度
+                    VStack(spacing: 0) {
+                        SpeedChartView(points: points, scrub: scrub, lineColor: accent)
+                            .frame(minHeight: 160)
+                            .padding(.vertical, DSSpacing.sm)
 
-                            PowerChartView(points: points, scrub: scrub)
-                                .frame(height: 160)
-                                .padding(.horizontal, 16)
-                                .padding(.vertical, 10)
+                        DSDivider()
+
+                        HeartRateChartView(points: points, scrub: scrub,
+                                           avgBpm: activity.averageHeartRate,
+                                           maxBpm: activity.maxHeartRate)
+                            .frame(minHeight: 160)
+                            .padding(.vertical, DSSpacing.sm)
+
+                        DSDivider()
+
+                        if activity.sportMode == .roadCycling {
+                            CadenceChartView(points: points, scrub: scrub,
+                                             label: "踏頻", unit: "rpm", emptyText: "無踏頻數據")
+                                .frame(minHeight: 160)
+                                .padding(.vertical, DSSpacing.sm)
+
+                            DSDivider()
+
+                            PowerChartView(points: points, scrub: scrub, lineColor: accent)
+                                .frame(minHeight: 160)
+                                .padding(.vertical, DSSpacing.sm)
+                        } else {
+                            CadenceChartView(points: points, scrub: scrub)
+                                .frame(minHeight: 160)
+                                .padding(.vertical, DSSpacing.sm)
+
+                            // 室內測功儀有 FTMS 功率時顯示功率曲線
+                            if activity.isIndoorErg && activity.averagePowerWatts != nil {
+                                DSDivider()
+
+                                PowerChartView(points: points, scrub: scrub, lineColor: accent)
+                                    .frame(minHeight: 160)
+                                    .padding(.vertical, DSSpacing.sm)
+                            }
                         }
                     }
-                }
+                    .padding(.horizontal, DSSpacing.md)
+                    .bonkCard(padding: 0)
 
-                ExportInfoNote(hasGPX: gpxExportDocument != nil)
-                    .padding(.horizontal, 16)
-                    .padding(.vertical, 12)
+                    ExportInfoNote(hasGPX: gpxExportDocument != nil)
+                }
+                .padding(.horizontal, DSSpacing.md)
+                .padding(.vertical, DSSpacing.sm)
             }
         }
-        .background(Color.black.ignoresSafeArea())
+        .background(DSColor.background.ignoresSafeArea())
+        .dsAccent(activity.sportMode)
         .navigationTitle(activity.dateFormatted)
         .navigationBarTitleDisplayMode(.inline)
-        .toolbarColorScheme(.dark, for: .navigationBar)
         .toolbar {
             ToolbarItem(placement: .topBarTrailing) {
                 // GPX（有定位時）與 FIT 收在同一個匯出選單
@@ -204,7 +194,7 @@ struct ActivityDetailView: View {
                 } label: {
                     Label("匯出", systemImage: "square.and.arrow.up")
                 }
-                .tint(.orange)
+                .tint(accent)
             }
         }
     }
@@ -215,6 +205,8 @@ struct ActivityDetailView: View {
 struct ActivityRouteMap: UIViewRepresentable {
     let coordinates: [CLLocationCoordinate2D]
     let scrubCoord: CLLocationCoordinate2D?
+    /// 路線與定位標記色：模式色（DS 動態色，深淺色自動切換）
+    var tint: Color = DSColor.dragonBoat
 
     func makeUIView(context: Context) -> MKMapView {
         let map = MKMapView()
@@ -226,6 +218,7 @@ struct ActivityRouteMap: UIViewRepresentable {
     }
 
     func updateUIView(_ map: MKMapView, context: Context) {
+        context.coordinator.tint = UIColor(tint)
         map.removeOverlays(map.overlays)
         map.removeAnnotations(map.annotations.filter { !($0 is MKUserLocation) })
 
@@ -255,10 +248,13 @@ struct ActivityRouteMap: UIViewRepresentable {
     func makeCoordinator() -> Coordinator { Coordinator() }
 
     class Coordinator: NSObject, MKMapViewDelegate {
+        /// 由 updateUIView 寫入（先於 addOverlay / addAnnotation，渲染時取得最新模式色）
+        var tint: UIColor = UIColor(DSColor.dragonBoat)
+
         func mapView(_ map: MKMapView, rendererFor overlay: MKOverlay) -> MKOverlayRenderer {
             guard let pl = overlay as? MKPolyline else { return MKOverlayRenderer(overlay: overlay) }
             let r = MKPolylineRenderer(polyline: pl)
-            r.strokeColor = UIColor.orange
+            r.strokeColor = tint
             r.lineWidth   = 4
             return r
         }
@@ -266,7 +262,7 @@ struct ActivityRouteMap: UIViewRepresentable {
         func mapView(_ map: MKMapView, viewFor annotation: MKAnnotation) -> MKAnnotationView? {
             guard annotation is ScrubAnnotation else { return nil }
             let v = MKMarkerAnnotationView(annotation: annotation, reuseIdentifier: "scrub")
-            v.markerTintColor = .systemOrange
+            v.markerTintColor = tint
             v.glyphImage = UIImage(systemName: "circle.fill")
             return v
         }
@@ -285,26 +281,36 @@ struct ActivityStatStrip: View {
 
     var body: some View {
         HStack(spacing: 0) {
-            StatPill(label: "距離", value: String(format: "%.2f", activity.distanceKm), unit: "km", color: .cyan)
-            StatPill(label: "時間", value: activity.durationFormatted, unit: "", color: .white)
-            StatPill(label: "均速", value: String(format: "%.1f", activity.averageSpeedKmh), unit: "km/h", color: .orange)
+            StatPill(label: "距離", value: String(format: "%.2f", activity.distanceKm), unit: "km", color: activity.sportMode.accentColor)
+            StatPill(label: "時間", value: activity.durationFormatted, unit: "", color: DSColor.onSurface)
+            StatPill(label: "均速", value: String(format: "%.1f", activity.averageSpeedKmh), unit: "km/h", color: DSColor.onSurface)
             StatPill(label: "均心率", value: activity.averageHeartRate > 0 ? "\(activity.averageHeartRate)" : "--",
-                     unit: "bpm", color: HRZone.zone(for: activity.averageHeartRate).color)
+                     unit: "bpm", color: DSColor.heartRateZone(HRZone.zone(for: activity.averageHeartRate)))
         }
     }
 }
 
+/// 摘要數據格（小標籤在上 + tabular 數值 + 單位）；多格並排時大字級自動縮小不破版
 struct StatPill: View {
     let label: String; let value: String; let unit: String; let color: Color
     var body: some View {
-        VStack(spacing: 2) {
-            Text(label).font(.caption2).foregroundStyle(.gray)
-            HStack(alignment: .lastTextBaseline, spacing: 2) {
-                Text(value).font(.system(size: 18, weight: .bold, design: .rounded)).foregroundStyle(color).monospacedDigit()
-                if !unit.isEmpty { Text(unit).font(.system(size: 9)).foregroundStyle(.gray) }
+        VStack(spacing: DSSpacing.xxs / 2) {
+            Text(label)
+                .font(DSFont.caption).foregroundStyle(DSColor.secondaryText)
+                .lineLimit(1).minimumScaleFactor(0.7)
+            HStack(alignment: .lastTextBaseline, spacing: DSSpacing.xxs / 2) {
+                Text(value)
+                    .font(DSFont.numeric)
+                    .foregroundStyle(color)
+                    .lineLimit(1).minimumScaleFactor(0.5)
+                if !unit.isEmpty {
+                    Text(unit).font(DSFont.caption).foregroundStyle(DSColor.secondaryText)
+                        .lineLimit(1).fixedSize()
+                }
             }
         }
         .frame(maxWidth: .infinity)
+        .accessibilityElement(children: .combine)
     }
 }
 
@@ -349,7 +355,8 @@ struct SpeedChartView: View {
         return smoothed.min(by: { abs($0.ts.timeIntervalSince(t)) < abs($1.ts.timeIntervalSince(t)) })?.v
     }
 
-    private let lineColor = Color(red: 0.4, green: 0.8, blue: 1.0)
+    /// 資料線色：模式色（由呼叫端傳入紀錄所屬模式）
+    var lineColor: Color = DSColor.dragonBoat
 
     var body: some View {
         ChartContainer(label: "時速", unit: "km/h", color: lineColor, scrubValue: scrubValue.map { String(format: "%.1f", $0) }) {
@@ -361,13 +368,13 @@ struct SpeedChartView: View {
                     .foregroundStyle(lineColor).lineStyle(StrokeStyle(lineWidth: 2))
                 if let t = scrub.time {
                     RuleMark(x: .value("scrub", t))
-                        .foregroundStyle(Color.white.opacity(0.5))
+                        .foregroundStyle(DSColor.secondaryText)
                         .lineStyle(StrokeStyle(lineWidth: 1, dash: [4]))
                 }
             }
             .chartXAxis(.hidden)
-            .chartYAxis { AxisMarks { AxisGridLine(stroke: StrokeStyle(dash: [4])).foregroundStyle(Color.gray.opacity(0.25)); AxisValueLabel().foregroundStyle(Color.gray) } }
-            .chartPlotStyle { $0.background(Color(white: 0.08)) }
+            .chartYAxis { AxisMarks { AxisGridLine(stroke: StrokeStyle(lineWidth: 1, dash: [4])).foregroundStyle(DSColor.hairline); AxisValueLabel().foregroundStyle(DSColor.secondaryText) } }
+            .chartPlotStyle { $0.background(DSColor.surfaceElevated) }
             .overlay { ScrubGestureOverlay(timestamps: smoothed.map(\.ts), scrub: scrub) }
         }
     }
@@ -393,17 +400,14 @@ struct HeartRateChartView: View {
         return smoothed.min(by: { abs($0.ts.timeIntervalSince(t)) < abs($1.ts.timeIntervalSince(t)) })?.v
     }
 
-    private let lineColor = Color(red: 1.0, green: 0.2, blue: 0.3)
+    /// 心率曲線固定用紅色語意（danger，與 Z5 同色），不隨模式改變
+    private let lineColor = DSColor.danger
 
     var body: some View {
         ChartContainer(label: "心率", unit: "bpm", color: lineColor,
                        scrubValue: scrubValue.map { String(format: "%.0f", $0) }) {
             if smoothed.isEmpty {
-                ZStack {
-                    Color(white: 0.08)
-                    Text("無心率數據").foregroundStyle(.gray).font(.caption)
-                }
-                .clipShape(RoundedRectangle(cornerRadius: 8))
+                ChartEmptyState(text: "無心率數據")
             } else {
                 Chart(smoothed, id: \.ts) { item in
                     AreaMark(x: .value("時間", item.ts), y: .value("bpm", item.v))
@@ -416,7 +420,7 @@ struct HeartRateChartView: View {
                             .foregroundStyle(lineColor.opacity(0.6))
                             .lineStyle(StrokeStyle(lineWidth: 1, dash: [4]))
                             .annotation(position: .trailing) {
-                                Text("均\(avgBpm)").font(.system(size: 9)).foregroundStyle(lineColor.opacity(0.8))
+                                Text("均\(avgBpm)").font(DSFont.caption.monospacedDigit()).foregroundStyle(lineColor)
                             }
                     }
                     if maxBpm > 0 {
@@ -424,18 +428,18 @@ struct HeartRateChartView: View {
                             .foregroundStyle(lineColor.opacity(0.4))
                             .lineStyle(StrokeStyle(lineWidth: 1, dash: [2, 4]))
                             .annotation(position: .trailing) {
-                                Text("最高\(maxBpm)").font(.system(size: 9)).foregroundStyle(lineColor.opacity(0.6))
+                                Text("最高\(maxBpm)").font(DSFont.caption.monospacedDigit()).foregroundStyle(DSColor.secondaryText)
                             }
                     }
                     if let t = scrub.time {
                         RuleMark(x: .value("scrub", t))
-                            .foregroundStyle(Color.white.opacity(0.5))
+                            .foregroundStyle(DSColor.secondaryText)
                             .lineStyle(StrokeStyle(lineWidth: 1, dash: [4]))
                     }
                 }
                 .chartXAxis(.hidden)
-                .chartYAxis { AxisMarks { AxisGridLine(stroke: StrokeStyle(dash: [4])).foregroundStyle(Color.gray.opacity(0.25)); AxisValueLabel().foregroundStyle(Color.gray) } }
-                .chartPlotStyle { $0.background(Color(white: 0.08)) }
+                .chartYAxis { AxisMarks { AxisGridLine(stroke: StrokeStyle(lineWidth: 1, dash: [4])).foregroundStyle(DSColor.hairline); AxisValueLabel().foregroundStyle(DSColor.secondaryText) } }
+                .chartPlotStyle { $0.background(DSColor.surfaceElevated) }
                 .overlay { ScrubGestureOverlay(timestamps: smoothed.map(\.ts), scrub: scrub) }
             }
         }
@@ -461,31 +465,30 @@ struct CadenceChartView: View {
         return data.min(by: { abs($0.ts.timeIntervalSince(t)) < abs($1.ts.timeIntervalSince(t)) })?.v
     }
 
+    /// 槳頻 / 踏頻曲線用資訊色（與模式色的速度 / 功率曲線區隔）
+    private let lineColor = DSColor.info
+
     var body: some View {
-        ChartContainer(label: label, unit: unit, color: .orange,
+        ChartContainer(label: label, unit: unit, color: lineColor,
                        scrubValue: scrubValue.map { String(format: "%.0f", $0) }) {
             if data.isEmpty {
-                ZStack {
-                    Color(white: 0.08)
-                    Text(emptyText).foregroundStyle(.gray).font(.caption)
-                }
-                .clipShape(RoundedRectangle(cornerRadius: 8))
+                ChartEmptyState(text: emptyText)
             } else {
                 Chart(data, id: \.ts) { item in
                     AreaMark(x: .value("時間", item.ts), y: .value("spm", item.v))
-                        .foregroundStyle(LinearGradient(colors: [Color.orange.opacity(0.4), Color.orange.opacity(0.05)],
+                        .foregroundStyle(LinearGradient(colors: [lineColor.opacity(0.4), lineColor.opacity(0.05)],
                                                        startPoint: .top, endPoint: .bottom))
                     LineMark(x: .value("時間", item.ts), y: .value("spm", item.v))
-                        .foregroundStyle(Color.orange).lineStyle(StrokeStyle(lineWidth: 2))
+                        .foregroundStyle(lineColor).lineStyle(StrokeStyle(lineWidth: 2))
                     if let t = scrub.time {
                         RuleMark(x: .value("scrub", t))
-                            .foregroundStyle(Color.white.opacity(0.5))
+                            .foregroundStyle(DSColor.secondaryText)
                             .lineStyle(StrokeStyle(lineWidth: 1, dash: [4]))
                     }
                 }
                 .chartXAxis(.hidden)
-                .chartYAxis { AxisMarks { AxisGridLine(stroke: StrokeStyle(dash: [4])).foregroundStyle(Color.gray.opacity(0.25)); AxisValueLabel().foregroundStyle(Color.gray) } }
-                .chartPlotStyle { $0.background(Color(white: 0.08)) }
+                .chartYAxis { AxisMarks { AxisGridLine(stroke: StrokeStyle(lineWidth: 1, dash: [4])).foregroundStyle(DSColor.hairline); AxisValueLabel().foregroundStyle(DSColor.secondaryText) } }
+                .chartPlotStyle { $0.background(DSColor.surfaceElevated) }
                 .overlay { ScrubGestureOverlay(timestamps: data.map(\.ts), scrub: scrub) }
             }
         }
@@ -499,11 +502,11 @@ struct PowerSummaryStrip: View {
 
     var body: some View {
         HStack(spacing: 0) {
-            StatPill(label: "平均功率", value: CyclingFormat.watts(activity.averagePowerWatts), unit: "W", color: .green)
-            StatPill(label: "NP", value: CyclingFormat.watts(activity.normalizedPowerWatts), unit: "W", color: .green)
-            StatPill(label: "最大", value: CyclingFormat.watts(activity.maxPowerWatts.map { Double($0) }), unit: "W", color: .white)
-            StatPill(label: "IF", value: CyclingFormat.intensity(activity.intensityFactor), unit: "", color: .white)
-            StatPill(label: "TSS", value: CyclingFormat.tss(activity.trainingStressScore), unit: "", color: .white)
+            StatPill(label: "平均功率", value: CyclingFormat.watts(activity.averagePowerWatts), unit: "W", color: SportMode.roadCycling.accentColor)
+            StatPill(label: "NP", value: CyclingFormat.watts(activity.normalizedPowerWatts), unit: "W", color: SportMode.roadCycling.accentColor)
+            StatPill(label: "最大", value: CyclingFormat.watts(activity.maxPowerWatts.map { Double($0) }), unit: "W", color: DSColor.onSurface)
+            StatPill(label: "IF", value: CyclingFormat.intensity(activity.intensityFactor), unit: "", color: DSColor.onSurface)
+            StatPill(label: "TSS", value: CyclingFormat.tss(activity.trainingStressScore), unit: "", color: DSColor.onSurface)
         }
     }
 }
@@ -524,31 +527,30 @@ struct PowerChartView: View {
         return smoothed.min(by: { abs($0.ts.timeIntervalSince(t)) < abs($1.ts.timeIntervalSince(t)) })?.v
     }
 
+    /// 資料線色：模式色（公路車 lime / 測功儀龍舟 teal，由呼叫端傳入）
+    var lineColor: Color = DSColor.cycling
+
     var body: some View {
-        ChartContainer(label: "功率", unit: "W", color: .green,
+        ChartContainer(label: "功率", unit: "W", color: lineColor,
                        scrubValue: scrubValue.map { String(format: "%.0f", $0) }) {
             if smoothed.isEmpty {
-                ZStack {
-                    Color(white: 0.08)
-                    Text("無功率數據").foregroundStyle(.gray).font(.caption)
-                }
-                .clipShape(RoundedRectangle(cornerRadius: 8))
+                ChartEmptyState(text: "無功率數據")
             } else {
                 Chart(smoothed, id: \.ts) { item in
                     AreaMark(x: .value("時間", item.ts), y: .value("W", item.v))
-                        .foregroundStyle(LinearGradient(colors: [Color.green.opacity(0.4), Color.green.opacity(0.05)],
+                        .foregroundStyle(LinearGradient(colors: [lineColor.opacity(0.4), lineColor.opacity(0.05)],
                                                        startPoint: .top, endPoint: .bottom))
                     LineMark(x: .value("時間", item.ts), y: .value("W", item.v))
-                        .foregroundStyle(Color.green).lineStyle(StrokeStyle(lineWidth: 2))
+                        .foregroundStyle(lineColor).lineStyle(StrokeStyle(lineWidth: 2))
                     if let t = scrub.time {
                         RuleMark(x: .value("scrub", t))
-                            .foregroundStyle(Color.white.opacity(0.5))
+                            .foregroundStyle(DSColor.secondaryText)
                             .lineStyle(StrokeStyle(lineWidth: 1, dash: [4]))
                     }
                 }
                 .chartXAxis(.hidden)
-                .chartYAxis { AxisMarks { AxisGridLine(stroke: StrokeStyle(dash: [4])).foregroundStyle(Color.gray.opacity(0.25)); AxisValueLabel().foregroundStyle(Color.gray) } }
-                .chartPlotStyle { $0.background(Color(white: 0.08)) }
+                .chartYAxis { AxisMarks { AxisGridLine(stroke: StrokeStyle(lineWidth: 1, dash: [4])).foregroundStyle(DSColor.hairline); AxisValueLabel().foregroundStyle(DSColor.secondaryText) } }
+                .chartPlotStyle { $0.background(DSColor.surfaceElevated) }
                 .overlay { ScrubGestureOverlay(timestamps: smoothed.map(\.ts), scrub: scrub) }
             }
         }
@@ -584,25 +586,25 @@ struct RouteShadowSummaryCard: View {
     }
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 8) {
+        VStack(alignment: .leading, spacing: DSSpacing.xs) {
             HStack {
                 Label(titleText, systemImage: "map")
-                    .font(.caption.bold())
-                    .foregroundStyle(usedForMainDistance ? Color.green : Color.orange)
+                    .font(DSFont.label)
+                    .foregroundStyle(usedForMainDistance ? DSColor.success : SportMode.running.accentColor)
                 Spacer()
                 Text(String(format: "比例 %.4f", summary.scaleFactor))
-                    .font(.caption2.monospacedDigit())
-                    .foregroundStyle(.gray)
+                    .font(DSFont.caption.monospacedDigit())
+                    .foregroundStyle(DSColor.secondaryText)
             }
 
             HStack(spacing: 0) {
-                StatPill(label: "投影距離", value: RunFormat.km(summary.finalRouteMatchedMeters), unit: "km", color: .cyan)
-                StatPill(label: "平均偏差", value: avgDevText, unit: "m", color: .orange)
-                StatPill(label: "最大偏差", value: maxDevText, unit: "m", color: .white)
-                StatPill(label: "鎖定率", value: lockedText, unit: "%", color: .green)
+                StatPill(label: "投影距離", value: RunFormat.km(summary.finalRouteMatchedMeters), unit: "km", color: SportMode.running.accentColor)
+                StatPill(label: "平均偏差", value: avgDevText, unit: "m", color: DSColor.onSurface)
+                StatPill(label: "最大偏差", value: maxDevText, unit: "m", color: DSColor.onSurface)
+                StatPill(label: "鎖定率", value: lockedText, unit: "%", color: DSColor.success)
             }
 
-            HStack(spacing: 8) {
+            HStack(spacing: DSSpacing.xs) {
                 if let name = summary.routeName, !name.isEmpty {
                     Text(name).lineLimit(1)
                     Text("·")
@@ -611,17 +613,16 @@ struct RouteShadowSummaryCard: View {
                 Text("·")
                 Text("終點差 \(RunFormat.signedMeters(summary.finalDeviationMeters))")
             }
-            .font(.caption2.monospacedDigit())
-            .foregroundStyle(.gray)
+            .font(DSFont.caption.monospacedDigit())
+            .foregroundStyle(DSColor.secondaryText)
 
             if let kind = sourceKind {
                 Text("距離來源：\(kind.displayName)")
-                    .font(.caption2)
-                    .foregroundStyle(.gray)
+                    .font(DSFont.caption)
+                    .foregroundStyle(DSColor.secondaryText)
             }
         }
-        .padding(12)
-        .background(RoundedRectangle(cornerRadius: 10).fill(Color(white: 0.08)))
+        .bonkCard(padding: DSSpacing.sm)
     }
 }
 
@@ -632,15 +633,14 @@ struct DistanceSourceRow: View {
     var body: some View {
         HStack {
             Label("距離來源", systemImage: kind == .gps ? "location.fill" : "map")
-                .font(.caption.bold())
-                .foregroundStyle(.gray)
+                .font(DSFont.label)
+                .foregroundStyle(DSColor.secondaryText)
             Spacer()
             Text(kind.displayName)
-                .font(.caption)
-                .foregroundStyle(.white)
+                .font(DSFont.bodySmall)
+                .foregroundStyle(DSColor.onSurface)
         }
-        .padding(12)
-        .background(RoundedRectangle(cornerRadius: 10).fill(Color(white: 0.08)))
+        .bonkCard(padding: DSSpacing.sm)
     }
 }
 
@@ -666,57 +666,56 @@ struct ErgSummaryCard: View {
     }
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 10) {
+        VStack(alignment: .leading, spacing: DSSpacing.xs) {
             HStack {
                 Label("室內測功儀", systemImage: "figure.rower")
-                    .font(.caption.bold())
-                    .foregroundStyle(Color.teal)
+                    .font(DSFont.label)
+                    .foregroundStyle(SportMode.dragonBoat.accentColor)
                 Spacer()
                 Text("計槳：\(summary.strokeSource.displayName)")
-                    .font(.caption2)
-                    .foregroundStyle(.gray)
+                    .font(DSFont.caption)
+                    .foregroundStyle(DSColor.secondaryText)
             }
 
             HStack(spacing: 0) {
-                StatPill(label: "槳數", value: "\(summary.strokeCount)", unit: "", color: .white)
-                StatPill(label: "均槳頻", value: avgSPMText, unit: "spm", color: .purple)
-                StatPill(label: "最高槳頻", value: summary.maxSPM > 0 ? "\(summary.maxSPM)" : "--", unit: "spm", color: .purple)
+                StatPill(label: "槳數", value: "\(summary.strokeCount)", unit: "", color: DSColor.onSurface)
+                StatPill(label: "均槳頻", value: avgSPMText, unit: "spm", color: SportMode.dragonBoat.accentColor)
+                StatPill(label: "最高槳頻", value: summary.maxSPM > 0 ? "\(summary.maxSPM)" : "--", unit: "spm", color: SportMode.dragonBoat.accentColor)
             }
 
             if summary.averagePowerWatts != nil || summary.maxPowerWatts != nil {
                 HStack(spacing: 0) {
-                    StatPill(label: "平均功率", value: avgPowerText, unit: "W", color: .green)
-                    StatPill(label: "最大功率", value: maxPowerText, unit: "W", color: .white)
+                    StatPill(label: "平均功率", value: avgPowerText, unit: "W", color: SportMode.dragonBoat.accentColor)
+                    StatPill(label: "最大功率", value: maxPowerText, unit: "W", color: DSColor.onSurface)
                     if let d = summary.decouplingPercent, d.isFinite {
-                        StatPill(label: "解耦", value: String(format: "%.1f", d), unit: "%", color: .orange)
+                        StatPill(label: "解耦", value: String(format: "%.1f", d), unit: "%", color: DSColor.onSurface)
                     }
                 }
             }
 
-            Divider().background(Color.gray.opacity(0.3))
+            DSDivider()
 
             HStack {
                 Text("距離來源")
-                    .font(.caption.bold())
-                    .foregroundStyle(.gray)
+                    .font(DSFont.label)
+                    .foregroundStyle(DSColor.secondaryText)
                 Spacer()
                 Text(summary.distanceSource.label)
-                    .font(.caption)
-                    .foregroundStyle(summary.isEstimatedDistance ? Color.yellow : Color.white)
+                    .font(DSFont.bodySmall)
+                    .foregroundStyle(summary.isEstimatedDistance ? DSColor.warning : DSColor.onSurface)
             }
             if summary.isEstimatedDistance {
                 Text(String(format: "距離為估算值（每槳 %.1f m × 槳數），僅供趨勢參考，與水上距離不可直接比較。",
                             summary.metersPerStroke))
-                    .font(.caption2)
-                    .foregroundStyle(.gray)
+                    .font(DSFont.caption)
+                    .foregroundStyle(DSColor.secondaryText)
                     .fixedSize(horizontal: false, vertical: true)
             }
             Text("靈敏度 \(summary.sensitivity.displayName)・配戴 \(summary.wrist.displayName)")
-                .font(.caption2)
-                .foregroundStyle(.gray)
+                .font(DSFont.caption)
+                .foregroundStyle(DSColor.secondaryText)
         }
-        .padding(12)
-        .background(RoundedRectangle(cornerRadius: 10).fill(Color(white: 0.08)))
+        .bonkCard(padding: DSSpacing.sm)
     }
 }
 
@@ -779,21 +778,38 @@ struct ExportInfoNote: View {
     let hasGPX: Bool
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 4) {
+        VStack(alignment: .leading, spacing: DSSpacing.xxs) {
             Label("匯出", systemImage: "square.and.arrow.up")
-                .font(.caption.bold()).foregroundStyle(.orange)
+                .font(DSFont.label).foregroundStyle(accent.color)
             Text("右上角「匯出」可產生 FIT 檔，存到「檔案」或傳送到其他 App；之後在 Strava 網站以「Upload activity」手動上傳。App 不會直接上傳到 Strava。")
-                .font(.caption2).foregroundStyle(.gray)
+                .font(DSFont.caption).foregroundStyle(DSColor.secondaryText)
                 .fixedSize(horizontal: false, vertical: true)
             if !hasGPX {
                 Text("此紀錄沒有定位資料，FIT 只含時間、心率、踏頻 / 功率等數據；不提供 GPX。")
-                    .font(.caption2).foregroundStyle(.gray)
+                    .font(DSFont.caption).foregroundStyle(DSColor.secondaryText)
                     .fixedSize(horizontal: false, vertical: true)
             }
         }
         .frame(maxWidth: .infinity, alignment: .leading)
-        .padding(12)
-        .background(RoundedRectangle(cornerRadius: 10).fill(Color(white: 0.08)))
+        .bonkCard(padding: DSSpacing.sm)
+    }
+
+    /// 模式色由 ActivityDetailView 以 `.dsAccent` 注入
+    @Environment(\.dsAccent) private var accent
+}
+
+// MARK: - Chart Empty State
+
+/// 圖表無資料時的佔位（elevated 底 + 次要文字，深淺色皆可讀）
+struct ChartEmptyState: View {
+    let text: String
+
+    var body: some View {
+        ZStack {
+            DSColor.surfaceElevated
+            Text(text).foregroundStyle(DSColor.secondaryText).font(DSFont.caption)
+        }
+        .clipShape(RoundedRectangle(cornerRadius: DSRadius.sm - DSSpacing.xxs, style: .continuous))
     }
 }
 
@@ -807,21 +823,18 @@ struct ChartContainer<Content: View>: View {
     @ViewBuilder let content: () -> Content
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 6) {
+        VStack(alignment: .leading, spacing: DSSpacing.xs) {
             HStack {
-                Text(label).font(.caption.bold()).foregroundStyle(color)
+                Text(label).font(DSFont.label).foregroundStyle(color)
                 if let val = scrubValue {
-                    Text("▸ \(val) \(unit)")
-                        .font(.caption.bold())
-                        .foregroundStyle(.white)
-                        .padding(.horizontal, 8).padding(.vertical, 2)
-                        .background(Capsule().fill(color.opacity(0.25)))
+                    DSTag(text: "▸ \(val) \(unit)", tint: color)
                 }
                 Spacer()
-                Text(unit).font(.caption2).foregroundStyle(.gray)
+                Text(unit).font(DSFont.caption).foregroundStyle(DSColor.secondaryText)
             }
             content()
-                .clipShape(RoundedRectangle(cornerRadius: 8))
+                .frame(minHeight: 120)
+                .clipShape(RoundedRectangle(cornerRadius: DSRadius.sm - DSSpacing.xxs, style: .continuous))
         }
     }
 }

@@ -18,53 +18,55 @@ struct RecordsView: View {
     var body: some View {
         Group {
             if activities.isEmpty {
-                VStack(spacing: 16) {
+                VStack(spacing: DSSpacing.md) {
                     if sportSettings.sportMode != .dragonBoat {
                         SweetSpotCardView(mode: sportSettings.sportMode,
                                           activityCount: 0,
                                           latestActivityID: nil)
-                            .padding(.horizontal)
-                            .padding(.top, 12)
+                            .padding(.horizontal, DSSpacing.md)
+                            .padding(.top, DSSpacing.sm)
                     }
                     Spacer()
-                    VStack(spacing: 12) {
+                    VStack(spacing: DSSpacing.sm) {
                         Image(systemName: "tray")
-                            .font(.system(size: 44)).foregroundStyle(.gray)
+                            .font(DSFont.displayScaled).foregroundStyle(DSColor.secondaryText)
+                            .accessibilityHidden(true)
                         Text("尚無訓練紀錄")
-                            .font(.headline).foregroundStyle(.white)
+                            .font(DSFont.headline).foregroundStyle(DSColor.onSurface)
                         Text("完成第一次訓練後紀錄將出現在這裡")
-                            .font(.caption).foregroundStyle(.gray).multilineTextAlignment(.center)
+                            .font(DSFont.caption).foregroundStyle(DSColor.secondaryText).multilineTextAlignment(.center)
                     }
+                    .padding(.horizontal, DSSpacing.md)
                     Spacer()
                 }
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
-                .background(Color.black.ignoresSafeArea())
+                .background(DSColor.background.ignoresSafeArea())
             } else {
                 List {
                     if sportSettings.sportMode != .dragonBoat {
                         SweetSpotCardView(mode: sportSettings.sportMode,
                                           activityCount: modeActivities.count,
                                           latestActivityID: modeActivities.first?.id)
-                            .listRowInsets(EdgeInsets(top: 8, leading: 16, bottom: 8, trailing: 16))
-                            .listRowBackground(Color.black)
+                            .listRowInsets(EdgeInsets(top: DSSpacing.xs, leading: DSSpacing.md,
+                                                      bottom: DSSpacing.xs, trailing: DSSpacing.md))
+                            .listRowBackground(DSColor.background)
                             .listRowSeparator(.hidden)
                     }
                     ForEach(activities) { activity in
                         ActivityRow(activity: activity)
                             .contentShape(Rectangle())
                             .onTapGesture { selectedActivity = activity }
-                            .listRowBackground(Color(white: 0.1))
-                            .listRowSeparatorTint(Color.gray.opacity(0.3))
+                            .listRowBackground(DSColor.surface)
+                            .listRowSeparatorTint(DSColor.hairline)
                     }
                     .onDelete(perform: deleteActivities)
                 }
                 .listStyle(.plain)
                 .scrollContentBackground(.hidden)
-                .background(Color.black.ignoresSafeArea())
+                .background(DSColor.background.ignoresSafeArea())
             }
         }
         .navigationTitle("訓練紀錄")
-        .toolbarColorScheme(.dark, for: .navigationBar)
         .navigationDestination(item: $selectedActivity) { activity in
             ActivityDetailView(activity: activity)
         }
@@ -84,89 +86,79 @@ struct ActivityRow: View {
     let activity: DragonBoatActivity
 
     var body: some View {
-        HStack(spacing: 12) {
-            VStack(alignment: .leading, spacing: 6) {
-                HStack(spacing: 8) {
+        HStack(spacing: DSSpacing.sm) {
+            VStack(alignment: .leading, spacing: DSSpacing.xs) {
+                HStack(spacing: DSSpacing.xs) {
                     if activity.isIndoorErg {
                         ErgActivityBadge()
                     } else {
                         SportModeBadge(mode: activity.sportMode)
                     }
                     Text(activity.dateFormatted)
-                        .font(.subheadline.bold()).foregroundStyle(.white)
+                        .font(DSFont.headline).foregroundStyle(DSColor.onSurface)
+                        .lineLimit(1).minimumScaleFactor(0.7)
                     if activity.isRecoveredFromCrash == true {
                         Image(systemName: "arrow.clockwise.circle")
-                            .font(.caption).foregroundStyle(.yellow)
+                            .font(DSFont.caption).foregroundStyle(DSColor.warning)
                             .accessibilityLabel("由未完成紀錄復原")
                     }
                     if let name = activity.workoutName {
-                        Text(name)
-                            .font(.caption).foregroundStyle(.orange)
-                            .padding(.horizontal, 6).padding(.vertical, 2)
-                            .background(Color.orange.opacity(0.15))
-                            .clipShape(Capsule())
+                        DSTag(text: name, tint: activity.sportMode.accentColor)
                     }
                 }
-                HStack(spacing: 14) {
+                HStack(spacing: DSSpacing.sm) {
                     Label(String(format: "%.2f km", activity.distanceKm),
                           systemImage: "arrow.triangle.swap")
-                        .font(.caption).foregroundStyle(.gray)
+                        .font(DSFont.caption.monospacedDigit()).foregroundStyle(DSColor.secondaryText)
                     if activity.sportMode == .running {
                         Label("\(RunFormat.pace(activity.averagePaceSecPerKm)) /km",
                               systemImage: "speedometer")
-                            .font(.caption).foregroundStyle(.gray)
+                            .font(DSFont.caption.monospacedDigit()).foregroundStyle(DSColor.secondaryText)
                     } else {
                         Label(String(format: "%.1f km/h", activity.averageSpeedKmh),
                               systemImage: "speedometer")
-                            .font(.caption).foregroundStyle(.gray)
+                            .font(DSFont.caption.monospacedDigit()).foregroundStyle(DSColor.secondaryText)
                     }
                     Label(activity.durationFormatted, systemImage: "timer")
-                        .font(.caption).foregroundStyle(.gray)
+                        .font(DSFont.caption.monospacedDigit()).foregroundStyle(DSColor.secondaryText)
                     if activity.sportMode == .roadCycling, let np = activity.normalizedPowerWatts {
                         Label("NP \(CyclingFormat.watts(np)) W", systemImage: "bolt.fill")
-                            .font(.caption).foregroundStyle(.gray)
+                            .font(DSFont.caption.monospacedDigit()).foregroundStyle(DSColor.secondaryText)
                     }
                 }
                 if let erg = activity.ergSummary {
                     // 室內測功儀：距離來源標註（估算 / 手動校正 / FTMS）
                     Text("距離來源：\(erg.distanceSource.label)・\(erg.strokeCount) 槳")
-                        .font(.caption2)
-                        .foregroundStyle(erg.isEstimatedDistance ? Color.yellow : Color.gray)
+                        .font(DSFont.caption)
+                        .foregroundStyle(erg.isEstimatedDistance ? DSColor.warning : DSColor.secondaryText)
                 }
             }
             Spacer()
-            VStack(alignment: .trailing, spacing: 2) {
+            VStack(alignment: .trailing, spacing: DSSpacing.xxs) {
                 if activity.maxHeartRate > 0 {
                     let zone = HRZone.zone(for: activity.maxHeartRate)
+                    let zoneColor = DSColor.heartRateZone(zone)
                     Text("\(activity.maxHeartRate)")
-                        .font(.headline.bold()).foregroundStyle(zone.color)
-                    HStack(spacing: 4) {
-                        Text(zone.label)
-                            .font(.system(size: 9, weight: .bold))
-                            .foregroundStyle(.black)
-                            .padding(.horizontal, 5).padding(.vertical, 1)
-                            .background(Capsule().fill(zone.color))
-                        Text("bpm").font(.caption2).foregroundStyle(.gray)
+                        .font(DSFont.numeric).foregroundStyle(zoneColor)
+                    HStack(spacing: DSSpacing.xxs) {
+                        DSTag(text: zone.label, tint: zoneColor)
+                        Text("bpm").font(DSFont.caption).foregroundStyle(DSColor.secondaryText)
                     }
                 } else {
-                    Text("--").font(.headline.bold()).foregroundStyle(.gray)
-                    Text("最高心率").font(.caption2).foregroundStyle(.gray)
+                    Text("--").font(DSFont.numeric).foregroundStyle(DSColor.secondaryText)
+                    Text("最高心率").font(DSFont.caption).foregroundStyle(DSColor.secondaryText)
                 }
             }
         }
-        .padding(.vertical, 8)
+        .padding(.vertical, DSSpacing.xs)
     }
 }
 
 // MARK: - Indoor Erg Badge
 
-/// 室內測功儀紀錄徽章（取代龍舟 SportModeBadge，與水上紀錄區隔）
+/// 室內測功儀紀錄徽章（取代龍舟 SportModeBadge，與水上紀錄區隔；龍舟模式色）
 struct ErgActivityBadge: View {
     var body: some View {
-        Label("室內測功儀", systemImage: "figure.rower")
-            .font(.system(size: 10, weight: .bold))
-            .foregroundStyle(.black)
-            .padding(.horizontal, 6).padding(.vertical, 2)
-            .background(Capsule().fill(Color.teal))
+        DSTag(text: "室內測功儀", systemImage: "figure.rower", tint: SportMode.dragonBoat.accentColor)
     }
 }

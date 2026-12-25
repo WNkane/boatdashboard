@@ -10,100 +10,100 @@ struct ActivitySummaryView: View {
     @Environment(\.dismiss) private var dismiss
 
     @State private var saveStatus: String? = nil
+    /// 呈現端注入的模式色
+    @Environment(\.dsAccent) private var accent
+    /// 存圖時沿用目前外觀，讓相簿圖片與畫面一致（不鎖定深色）
+    @Environment(\.colorScheme) private var colorScheme
 
     var body: some View {
         NavigationStack {
             ScrollView {
-                VStack(spacing: 20) {
+                VStack(spacing: DSSpacing.md) {
 
                     // 1. Static route map with polyline
-                    RouteMapView(coordinates: locationManager.routeCoordinates)
+                    RouteMapView(coordinates: locationManager.routeCoordinates, tint: accent.color)
                         .frame(height: 220)
-                        .clipShape(RoundedRectangle(cornerRadius: 12))
-                        .padding(.horizontal)
+                        .clipShape(RoundedRectangle(cornerRadius: DSRadius.md, style: .continuous))
+                        .overlay(RoundedRectangle(cornerRadius: DSRadius.md, style: .continuous)
+                            .strokeBorder(DSColor.hairline, lineWidth: 1))
+                        .padding(.horizontal, DSSpacing.md)
 
                     // 2. Three ring gauges
-                    HStack(spacing: 12) {
+                    HStack(spacing: DSSpacing.sm) {
                         RingGauge(
                             value: locationManager.averageSpeed,
                             maxValue: max(locationManager.maxSpeed, 1),
                             label: "均速",
                             unit: "km/h",
-                            color: .orange
+                            color: accent.color
                         )
                         RingGauge(
                             value: Double(locationManager.averageHeartRate),
                             maxValue: max(Double(locationManager.maxHeartRate), 1),
                             label: "平均心率",
                             unit: "bpm",
-                            color: HRZone.zone(for: locationManager.averageHeartRate).color
+                            color: DSColor.heartRateZone(HRZone.zone(for: locationManager.averageHeartRate))
                         )
                         RingGauge(
                             value: Double(locationManager.maxHeartRate),
                             maxValue: 200,
                             label: "最高心率",
                             unit: "bpm",
-                            color: HRZone.zone(for: locationManager.maxHeartRate).color
+                            color: DSColor.heartRateZone(HRZone.zone(for: locationManager.maxHeartRate))
                         )
                     }
-                    .padding(.horizontal)
+                    .bonkCard(padding: DSSpacing.sm)
+                    .padding(.horizontal, DSSpacing.md)
 
                     // 3. Speed history chart
                     SpeedChart(speedHistory: locationManager.speedHistory)
-                        .frame(height: 180)
-                        .padding(.horizontal)
+                        .frame(minHeight: 180)
+                        .padding(.horizontal, DSSpacing.md)
 
                     // 4. Stat boxes
-                    HStack(spacing: 12) {
+                    HStack(spacing: DSSpacing.sm) {
                         StatBox(
                             label: "總距離",
                             value: String(format: "%.2f", locationManager.totalDistance / 1000),
                             unit: "km",
-                            color: .cyan
+                            color: accent.color
                         )
                         StatBox(
                             label: "最高時速",
                             value: String(format: "%.1f", locationManager.maxSpeed),
                             unit: "km/h",
-                            color: .orange
+                            color: DSColor.onSurface
                         )
                     }
-                    .padding(.horizontal)
+                    .padding(.horizontal, DSSpacing.md)
 
                     // 5. Save to Photos
                     Button(action: saveSnapshot) {
                         Label("Save to Photo", systemImage: "photo.on.rectangle.angled")
-                            .font(.headline)
-                            .foregroundStyle(.white)
-                            .frame(maxWidth: .infinity)
-                            .padding()
-                            .background(Color.orange)
-                            .clipShape(RoundedRectangle(cornerRadius: 12))
-                            .padding(.horizontal)
                     }
+                    .buttonStyle(PrimaryPillButtonStyle())
+                    .padding(.horizontal, DSSpacing.md)
 
                     if let status = saveStatus {
                         Text(status)
-                            .font(.caption)
-                            .foregroundStyle(.gray)
+                            .font(DSFont.caption)
+                            .foregroundStyle(DSColor.secondaryText)
                     }
 
                     Spacer(minLength: 40)
                 }
-                .padding(.vertical)
+                .padding(.vertical, DSSpacing.md)
             }
-            .background(Color.black.ignoresSafeArea())
+            .background(DSColor.background.ignoresSafeArea())
             .navigationTitle("騎乘總結")
             .navigationBarTitleDisplayMode(.inline)
-            .toolbarColorScheme(.dark, for: .navigationBar)
             .toolbar {
                 ToolbarItem(placement: .topBarTrailing) {
                     Button("完成") { dismiss() }
-                        .foregroundStyle(.orange)
+                        .foregroundStyle(accent.color)
                 }
             }
         }
-        .preferredColorScheme(.dark)
     }
 
     // MARK: - Save snapshot
@@ -119,7 +119,10 @@ struct ActivitySummaryView: View {
             speedHistory: locationManager.speedHistory
         )
 
-        let renderer = ImageRenderer(content: snapshot)
+        // ImageRenderer 不繼承畫面環境：補上目前外觀與模式色，語意 token 才會解析成與畫面一致的色值
+        let renderer = ImageRenderer(content: snapshot
+            .environment(\.colorScheme, colorScheme)
+            .dsAccent(accent))
         renderer.scale = UIScreen.main.scale
 
         guard let uiImage = renderer.uiImage else {
@@ -147,6 +150,8 @@ struct ActivitySummaryView: View {
 
 struct RouteMapView: UIViewRepresentable {
     let coordinates: [CLLocationCoordinate2D]
+    /// 路線色：模式色（DS 動態色）
+    var tint: Color = DSColor.dragonBoat
 
     func makeUIView(context: Context) -> MKMapView {
         let map = MKMapView()
@@ -158,6 +163,7 @@ struct RouteMapView: UIViewRepresentable {
     }
 
     func updateUIView(_ map: MKMapView, context: Context) {
+        context.coordinator.tint = UIColor(tint)
         map.removeOverlays(map.overlays)
         map.removeAnnotations(map.annotations)
 
@@ -169,20 +175,24 @@ struct RouteMapView: UIViewRepresentable {
         map.addOverlay(polyline)
         map.setRegion(regionFor(coordinates), animated: false)
 
-        let start = PinAnnotation(coordinate: coordinates.first!, color: .systemGreen)
-        let end   = PinAnnotation(coordinate: coordinates.last!,  color: .systemRed)
+        // 起點 / 終點標記沿用功能色語意：起點 success、終點 danger
+        let start = PinAnnotation(coordinate: coordinates.first!, color: UIColor(DSColor.success))
+        let end   = PinAnnotation(coordinate: coordinates.last!,  color: UIColor(DSColor.danger))
         map.addAnnotations([start, end])
     }
 
     func makeCoordinator() -> Coordinator { Coordinator() }
 
     class Coordinator: NSObject, MKMapViewDelegate {
+        /// 由 updateUIView 寫入（先於 addOverlay，渲染時取得最新模式色）
+        var tint: UIColor = UIColor(DSColor.dragonBoat)
+
         func mapView(_ mapView: MKMapView, rendererFor overlay: MKOverlay) -> MKOverlayRenderer {
             guard let polyline = overlay as? MKPolyline else {
                 return MKOverlayRenderer(overlay: overlay)
             }
             let r = MKPolylineRenderer(polyline: polyline)
-            r.strokeColor = .orange
+            r.strokeColor = tint
             r.lineWidth = 4
             return r
         }
@@ -236,33 +246,38 @@ struct RingGauge: View {
     private var fraction: Double { min(maxValue > 0 ? value / maxValue : 0, 1.0) }
 
     var body: some View {
-        VStack(spacing: 6) {
+        VStack(spacing: DSSpacing.xs) {
             ZStack {
                 Circle()
-                    .stroke(color.opacity(0.2), lineWidth: 8)
+                    .stroke(DSColor.surfaceMuted, lineWidth: 8)
                 Circle()
                     .trim(from: 0, to: fraction)
                     .stroke(color, style: StrokeStyle(lineWidth: 8, lineCap: .round))
                     .rotationEffect(.degrees(-90))
                     .animation(.easeOut(duration: 1.0), value: fraction)
+                // 保留固定字級：數值置於固定 84pt 圓環內，隨 Dynamic Type 放大會溢出圓環；以 minimumScaleFactor 防截斷
                 VStack(spacing: 1) {
                     Text(String(format: "%.1f", value))
-                        .font(.system(size: 14, weight: .bold, design: .rounded))
-                        .foregroundStyle(.white)
+                        .font(.system(size: 15, weight: .bold, design: .rounded))
+                        .foregroundStyle(DSColor.onSurface)
                         .monospacedDigit()
+                        .lineLimit(1).minimumScaleFactor(0.6)
                     Text(unit)
-                        .font(.system(size: 9))
-                        .foregroundStyle(.gray)
+                        .font(.system(size: 10, weight: .semibold, design: .rounded))
+                        .foregroundStyle(DSColor.secondaryText)
+                        .lineLimit(1)
                 }
+                .padding(.horizontal, DSSpacing.sm)
             }
             .frame(width: 84, height: 84)
 
             Text(label)
-                .font(.caption2)
-                .foregroundStyle(.gray)
+                .font(DSFont.caption)
+                .foregroundStyle(DSColor.secondaryText)
                 .multilineTextAlignment(.center)
         }
         .frame(maxWidth: .infinity)
+        .accessibilityElement(children: .combine)
     }
 }
 
@@ -270,21 +285,25 @@ struct RingGauge: View {
 
 struct SpeedChart: View {
     let speedHistory: [Double]
+    /// 資料線色：環境模式色
+    @Environment(\.dsAccent) private var accent
 
     private var data: [(index: Int, speed: Double)] {
         speedHistory.enumerated().map { (index: $0.offset, speed: $0.element) }
     }
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 6) {
+        let lineColor = accent.color
+        VStack(alignment: .leading, spacing: DSSpacing.xs) {
             Text("時速曲線")
-                .font(.caption)
-                .foregroundStyle(.gray)
+                .font(DSFont.label)
+                .foregroundStyle(DSColor.secondaryText)
 
             if data.isEmpty {
-                RoundedRectangle(cornerRadius: 12)
-                    .fill(Color(white: 0.1))
-                    .overlay(Text("無資料").foregroundStyle(.gray))
+                RoundedRectangle(cornerRadius: DSRadius.sm - DSSpacing.xxs, style: .continuous)
+                    .fill(DSColor.surfaceElevated)
+                    .overlay(Text("無資料").font(DSFont.caption).foregroundStyle(DSColor.secondaryText))
+                    .frame(minHeight: 100)
             } else {
                 Chart(data, id: \.index) { item in
                     AreaMark(
@@ -293,7 +312,7 @@ struct SpeedChart: View {
                     )
                     .foregroundStyle(
                         LinearGradient(
-                            colors: [Color.orange.opacity(0.45), Color.orange.opacity(0.05)],
+                            colors: [lineColor.opacity(0.45), lineColor.opacity(0.05)],
                             startPoint: .top, endPoint: .bottom
                         )
                     )
@@ -301,25 +320,25 @@ struct SpeedChart: View {
                         x: .value("樣本", item.index),
                         y: .value("時速", item.speed)
                     )
-                    .foregroundStyle(Color.orange)
+                    .foregroundStyle(lineColor)
                     .lineStyle(StrokeStyle(lineWidth: 2))
                 }
                 .chartXAxis(.hidden)
                 .chartYAxis {
                     AxisMarks { _ in
-                        AxisGridLine(stroke: StrokeStyle(dash: [4]))
-                            .foregroundStyle(Color.gray.opacity(0.3))
+                        AxisGridLine(stroke: StrokeStyle(lineWidth: 1, dash: [4]))
+                            .foregroundStyle(DSColor.hairline)
                         AxisValueLabel()
-                            .foregroundStyle(Color.gray)
+                            .foregroundStyle(DSColor.secondaryText)
                     }
                 }
                 .chartPlotStyle { plot in
-                    plot.background(Color(white: 0.08))
+                    plot.background(DSColor.surfaceElevated)
                 }
+                .frame(minHeight: 100)
             }
         }
-        .padding()
-        .background(RoundedRectangle(cornerRadius: 12).fill(Color(white: 0.1)))
+        .bonkCard()
     }
 }
 
@@ -332,23 +351,8 @@ struct StatBox: View {
     let color: Color
 
     var body: some View {
-        VStack(spacing: 4) {
-            Text(label)
-                .font(.caption)
-                .foregroundStyle(.gray)
-            HStack(alignment: .lastTextBaseline, spacing: 3) {
-                Text(value)
-                    .font(.system(size: 30, weight: .bold, design: .rounded))
-                    .foregroundStyle(color)
-                    .monospacedDigit()
-                Text(unit)
-                    .font(.caption)
-                    .foregroundStyle(.gray)
-            }
-        }
-        .frame(maxWidth: .infinity)
-        .padding()
-        .background(RoundedRectangle(cornerRadius: 12).fill(Color(white: 0.1)))
+        MetricTile(label: label, value: value, unit: unit, accent: color,
+                   size: .compact, alignment: .center)
     }
 }
 
@@ -363,33 +367,39 @@ struct SummarySnapshot: View {
     let totalElevationGain: Double
     let speedHistory: [Double]
 
-    var body: some View {
-        VStack(spacing: 16) {
-            Text("划槳總結")
-                .font(.title2.bold())
-                .foregroundStyle(.white)
+    /// 由 saveSnapshot 以 `.dsAccent` 注入（ImageRenderer 不繼承畫面環境）
+    @Environment(\.dsAccent) private var accent
 
-            HStack(spacing: 12) {
+    var body: some View {
+        VStack(spacing: DSSpacing.md) {
+            Text("划槳總結")
+                .font(DSFont.titleSmall)
+                .foregroundStyle(DSColor.onSurface)
+
+            HStack(spacing: DSSpacing.sm) {
                 RingGauge(value: averageSpeed, maxValue: max(maxSpeed, 1),
-                          label: "均速", unit: "km/h", color: .orange)
+                          label: "均速", unit: "km/h", color: accent.color)
                 RingGauge(value: Double(averageHeartRate), maxValue: max(Double(maxHeartRate), 1),
                           label: "平均心率", unit: "bpm",
-                          color: HRZone.zone(for: averageHeartRate).color)
+                          color: DSColor.heartRateZone(HRZone.zone(for: averageHeartRate)))
                 RingGauge(value: Double(maxHeartRate), maxValue: 200,
                           label: "最高心率", unit: "bpm",
-                          color: HRZone.zone(for: maxHeartRate).color)
+                          color: DSColor.heartRateZone(HRZone.zone(for: maxHeartRate)))
+            }
+            .bonkCard(padding: DSSpacing.sm)
+
+            HStack(spacing: DSSpacing.sm) {
+                StatBox(label: "總距離",   value: String(format: "%.2f", totalDistanceKm), unit: "km",   color: accent.color)
+                StatBox(label: "最高時速", value: String(format: "%.1f", maxSpeed),        unit: "km/h", color: DSColor.onSurface)
             }
 
-            HStack(spacing: 12) {
-                StatBox(label: "總距離",   value: String(format: "%.2f", totalDistanceKm), unit: "km",   color: .cyan)
-                StatBox(label: "最高時速", value: String(format: "%.1f", maxSpeed),        unit: "km/h", color: .orange)
-            }
-
+            // 只給下限不給固定高：SpeedChart 內含標題 + 間距 + 圖表 minHeight 100 + 卡片 padding 上下各 16，
+            // 合計約 158pt，固定 140 會被擠壓溢位（出圖時標題與圖表重疊）。
             SpeedChart(speedHistory: speedHistory)
-                .frame(height: 140)
+                .frame(minHeight: 160)
         }
         .padding(20)
-        .background(Color.black)
+        .background(DSColor.background)
         .frame(width: 390)
     }
 }

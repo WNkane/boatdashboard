@@ -4,8 +4,11 @@ import MapKit
 // MARK: - 車隊追蹤畫面
 //
 // 區塊：狀態訊息 → 伺服器設定 → 暱稱 → 車隊（建立 / 加入 / 代碼 / 共享 / 離隊）→ 地圖 → 隊友清單 → 藍牙狀態
-// 深色風格比照 FuelingPlanListView（黑底、Color(white: 0.1) 列背景、orange accent）。
+// 樣式套用設計系統：DSColor.background 底、DSColor.surface 列背景、模式色 accent（由上層 .dsAccent 注入）。
 // 本畫面不自帶 NavigationStack，由上層路由包覆。
+
+/// 車隊畫面列背景（surface 層）
+private let teamRowBackground = DSColor.surface
 
 @MainActor
 struct TeamTrackingView: View {
@@ -18,6 +21,8 @@ struct TeamTrackingView: View {
     @State private var showCustomServer = false
     @State private var cameraPosition: MapCameraPosition = .automatic
     @FocusState private var focusedField: Field?
+    /// 目前運動模式色
+    @Environment(\.dsAccent) private var accent
 
     private enum Field { case nickname, joinCode, url, key }
 
@@ -39,9 +44,9 @@ struct TeamTrackingView: View {
             if let msg = controller.statusMessage {
                 Section {
                     Text(msg)
-                        .font(.subheadline)
-                        .foregroundStyle(msg.hasPrefix("⚠️") ? .red : .yellow)
-                        .listRowBackground(Color(white: 0.1))
+                        .font(DSFont.bodySmall)
+                        .foregroundStyle(msg.hasPrefix("⚠️") ? DSColor.danger : DSColor.warning)
+                        .listRowBackground(teamRowBackground)
                 }
             }
 
@@ -57,10 +62,9 @@ struct TeamTrackingView: View {
         }
         .listStyle(.insetGrouped)
         .scrollContentBackground(.hidden)
-        .background(Color.black.ignoresSafeArea())
+        .background(DSColor.background.ignoresSafeArea())
         .navigationTitle("車隊追蹤")
-        .toolbarColorScheme(.dark, for: .navigationBar)
-        .tint(.orange)
+        .tint(accent.color)
         .toolbar {
             ToolbarItemGroup(placement: .keyboard) {
                 Spacer()
@@ -87,16 +91,16 @@ struct TeamTrackingView: View {
                 HStack {
                     Label(controller.configSource?.label ?? "已設定",
                           systemImage: controller.hasCustomConfig ? "gearshape.fill" : "checkmark.icloud.fill")
-                        .foregroundStyle(controller.hasCustomConfig ? .orange : .green)
+                        .foregroundStyle(controller.hasCustomConfig ? accent.color : DSColor.success)
                     Spacer()
-                    Text(config.host).font(.caption).foregroundStyle(.gray).lineLimit(1)
+                    Text(config.host).font(DSFont.caption).foregroundStyle(DSColor.secondaryText).lineLimit(1)
                 }
-                .listRowBackground(Color(white: 0.1))
+                .listRowBackground(teamRowBackground)
             } else {
                 // 內建預設恆存在，理論上不會走到這裡；保留以防內建常數被改壞
                 Label("尚未設定伺服器（僅藍牙近距離模式）", systemImage: "icloud.slash")
-                    .foregroundStyle(.orange)
-                    .listRowBackground(Color(white: 0.1))
+                    .foregroundStyle(DSColor.warning)
+                    .listRowBackground(teamRowBackground)
             }
 
             DisclosureGroup("自訂伺服器", isExpanded: $showCustomServer) {
@@ -119,14 +123,14 @@ struct TeamTrackingView: View {
                 }
                 .disabled(urlInput.isEmpty || keyInput.isEmpty || controller.isInTeam)
             }
-            .foregroundStyle(.white)
+            .foregroundStyle(DSColor.onSurface)
             .disabled(controller.isInTeam)
-            .listRowBackground(Color(white: 0.1))
+            .listRowBackground(teamRowBackground)
 
             if controller.hasCustomConfig {
                 Button("恢復內建設定", role: .destructive) { controller.clearConfig() }
                     .disabled(controller.isInTeam)
-                    .listRowBackground(Color(white: 0.1))
+                    .listRowBackground(teamRowBackground)
             }
         } header: {
             Text("位置共享伺服器（Supabase）")
@@ -140,14 +144,15 @@ struct TeamTrackingView: View {
     private var nicknameSection: some View {
         Section {
             HStack {
-                Text("暱稱").foregroundStyle(.white)
+                Text("暱稱").foregroundStyle(DSColor.onSurface)
                 TextField("1–20 字", text: $controller.nickname)
                     .multilineTextAlignment(.trailing)
+                    .foregroundStyle(DSColor.onSurface)
                     .focused($focusedField, equals: .nickname)
                     .submitLabel(.done)
                     .onSubmit { controller.commitNickname() }
             }
-            .listRowBackground(Color(white: 0.1))
+            .listRowBackground(teamRowBackground)
         } footer: {
             Text("隊友看到的名稱。本機識別碼：\(controller.shortDeviceID)")
         }
@@ -159,19 +164,21 @@ struct TeamTrackingView: View {
     private var teamSection: some View {
         if let code = controller.teamCode {
             Section("我的車隊") {
-                VStack(spacing: 6) {
-                    Text("車隊代碼").font(.caption).foregroundStyle(.gray)
+                VStack(spacing: DSSpacing.xs) {
+                    Text("車隊代碼").font(DSFont.label).foregroundStyle(DSColor.secondaryText)
                     Text(code)
-                        .font(.system(size: 56, weight: .heavy, design: .monospaced))
-                        .foregroundStyle(.orange)
+                        .font(DSFont.displayLarge)
+                        .foregroundStyle(accent.color)
                         .tracking(8)
+                        .lineLimit(1)
+                        .minimumScaleFactor(0.5)
                         .textSelection(.enabled)
                     Text(controller.isCloudTeam ? "雲端位置共享＋藍牙近距離" : "僅藍牙近距離（未連線伺服器）")
-                        .font(.caption).foregroundStyle(.gray)
+                        .font(DSFont.caption).foregroundStyle(DSColor.secondaryText)
                 }
                 .frame(maxWidth: .infinity)
-                .padding(.vertical, 8)
-                .listRowBackground(Color(white: 0.1))
+                .padding(.vertical, DSSpacing.xs)
+                .listRowBackground(teamRowBackground)
 
                 if controller.isCloudTeam {
                     Button {
@@ -183,39 +190,39 @@ struct TeamTrackingView: View {
                     } label: {
                         Label(controller.isSharing ? "停止共享位置" : "開始共享位置",
                               systemImage: controller.isSharing ? "location.slash.fill" : "location.fill")
-                            .frame(maxWidth: .infinity)
-                            .fontWeight(.semibold)
                     }
-                    .buttonStyle(.borderedProminent)
-                    .tint(controller.isSharing ? .gray : .orange)
-                    .listRowBackground(Color(white: 0.1))
+                    // 共享中：低強調（surfaceMuted 底 + onSurface 字）；未共享：模式色主按鈕
+                    .buttonStyle(PrimaryPillButtonStyle(
+                        tint: controller.isSharing ? DSColor.surfaceMuted : accent.color,
+                        onTint: controller.isSharing ? DSColor.onSurface : accent.onColor))
+                    .listRowBackground(teamRowBackground)
 
                     if controller.locationDenied {
                         Text("未授權定位：請至「設定」允許本 App 使用位置")
-                            .font(.caption).foregroundStyle(.red)
-                            .listRowBackground(Color(white: 0.1))
+                            .font(DSFont.caption).foregroundStyle(DSColor.danger)
+                            .listRowBackground(teamRowBackground)
                     }
 
-                    VStack(alignment: .leading, spacing: 4) {
+                    VStack(alignment: .leading, spacing: DSSpacing.xxs) {
                         Toggle(isOn: $controller.shareMetrics) {
                             Label("分享心率／功率", systemImage: "heart.fill")
-                                .foregroundStyle(.white)
+                                .foregroundStyle(DSColor.onSurface)
                         }
                         Text(controller.shareMetrics
                              ? "隨位置分享目前心率與功率（只存最新一筆，不存歷史）。關閉後會立即清除伺服器上的數值。"
                              : "不分享心率與功率，隊友只看得到你的位置。")
-                            .font(.caption2).foregroundStyle(.gray)
+                            .font(DSFont.caption).foregroundStyle(DSColor.secondaryText)
                         if controller.metricsServerUnsupported {
                             Text(TeamTrackingController.metricsUnsupportedMessage)
-                                .font(.caption2).foregroundStyle(.orange)
+                                .font(DSFont.caption).foregroundStyle(DSColor.warning)
                         }
                     }
-                    .listRowBackground(Color(white: 0.1))
+                    .listRowBackground(teamRowBackground)
                 }
 
                 Button("離開車隊", role: .destructive) { showLeaveConfirm = true }
                     .disabled(controller.isBusy)
-                    .listRowBackground(Color(white: 0.1))
+                    .listRowBackground(teamRowBackground)
             }
         } else {
             Section {
@@ -223,17 +230,16 @@ struct TeamTrackingView: View {
                     Task { await controller.createTeam() }
                 } label: {
                     Label("建立車隊", systemImage: "person.3.fill")
-                        .frame(maxWidth: .infinity)
-                        .fontWeight(.semibold)
                 }
-                .buttonStyle(.borderedProminent)
+                .buttonStyle(PrimaryPillButtonStyle(tint: accent.color, onTint: accent.onColor))
                 .disabled(controller.isBusy)
-                .listRowBackground(Color(white: 0.1))
+                .listRowBackground(teamRowBackground)
 
                 HStack {
                     TextField("輸入 4 位數代碼", text: $joinCode)
                         .keyboardType(.numberPad)
                         .font(.system(.title3, design: .monospaced))
+                        .foregroundStyle(DSColor.onSurface)
                         .focused($focusedField, equals: .joinCode)
                         .onChange(of: joinCode) { _, new in
                             let digits = String(new.filter { $0.isASCII && $0.isNumber }.prefix(TeamCode.length))
@@ -243,14 +249,15 @@ struct TeamTrackingView: View {
                         focusedField = nil
                         Task { await controller.joinTeam(code: joinCode) }
                     }
-                    .buttonStyle(.bordered)
+                    .buttonStyle(SecondaryPillButtonStyle(tint: accent.color, fullWidth: false,
+                                                          height: DSSize.pillButtonHeightCompact))
                     .disabled(!TeamCode.isValid(joinCode) || controller.isBusy)
                 }
-                .listRowBackground(Color(white: 0.1))
+                .listRowBackground(teamRowBackground)
 
                 if controller.isBusy {
                     HStack { Spacer(); ProgressView(); Spacer() }
-                        .listRowBackground(Color(white: 0.1))
+                        .listRowBackground(teamRowBackground)
                 }
             } header: {
                 Text("車隊")
@@ -271,8 +278,10 @@ struct TeamTrackingView: View {
                         Annotation(isMe ? "我" : p.nickname,
                                    coordinate: CLLocationCoordinate2D(latitude: p.lat, longitude: p.lng)) {
                             VStack(spacing: 2) {
+                                // 地圖標記：我 = 模式色、掉隊 = danger、隊友 = info；
+                                // 白色外環刻意保留（地圖底圖深淺不定，白環確保標記輪廓可辨）
                                 Circle()
-                                    .fill(isMe ? Color.orange : (controller.isDeviceDropped(p.deviceId) ? Color.red : Color.cyan))
+                                    .fill(isMe ? accent.color : (controller.isDeviceDropped(p.deviceId) ? DSColor.danger : DSColor.info))
                                     .frame(width: 16, height: 16)
                                     .overlay(Circle().stroke(Color.white, lineWidth: 2))
                                 if p.hrBpm != nil || p.powerW != nil {
@@ -292,26 +301,27 @@ struct TeamTrackingView: View {
                     }
                     if let me = controller.myCoordinate, controller.positions[controller.deviceId] == nil {
                         Annotation("我", coordinate: CLLocationCoordinate2D(latitude: me.lat, longitude: me.lng)) {
-                            Circle().fill(Color.orange).frame(width: 14, height: 14)
-                                .overlay(Circle().stroke(Color.white, lineWidth: 2))
+                            Circle().fill(accent.color).frame(width: 14, height: 14)
+                                .overlay(Circle().stroke(Color.white, lineWidth: 2))   // 同上：地圖標記白環保留
                         }
                     }
                 }
                 .mapStyle(.standard(pointsOfInterest: .excludingAll))
                 .frame(height: 260)
-                .clipShape(RoundedRectangle(cornerRadius: 12))
+                .clipShape(RoundedRectangle(cornerRadius: DSRadius.sm, style: .continuous))
 
                 Button {
                     cameraPosition = .automatic
                 } label: {
                     Image(systemName: "scope")
-                        .padding(8)
+                        .foregroundStyle(accent.color)
+                        .frame(width: DSSize.minTouchTarget, height: DSSize.minTouchTarget)
                         .background(.ultraThinMaterial, in: Circle())
                 }
-                .padding(8)
+                .padding(DSSpacing.xs)
             }
             .listRowInsets(EdgeInsets())
-            .listRowBackground(Color.black)
+            .listRowBackground(DSColor.background)
             .onChange(of: controller.positions.count) { _, _ in
                 // 有人加入 / 離開：重新框住所有人
                 cameraPosition = .automatic
@@ -331,22 +341,22 @@ struct TeamTrackingView: View {
                 TimelineView(.periodic(from: .now, by: 1)) { context in
                     TeamSelfMetricsRowView(state: controller.selfMetricsState, now: context.date)
                 }
-                .listRowBackground(Color(white: 0.1))
+                .listRowBackground(teamRowBackground)
             }
             if rows.isEmpty {
                 Text(controller.isCloudTeam ? "等待隊友加入或開始共享…" : "等待藍牙偵測到隊友…")
-                    .font(.subheadline).foregroundStyle(.gray)
-                    .listRowBackground(Color(white: 0.1))
+                    .font(DSFont.bodySmall).foregroundStyle(DSColor.secondaryText)
+                    .listRowBackground(teamRowBackground)
             } else {
                 TimelineView(.periodic(from: .now, by: 1)) { context in
-                    VStack(spacing: 10) {
+                    VStack(spacing: DSSpacing.sm) {
                         ForEach(rows) { row in
                             TeamMateRowView(row: row, now: context.date)
-                            if row.id != rows.last?.id { Divider().background(Color.gray.opacity(0.3)) }
+                            if row.id != rows.last?.id { DSDivider() }
                         }
                     }
                 }
-                .listRowBackground(Color(white: 0.1))
+                .listRowBackground(teamRowBackground)
             }
         }
     }
@@ -355,28 +365,28 @@ struct TeamTrackingView: View {
 
     private var bleSection: some View {
         Section("藍牙近距離偵測") {
-            HStack(spacing: 8) {
+            HStack(spacing: DSSpacing.xs) {
                 Image(systemName: controller.bleState.isWorking
                       ? "dot.radiowaves.left.and.right" : "exclamationmark.triangle.fill")
-                    .foregroundStyle(controller.bleState.isWorking ? .green : .orange)
+                    .foregroundStyle(controller.bleState.isWorking ? DSColor.success : DSColor.warning)
                 Text(controller.bleState.description)
-                    .font(.caption).foregroundStyle(.white)
+                    .font(DSFont.caption).foregroundStyle(DSColor.onSurface)
                 Spacer()
                 if controller.bleState.isWorking {
-                    Text("附近 \(controller.bleNearbyCount) 人").font(.caption).foregroundStyle(.gray)
+                    Text("附近 \(controller.bleNearbyCount) 人").font(DSFont.caption).foregroundStyle(DSColor.secondaryText)
                 }
             }
-            .listRowBackground(Color(white: 0.1))
+            .listRowBackground(teamRowBackground)
 
             if !controller.bleDroppedNames.isEmpty {
                 Text("可能掉隊：" + controller.bleDroppedNames.joined(separator: "、"))
-                    .font(.subheadline.bold()).foregroundStyle(.red)
-                    .listRowBackground(Color(white: 0.1))
+                    .font(DSFont.headline).foregroundStyle(DSColor.danger)
+                    .listRowBackground(teamRowBackground)
             }
 
             Text("藍牙偵測需保持 App 在前景；約 18 秒收不到隊友訊號即提醒。")
-                .font(.caption2).foregroundStyle(.gray)
-                .listRowBackground(Color(white: 0.1))
+                .font(DSFont.caption).foregroundStyle(DSColor.secondaryText)
+                .listRowBackground(teamRowBackground)
         }
     }
 }
@@ -388,27 +398,28 @@ private struct TeamMateRowView: View {
     let now: Date
 
     var body: some View {
-        HStack(alignment: .center, spacing: 10) {
+        HStack(alignment: .center, spacing: DSSpacing.sm) {
+            // 隊友圖示與地圖隊友標記一致（info）；掉隊 danger
             Image(systemName: row.isBLEOnly ? "dot.radiowaves.left.and.right" : "person.fill")
-                .foregroundStyle(row.isDropped ? .red : .orange)
+                .foregroundStyle(row.isDropped ? DSColor.danger : DSColor.info)
                 .frame(width: 22)
-            VStack(alignment: .leading, spacing: 2) {
+            VStack(alignment: .leading, spacing: DSSpacing.xxs / 2) {
                 Text(row.nickname)
-                    .font(.headline)
-                    .foregroundStyle(row.isDropped ? .red : .white)
+                    .font(DSFont.headline)
+                    .foregroundStyle(row.isDropped ? DSColor.danger : DSColor.onSurface)
                 if row.isDropped {
-                    Text("可能掉隊").font(.caption.bold()).foregroundStyle(.red)
+                    Text("可能掉隊").font(DSFont.label).foregroundStyle(DSColor.danger)
                 }
                 // 掉隊時也顯示更新時間：判斷隊友數值 / 位置是否可信
                 if let age = ageText {
-                    Text(age).font(.caption).foregroundStyle(.gray)
+                    Text(age).font(DSFont.caption).foregroundStyle(DSColor.secondaryText)
                 }
             }
             Spacer()
-            VStack(alignment: .trailing, spacing: 2) {
+            VStack(alignment: .trailing, spacing: DSSpacing.xxs / 2) {
                 Text(row.gap?.text ?? (row.isBLEOnly ? "附近（藍牙）" : "--"))
-                    .font(.subheadline.monospacedDigit())
-                    .foregroundStyle(.white)
+                    .font(DSFont.bodySmall.monospacedDigit())
+                    .foregroundStyle(DSColor.onSurface)
                 // BLE-only 列沒有伺服器資料，不顯示數值
                 if !row.isBLEOnly {
                     TeamMetricsInlineView(hrBpm: row.hrBpm, powerW: row.powerW, isStale: isStale)
@@ -438,21 +449,22 @@ private struct TeamMetricsInlineView: View {
     let isStale: Bool
 
     var body: some View {
-        HStack(spacing: 8) {
+        HStack(spacing: DSSpacing.xs) {
             HStack(spacing: 2) {
+                // 心率圖示固定紅色語意（danger）；無資料 / 過期改 tertiaryText
                 Image(systemName: "heart.fill")
-                    .foregroundStyle(isStale || hrBpm == nil ? Color.gray : Color.red)
+                    .foregroundStyle(isStale || hrBpm == nil ? DSColor.tertiaryText : DSColor.danger)
                 Text(TeamMetricsFreshness.heartRateText(hrBpm))
             }
             HStack(spacing: 2) {
                 Image(systemName: "bolt.fill")
-                    .foregroundStyle(isStale || powerW == nil ? Color.gray : Color.yellow)
+                    .foregroundStyle(isStale || powerW == nil ? DSColor.tertiaryText : DSColor.onSurface)
                 Text(TeamMetricsFreshness.powerText(powerW))
             }
         }
-        .font(.caption.monospacedDigit())
-        .foregroundStyle(isStale ? Color.gray : Color.white)
-        .opacity(isStale ? 0.6 : 1)
+        .font(DSFont.caption.monospacedDigit())
+        // 過期：tertiaryText（不再疊 opacity，避免低於 4.5:1）
+        .foregroundStyle(isStale ? DSColor.tertiaryText : DSColor.onSurface)
         .accessibilityElement(children: .combine)
         .accessibilityLabel("心率 \(hrBpm.map { "\($0)" } ?? "無資料")，功率 \(powerW.map { "\($0) 瓦" } ?? "無資料")\(isStale ? "，資料已過時" : "")")
     }
@@ -462,15 +474,16 @@ private struct TeamMetricsInlineView: View {
 private struct TeamSelfMetricsRowView: View {
     let state: TeamSelfMetricsState
     let now: Date
+    @Environment(\.dsAccent) private var accent
 
     var body: some View {
-        HStack(alignment: .center, spacing: 10) {
+        HStack(alignment: .center, spacing: DSSpacing.sm) {
             Image(systemName: "location.fill")
-                .foregroundStyle(.orange)
+                .foregroundStyle(accent.color)
                 .frame(width: 22)
-            VStack(alignment: .leading, spacing: 2) {
-                Text("我（分享中）").font(.headline).foregroundStyle(.white)
-                Text(subtitle).font(.caption).foregroundStyle(.gray)
+            VStack(alignment: .leading, spacing: DSSpacing.xxs / 2) {
+                Text("我（分享中）").font(DSFont.headline).foregroundStyle(DSColor.onSurface)
+                Text(subtitle).font(DSFont.caption).foregroundStyle(DSColor.secondaryText)
             }
             Spacer()
             switch state {
@@ -480,7 +493,7 @@ private struct TeamSelfMetricsRowView: View {
             case .notSentYet:
                 TeamMetricsInlineView(hrBpm: nil, powerW: nil, isStale: false)
             case .disabledByUser, .serverUnsupported:
-                Text("—").font(.caption).foregroundStyle(.gray)
+                Text("—").font(DSFont.caption).foregroundStyle(DSColor.secondaryText)
             }
         }
     }
@@ -502,14 +515,16 @@ private struct TeamMapMetricsBadge: View {
     let isStale: Bool
 
     var body: some View {
-        HStack(spacing: 4) {
+        HStack(spacing: DSSpacing.xxs) {
             if let hrBpm { Text("♥\(hrBpm)") }
             if let powerW { Text("⚡\(powerW)") }
         }
-        .font(.caption2.monospacedDigit().bold())
-        .foregroundStyle(isStale ? Color.gray : Color.white)
-        .padding(.horizontal, 4)
+        .font(DSFont.label.monospacedDigit())
+        .foregroundStyle(isStale ? DSColor.secondaryText : DSColor.onSurface)
+        .padding(.horizontal, DSSpacing.xxs)
         .padding(.vertical, 1)
-        .background(Color.black.opacity(isStale ? 0.4 : 0.7), in: Capsule())
+        // 地圖上的浮動徽章：surface 底（深淺色自動切換）+ hairline 外框，於任何底圖上皆可讀
+        .background(DSColor.surface, in: Capsule())
+        .overlay(Capsule().strokeBorder(DSColor.hairline, lineWidth: 1))
     }
 }

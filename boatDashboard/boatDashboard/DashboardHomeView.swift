@@ -136,7 +136,6 @@ struct DashboardHomeView: View {
             if phase == .active { refreshWeatherAnnouncement() }
         }
         .navigationTitle("首頁")
-        .toolbarColorScheme(.dark, for: .navigationBar)
     }
 }
 

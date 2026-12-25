@@ -10,14 +10,7 @@ extension SportMode {
         case .roadCycling: return "bicycle"
         }
     }
-
-    var tint: Color {
-        switch self {
-        case .dragonBoat:  return .cyan
-        case .running:     return .orange
-        case .roadCycling: return .green
-        }
-    }
+    // 模式色統一使用 DesignTokens 的 accentColor / onAccentColor / accentContainerColor（舊 tint 已移除）
 }
 
 // MARK: - Sport Mode Picker（SideMenu 頂端膠囊）
@@ -29,18 +22,18 @@ struct SportModePicker: View {
     private var locked: Bool { locationManager.isRiding }
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 6) {
-            HStack(spacing: 4) {
+        VStack(alignment: .leading, spacing: DSSpacing.xs) {
+            HStack(spacing: DSSpacing.xxs) {
                 ForEach(SportMode.allCases) { mode in
                     modeButton(mode)
                 }
             }
-            .padding(3)
-            .background(Capsule().fill(Color(white: 0.14)))
+            .padding(DSSpacing.xxs)
+            .background(Capsule().fill(DSColor.surfaceMuted))
 
             if locked {
                 Label("運動進行中，無法切換模式", systemImage: "lock.fill")
-                    .font(.caption2).foregroundStyle(.gray)
+                    .font(DSFont.caption).foregroundStyle(DSColor.secondaryText)
             }
         }
     }
@@ -52,19 +45,23 @@ struct SportModePicker: View {
         Button {
             sportSettings.select(mode, isSessionActive: locked)
         } label: {
-            VStack(spacing: 1) {
-                HStack(spacing: 3) {
-                    Image(systemName: mode.iconName).font(.caption)
-                    Text(mode.displayName).font(.caption.bold())
+            VStack(spacing: 0) {
+                HStack(spacing: DSSpacing.xxs) {
+                    Image(systemName: mode.iconName).font(DSFont.caption)
+                    Text(mode.displayName).font(DSFont.label)
                 }
+                .lineLimit(1)
+                .minimumScaleFactor(0.7)
                 if !selectable {
-                    Text("開發中").font(.system(size: 8, weight: .bold))
+                    Text("開發中").font(DSFont.caption).lineLimit(1).minimumScaleFactor(0.7)
                 }
             }
-            .foregroundStyle(selected ? Color.black : (selectable ? Color.white : Color.gray))
-            .frame(maxWidth: .infinity, minHeight: 32)
-            .padding(.horizontal, 2)
-            .background(Capsule().fill(selected ? mode.tint : Color.clear))
+            // 未開放模式為停用元件（tertiaryText，WCAG 停用豁免）；選取中為模式色填滿 + on 色字
+            .foregroundStyle(selected ? mode.onAccentColor : (selectable ? DSColor.onSurface : DSColor.tertiaryText))
+            .frame(maxWidth: .infinity, minHeight: DSSize.minTouchTarget)
+            .padding(.horizontal, DSSpacing.xxs / 2)
+            .background(Capsule().fill(selected ? mode.accentColor : Color.clear))
+            .contentShape(Capsule())
         }
         .buttonStyle(.plain)
         .disabled(!selectable || (locked && !selected))
@@ -78,11 +75,7 @@ struct SportModeBadge: View {
     let mode: SportMode
 
     var body: some View {
-        Label(mode.displayName, systemImage: mode.iconName)
-            .font(.system(size: 10, weight: .bold))
-            .foregroundStyle(.black)
-            .padding(.horizontal, 6).padding(.vertical, 2)
-            .background(Capsule().fill(mode.tint))
+        DSTag(text: mode.displayName, systemImage: mode.iconName, tint: mode.accentColor)
     }
 }
 
@@ -108,7 +101,7 @@ struct RunningSettingsView: View {
                         Text("高心率警報門檻")
                         Spacer()
                         Text("\(sportSettings.running.highHRThresholdBpm) bpm")
-                            .foregroundStyle(.red).monospacedDigit()
+                            .foregroundStyle(DSColor.danger).monospacedDigit()
                     }
                 }
             } header: {
@@ -125,7 +118,7 @@ struct RunningSettingsView: View {
                         Text("漂移門檻")
                         Spacer()
                         Text("+\(sportSettings.running.driftAlertThresholdBpm) bpm")
-                            .foregroundStyle(sportSettings.running.driftAlertEnabled ? Color.orange : Color.secondary)
+                            .foregroundStyle(sportSettings.running.driftAlertEnabled ? DSColor.warning : DSColor.secondaryText)
                             .monospacedDigit()
                     }
                 }
@@ -157,7 +150,7 @@ struct RunningSettingsView: View {
                     Text("目標配速")
                     Spacer()
                     Text("\(RunFormat.pace(Double(sportSettings.running.targetPaceSecPerKm))) /km")
-                        .foregroundStyle(.gray).monospacedDigit()
+                        .foregroundStyle(DSColor.secondaryText).monospacedDigit()
                 }
             } footer: {
                 Text("用於心率漂移計算：低於目標配速 75% 的慢速路段不納入漂移紀錄與提醒判定。")
@@ -172,7 +165,7 @@ struct RunningSettingsView: View {
                         Text("目標完賽時間")
                         Spacer()
                         Text(RunFormat.hms(Double(sportSettings.running.targetFinishTimeSec)))
-                            .foregroundStyle(.orange).monospacedDigit()
+                            .foregroundStyle(SportMode.running.accentColor).monospacedDigit()
                     }
                 }
                 // 步進只加減 100 m，不對齊整數：21.0975 km 會變成 21.1975 / 20.9975 km，保留小數尾數
@@ -183,7 +176,7 @@ struct RunningSettingsView: View {
                         Text("目標距離")
                         Spacer()
                         Text("\(RunFormat.km(sportSettings.running.targetDistanceMeters)) km")
-                            .foregroundStyle(.cyan).monospacedDigit()
+                            .foregroundStyle(DSColor.onSurface).monospacedDigit()
                     }
                 }
                 Menu {
@@ -202,11 +195,13 @@ struct RunningSettingsView: View {
             routeCorrectionSection
 
             WeatherAnnouncementSettingsSection()
+
+            AppearanceSettingsSection()
         }
         .scrollContentBackground(.hidden)
-        .background(Color.black.ignoresSafeArea())
+        .background(DSColor.background.ignoresSafeArea())
+        .tint(SportMode.running.accentColor)
         .navigationTitle("跑步設定")
-        .toolbarColorScheme(.dark, for: .navigationBar)
     }
 
     /// 路線校正：無可用路線時只擋「開啟」，已開啟（例如換了計畫）仍可關閉
@@ -219,16 +214,42 @@ struct RunningSettingsView: View {
             if !hasRoute {
                 if enabled {
                     Label("目前選用的計畫沒有 GPX 路線，下一場將自動改用 GPS 距離", systemImage: "exclamationmark.triangle.fill")
-                        .font(.caption).foregroundStyle(.yellow)
+                        .font(DSFont.caption).foregroundStyle(DSColor.warning)
                 } else {
                     Text("需先在補給計畫匯入 GPX 路線並選用該計畫，才能開啟")
-                        .font(.caption).foregroundStyle(.gray)
+                        .font(DSFont.caption).foregroundStyle(DSColor.secondaryText)
                 }
             }
         } header: {
             Text("路線校正")
         } footer: {
             Text("開啟後，投影到 GPX 路線上的距離會成為主距離：水站提醒、預估完賽、間歇段落與配速都以它為準。偏離路線超過約 80 公尺並持續 10 秒（超過 200 公尺則約 3 秒）會自動退回 GPS 距離並語音提示，回到路線附近後自動切回。經過里程牌時仍可手動校正覆寫。設定從下一場開始生效。")
+        }
+    }
+}
+
+// MARK: - 外觀設定 Section（跑步 / 龍舟設定、公路車設定共用）
+
+/// 外觀模式三選一。與 AppView 根層綁定同一個 key，切換即時套用全 App。
+struct AppearanceSettingsSection: View {
+    @AppStorage(AppAppearance.storageKey) private var appearance: AppAppearance = AppAppearance.defaultValue
+
+    var body: some View {
+        Section {
+            // menu 樣式：整列為觸控目標（Form 列高 ≥ 44pt），長字級下不會像 segmented 被截斷
+            Picker(selection: $appearance) {
+                ForEach(AppAppearance.allCases) { option in
+                    Text(option.displayName).tag(option)
+                }
+            } label: {
+                Label("外觀模式", systemImage: "circle.lefthalf.filled")
+                    .foregroundStyle(DSColor.onSurface)
+            }
+            .pickerStyle(.menu)
+        } header: {
+            Text("外觀")
+        } footer: {
+            Text("預設跟隨系統的淺色 / 深色設定。車表畫面固定深色，以維持戶外高對比。")
         }
     }
 }
@@ -246,51 +267,49 @@ struct RunningStandbyCard: View {
     }
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 12) {
+        VStack(alignment: .leading, spacing: DSSpacing.sm) {
             HStack {
                 Label("跑步模式", systemImage: "figure.run")
-                    .font(.caption.bold()).foregroundStyle(.orange)
+                    .font(DSFont.label).foregroundStyle(SportMode.running.accentColor)
                 Spacer()
-                HStack(spacing: 4) {
+                HStack(spacing: DSSpacing.xxs) {
                     Circle()
-                        .fill(locationManager.hrManager.connectionState.isConnected ? Color.green : Color.gray)
+                        .fill(locationManager.hrManager.connectionState.isConnected ? DSColor.success : DSColor.tertiaryText)
                         .frame(width: 6, height: 6)
+                        .accessibilityHidden(true)
                     Text(locationManager.hrManager.connectionState.isConnected ? "心率帶已連線" : "心率帶未連線")
-                        .font(.caption2).foregroundStyle(.gray)
+                        .font(DSFont.caption).foregroundStyle(DSColor.secondaryText)
                 }
             }
-            Divider().background(Color.gray.opacity(0.3))
+            DSDivider()
 
             if let plan {
-                Text(plan.name).font(.subheadline.bold()).foregroundStyle(.white)
+                Text(plan.name).font(DSFont.headline).foregroundStyle(DSColor.onSurface)
                 ForEach(plan.sortedStations.prefix(5)) { station in
                     HStack {
                         Text("\(RunFormat.kmLabel(station.distanceMeters)) km")
-                            .font(.caption.monospacedDigit()).foregroundStyle(.orange)
-                            .frame(width: 60, alignment: .leading)
-                        Text(station.name).font(.caption).foregroundStyle(.gray)
+                            .font(DSFont.caption.monospacedDigit()).foregroundStyle(SportMode.running.accentColor)
+                            .lineLimit(1).minimumScaleFactor(0.7)
+                            .frame(minWidth: 60, alignment: .leading)
+                        Text(station.name).font(DSFont.caption).foregroundStyle(DSColor.secondaryText)
                         Spacer()
                         FuelingActionIcons(actions: station.actions, size: 11)
                     }
                 }
                 if plan.stations.count > 5 {
-                    Text("另有 \(plan.stations.count - 5) 站…").font(.caption2).foregroundStyle(.gray)
+                    Text("另有 \(plan.stations.count - 5) 站…").font(DSFont.caption).foregroundStyle(DSColor.secondaryText)
                 }
             } else {
                 Text("未選擇補給計畫（可於跑步儀表板選擇）")
-                    .font(.caption).foregroundStyle(.gray)
+                    .font(DSFont.caption).foregroundStyle(DSColor.secondaryText)
             }
 
             Button(action: onOpen) {
                 Label("前往跑步儀表板", systemImage: "play.fill")
-                    .font(.headline).foregroundStyle(.black)
-                    .frame(maxWidth: .infinity)
-                    .padding(.vertical, 12)
-                    .background(Capsule().fill(Color.orange))
             }
+            .buttonStyle(PrimaryPillButtonStyle(mode: .running))
         }
-        .padding()
-        .background(RoundedRectangle(cornerRadius: 16).fill(Color(white: 0.1)))
+        .bonkCard()
     }
 }
 

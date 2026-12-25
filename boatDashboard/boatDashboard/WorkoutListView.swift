@@ -34,17 +34,20 @@ struct WorkoutListView: View {
     var body: some View {
         Group {
             if plans.isEmpty {
-                VStack(spacing: 12) {
+                VStack(spacing: DSSpacing.sm) {
                     Image(systemName: "list.bullet.clipboard")
-                        .font(.largeTitle).foregroundStyle(.gray)
-                    Text("尚無\(mode.displayName)課表").font(.headline).foregroundStyle(.white)
+                        .font(DSFont.title).foregroundStyle(DSColor.secondaryText)
+                        .accessibilityHidden(true)
+                    Text("尚無\(mode.displayName)課表").font(DSFont.headline).foregroundStyle(DSColor.onSurface)
                     Button(action: { editingPlan = nil; showEditor = true }) {
                         Label("新增課表", systemImage: "plus")
-                            .foregroundStyle(.orange)
                     }
+                    .buttonStyle(PrimaryPillButtonStyle(mode: mode, fullWidth: false))
+                    .padding(.top, DSSpacing.xs)
                 }
+                .padding(DSSpacing.md)
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
-                .background(Color.black.ignoresSafeArea())
+                .background(DSColor.background.ignoresSafeArea())
             } else {
                 List {
                     Section {
@@ -56,23 +59,22 @@ struct WorkoutListView: View {
                                            showEditor = true
                                        },
                                        onExecuteErg: ergAction(for: plan))
-                            .listRowBackground(Color(white: 0.1))
-                            .listRowSeparatorTint(Color.gray.opacity(0.3))
+                            .listRowBackground(DSColor.surface)
+                            .listRowSeparatorTint(DSColor.hairline)
                         }
                         .onDelete(perform: deletePlans)
                     }
                 }
                 .listStyle(.plain)
                 .scrollContentBackground(.hidden)
-                .background(Color.black.ignoresSafeArea())
+                .background(DSColor.background.ignoresSafeArea())
             }
         }
         .navigationTitle("\(mode.displayName)課表")
-        .toolbarColorScheme(.dark, for: .navigationBar)
         .toolbar {
             ToolbarItem(placement: .topBarTrailing) {
                 Button(action: { editingPlan = nil; showEditor = true }) {
-                    Image(systemName: "plus").foregroundStyle(.orange)
+                    Image(systemName: "plus").foregroundStyle(mode.accentColor)
                 }
             }
         }
@@ -114,50 +116,44 @@ struct WorkoutRow: View {
     var onExecuteErg: (() -> Void)? = nil
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 10) {
-            HStack {
-                VStack(alignment: .leading, spacing: 2) {
+        VStack(alignment: .leading, spacing: DSSpacing.xs) {
+            HStack(spacing: DSSpacing.xs) {
+                VStack(alignment: .leading, spacing: DSSpacing.xxs / 2) {
                     Text(plan.name)
-                        .font(.headline).foregroundStyle(.white)
+                        .font(DSFont.headline).foregroundStyle(DSColor.onSurface)
                     Text("\(plan.intervals.count) 組  ·  \(plan.totalDurationFormatted)")
-                        .font(.caption).foregroundStyle(.gray)
+                        .font(DSFont.caption).foregroundStyle(DSColor.secondaryText)
                 }
                 Spacer()
                 Button(action: onEdit) {
                     Image(systemName: "pencil.circle")
-                        .foregroundStyle(.gray).font(.title3)
+                        .foregroundStyle(DSColor.secondaryText).font(DSFont.titleSmall)
+                        .frame(minWidth: DSSize.minTouchTarget, minHeight: DSSize.minTouchTarget)
+                        .contentShape(Rectangle())
                 }
                 .buttonStyle(.plain)
 
                 if let onExecute {
                     Button(action: onExecute) {
                         Label("執行", systemImage: "play.fill")
-                            .font(.caption.bold())
-                            .foregroundStyle(.black)
-                            .padding(.horizontal, 12).padding(.vertical, 6)
-                            .background(Color.orange)
-                            .clipShape(Capsule())
                     }
-                    .buttonStyle(.plain)
+                    .buttonStyle(PrimaryPillButtonStyle(mode: plan.sportMode, fullWidth: false,
+                                                        height: DSSize.pillButtonHeightCompact))
                 }
             }
 
             if let onExecuteErg {
                 Button(action: onExecuteErg) {
                     Label("測功儀執行", systemImage: "figure.rower")
-                        .font(.caption.bold())
-                        .foregroundStyle(Color.teal)
-                        .padding(.horizontal, 10).padding(.vertical, 4)
-                        .background(Color.teal.opacity(0.15))
-                        .clipShape(Capsule())
                 }
-                .buttonStyle(.plain)
+                .buttonStyle(SecondaryPillButtonStyle(mode: .dragonBoat, fullWidth: false,
+                                                      height: DSSize.pillButtonHeightCompact))
             }
 
             if let note = plan.note, !note.isEmpty {
                 Text(note)
-                    .font(.caption2)
-                    .foregroundStyle(.gray)
+                    .font(DSFont.caption)
+                    .foregroundStyle(DSColor.secondaryText)
                     .lineLimit(2)
             }
 
@@ -169,17 +165,19 @@ struct WorkoutRow: View {
                             ? geo.size.width * CGFloat(interval.durationSeconds) / CGFloat(plan.totalDurationSeconds)
                             : 0
                         let zone = HRZone.zone(for: interval.targetHeartRate)
-                        RoundedRectangle(cornerRadius: 2)
-                            .fill(LinearGradient(
-                                colors: [zone.color.opacity(0.7), zone.color],
-                                startPoint: .bottom, endPoint: .top
-                            ))
+                        let zoneColor = DSColor.heartRateZone(zone)
+                        RoundedRectangle(cornerRadius: 2, style: .continuous)
+                            .fill(zoneColor)
                             .frame(width: max(w - 1, 2))
                             .overlay(alignment: .bottom) {
                                 if w > 32 {
+                                    // 保留固定 9pt：標示在固定 28pt 高的預覽條內（裝飾性摘要，完整數值見編輯頁），
+                                    // 放大會溢出色條。文字色取 surface：淺色為白（區間色偏深）、深色為近黑（區間色偏亮），兩者皆 ≥ 4.5:1
                                     Text("\(interval.targetHeartRate)")
-                                        .font(.system(size: 8, weight: .bold))
-                                        .foregroundStyle(.black.opacity(0.7))
+                                        .font(.system(size: 9, weight: .bold, design: .rounded).monospacedDigit())
+                                        .foregroundStyle(DSColor.surface)
+                                        .lineLimit(1)
+                                        .minimumScaleFactor(0.7)
                                         .padding(.bottom, 2)
                                 }
                             }
@@ -189,6 +187,6 @@ struct WorkoutRow: View {
             }
             .frame(height: 28)
         }
-        .padding(.vertical, 10)
+        .padding(.vertical, DSSpacing.xs)
     }
 }

@@ -725,14 +725,12 @@ struct CadenceDevicePickerView: View {
             }
             .navigationTitle("連接踏頻裝置")
             .navigationBarTitleDisplayMode(.inline)
-            .toolbarColorScheme(.dark, for: .navigationBar)
             .toolbar {
                 ToolbarItem(placement: .topBarTrailing) {
                     Button("完成") { dismiss() }.foregroundStyle(accent.color)
                 }
             }
         }
-        .preferredColorScheme(.dark)
         .onAppear { if !cadenceManager.connectionState.isConnected { cadenceManager.startScanning() } }
         .onDisappear { cadenceManager.stopScanning() }
     }
@@ -792,14 +790,12 @@ struct RideSavedSheet: View {
                 .padding(DSSpacing.md)
             }
             .navigationTitle("")
-            .toolbarColorScheme(.dark, for: .navigationBar)
             .toolbar {
                 ToolbarItem(placement: .topBarTrailing) {
                     Button("關閉") { onDismiss() }.foregroundStyle(accent.color)
                 }
             }
         }
-        .preferredColorScheme(.dark)
     }
 }
 

@@ -16,12 +16,13 @@ extension FuelingAction {
         }
     }
 
+    /// 補給動作圖示色（深淺色皆可讀的語意 token；圖示形狀不同，另附 accessibilityLabel，不單靠顏色區分）
     var tint: Color {
         switch self {
-        case .gel:   return .orange
-        case .water: return .cyan
-        case .salt:  return .white
-        case .bar:   return .yellow
+        case .gel:   return DSColor.running
+        case .water: return DSColor.info
+        case .salt:  return DSColor.onSurface
+        case .bar:   return DSColor.secondaryText
         }
     }
 }
@@ -31,9 +32,10 @@ struct FuelingActionIcons: View {
     var size: CGFloat = 14
 
     var body: some View {
-        HStack(spacing: 4) {
+        HStack(spacing: DSSpacing.xxs) {
             ForEach(actions) { action in
                 Image(systemName: action.iconName)
+                    // 保留固定 size：圖示尺寸由呼叫端依所在列（11 / 14 / 18pt）指定，與相鄰文字對齊
                     .font(.system(size: size, weight: .bold))
                     .foregroundStyle(action.tint)
                     .accessibilityLabel(action.displayName)
@@ -50,48 +52,52 @@ struct FuelingPlanListView: View {
 
     @State private var editingPlan: FuelingPlan?
     @State private var showGenerator = false
+    /// 目前運動模式色
+    @Environment(\.dsAccent) private var accent
 
     var body: some View {
         List {
             Section {
                 Label("水站公里數一律以大會最新正式公告為準，內建範本僅供示意。", systemImage: "exclamationmark.triangle.fill")
-                    .font(.caption)
-                    .foregroundStyle(.yellow)
-                    .listRowBackground(Color(white: 0.1))
+                    .font(DSFont.caption)
+                    .foregroundStyle(DSColor.warning)
+                    .listRowBackground(DSColor.surface)
             }
 
             Section {
                 Button {
                     showGenerator = true
                 } label: {
-                    HStack(spacing: 12) {
+                    HStack(spacing: DSSpacing.sm) {
                         Image(systemName: "wand.and.stars")
-                            .font(.title3).foregroundStyle(.orange)
-                        VStack(alignment: .leading, spacing: 2) {
-                            Text("補給計畫產生器").font(.subheadline.bold()).foregroundStyle(.white)
+                            .font(.title3).foregroundStyle(accent.color)
+                        VStack(alignment: .leading, spacing: DSSpacing.xxs / 2) {
+                            Text("補給計畫產生器").font(DSFont.headline).foregroundStyle(DSColor.onSurface)
                             Text("輸入目標時間、體重與水站，自動算出膠、鹽錠與喝水")
-                                .font(.caption).foregroundStyle(.gray)
+                                .font(DSFont.caption).foregroundStyle(DSColor.secondaryText)
                         }
                         Spacer()
-                        Image(systemName: "chevron.right").font(.caption).foregroundStyle(.gray)
+                        Image(systemName: "chevron.right").font(DSFont.caption).foregroundStyle(DSColor.tertiaryText)
                     }
+                    .frame(minHeight: DSSize.minTouchTarget)
                 }
-                .listRowBackground(Color(white: 0.1))
+                .listRowBackground(DSColor.surface)
             }
 
             if fuelingStore.plans.isEmpty {
                 Section {
-                    VStack(spacing: 10) {
+                    VStack(spacing: DSSpacing.sm) {
                         Image(systemName: "drop.circle")
-                            .font(.system(size: 40)).foregroundStyle(.gray)
-                        Text("尚無補給計畫").font(.headline).foregroundStyle(.white)
+                            .font(.largeTitle).foregroundStyle(DSColor.tertiaryText)
+                            .accessibilityHidden(true)
+                        Text("尚無補給計畫").font(DSFont.headline).foregroundStyle(DSColor.onSurface)
                         Text("點右上角「＋」新增空白計畫、加入國道馬半馬範本，或用上方產生器建立")
-                            .font(.caption).foregroundStyle(.gray)
+                            .font(DSFont.caption).foregroundStyle(DSColor.secondaryText)
                             .multilineTextAlignment(.center)
                     }
                     .frame(maxWidth: .infinity)
-                    .padding(.vertical, 20)
-                    .listRowBackground(Color(white: 0.1))
+                    .padding(.vertical, DSSpacing.md)
+                    .listRowBackground(DSColor.surface)
                 }
             } else {
                 Section("補給計畫") {
@@ -100,7 +106,7 @@ struct FuelingPlanListView: View {
                                        isSelected: sportSettings.running.selectedFuelingPlanID == plan.id)
                             .contentShape(Rectangle())
                             .onTapGesture { editingPlan = plan }
-                            .listRowBackground(Color(white: 0.1))
+                            .listRowBackground(DSColor.surface)
                     }
                     .onDelete(perform: deletePlans)
                 }
@@ -108,9 +114,9 @@ struct FuelingPlanListView: View {
         }
         .listStyle(.insetGrouped)
         .scrollContentBackground(.hidden)
-        .background(Color.black.ignoresSafeArea())
+        .background(DSColor.background.ignoresSafeArea())
+        .tint(accent.color)
         .navigationTitle("賽事補給與水站")
-        .toolbarColorScheme(.dark, for: .navigationBar)
         .toolbar {
             ToolbarItem(placement: .topBarTrailing) {
                 Menu {
@@ -132,7 +138,7 @@ struct FuelingPlanListView: View {
                         Label("補給計畫產生器", systemImage: "wand.and.stars")
                     }
                 } label: {
-                    Image(systemName: "plus").foregroundStyle(.orange)
+                    Image(systemName: "plus").foregroundStyle(accent.color)
                 }
             }
         }
@@ -161,20 +167,17 @@ struct FuelingPlanListView: View {
 struct FuelingPlanRow: View {
     let plan: FuelingPlan
     var isSelected: Bool = false
+    @Environment(\.dsAccent) private var accent
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 6) {
-            HStack(spacing: 6) {
-                Text(plan.name).font(.subheadline.bold()).foregroundStyle(.white)
+        VStack(alignment: .leading, spacing: DSSpacing.xs) {
+            HStack(spacing: DSSpacing.xs) {
+                Text(plan.name).font(DSFont.headline).foregroundStyle(DSColor.onSurface)
                 if isSelected {
-                    Text("使用中")
-                        .font(.system(size: 9, weight: .bold))
-                        .foregroundStyle(.black)
-                        .padding(.horizontal, 6).padding(.vertical, 2)
-                        .background(Capsule().fill(Color.orange))
+                    DSTag(text: "使用中", tint: accent.color)
                 }
             }
-            HStack(spacing: 12) {
+            HStack(spacing: DSSpacing.sm) {
                 Label("\(plan.stations.count) 站", systemImage: "mappin.and.ellipse")
                 Label("預告 \(plan.preAlertMeters) m", systemImage: "speaker.wave.2")
                 if let d = plan.officialDistanceMeters {
@@ -184,9 +187,9 @@ struct FuelingPlanRow: View {
                     Label("GPX", systemImage: "map")
                 }
             }
-            .font(.caption).foregroundStyle(.gray)
+            .font(DSFont.caption).foregroundStyle(DSColor.secondaryText)
         }
-        .padding(.vertical, 4)
+        .padding(.vertical, DSSpacing.xxs)
     }
 }
 
@@ -205,6 +208,8 @@ struct FuelingPlanEditorView: View {
     @State private var gpxImportError: String?
     /// 與公告距離差異 > 5% 時待使用者確認的路線
     @State private var pendingGPXRoute: GPXRoute?
+    /// 呈現端注入的模式色（sheet 繼承環境）
+    @Environment(\.dsAccent) private var accent
 
     init(plan: FuelingPlan, onSave: @escaping (FuelingPlan) -> Void) {
         self.onSave = onSave
@@ -236,12 +241,13 @@ struct FuelingPlanEditorView: View {
                             .keyboardType(.decimalPad)
                             .multilineTextAlignment(.trailing)
                             .frame(width: 100)
-                        Text("km").foregroundStyle(.gray)
+                        Text("km").foregroundStyle(DSColor.secondaryText)
                     }
                     if !officialKmValid {
-                        Text("請輸入有效的公里數").font(.caption).foregroundStyle(.red)
+                        Text("請輸入有效的公里數").font(DSFont.caption).foregroundStyle(DSColor.danger)
                     }
                 }
+                .listRowBackground(DSColor.surface)
 
                 Section {
                     Stepper(value: $draft.preAlertMeters,
@@ -251,16 +257,17 @@ struct FuelingPlanEditorView: View {
                             Text("水站預告距離")
                             Spacer()
                             Text("\(draft.preAlertMeters) m")
-                                .foregroundStyle(.orange).monospacedDigit()
+                                .foregroundStyle(accent.color).monospacedDigit()
                         }
                     }
                 } footer: {
                     Text("距水站此距離時語音預告補給動作（100–500 m，每 50 m）。")
                 }
+                .listRowBackground(DSColor.surface)
 
                 Section {
                     if draft.stations.isEmpty {
-                        Text("尚未設定水站").foregroundStyle(.gray)
+                        Text("尚未設定水站").foregroundStyle(DSColor.secondaryText)
                     }
                     ForEach(draft.sortedStations) { station in
                         Button {
@@ -284,6 +291,7 @@ struct FuelingPlanEditorView: View {
                 } footer: {
                     Text("水站公里數請依大會最新正式公告核對。")
                 }
+                .listRowBackground(DSColor.surface)
 
                 gpxRouteSection
 
@@ -298,16 +306,16 @@ struct FuelingPlanEditorView: View {
                         } label: {
                             Label(copiedGarminCode ? "已複製 Garmin 設定碼" : "複製 Garmin 設定碼",
                                   systemImage: copiedGarminCode ? "checkmark.circle.fill" : "doc.on.doc")
-                                .foregroundStyle(copiedGarminCode ? .green : .orange)
+                                .foregroundStyle(copiedGarminCode ? DSColor.success : accent.color)
                         }
                         Text(code)
-                            .font(.caption2.monospaced())
-                            .foregroundStyle(.gray)
+                            .font(DSFont.caption.monospaced())
+                            .foregroundStyle(DSColor.secondaryText)
                             .textSelection(.enabled)
                     case .failure(let error):
                         Label(error.errorMessage, systemImage: "exclamationmark.triangle")
-                            .font(.caption)
-                            .foregroundStyle(.gray)
+                            .font(DSFont.caption)
+                            .foregroundStyle(DSColor.secondaryText)
                     }
                 } header: {
                     Text("Garmin 手錶設定碼")
@@ -318,7 +326,11 @@ struct FuelingPlanEditorView: View {
                         Text("設定至少一個有效水站後即可匯出給 Garmin Forerunner 955。")
                     }
                 }
+                .listRowBackground(DSColor.surface)
             }
+            .scrollContentBackground(.hidden)
+            .background(DSColor.background.ignoresSafeArea())
+            .tint(accent.color)
             .onChange(of: draft) { _, _ in
                 copiedGarminCode = false
             }
@@ -373,7 +385,6 @@ struct FuelingPlanEditorView: View {
                 Text(pendingGPXRoute.map(mismatchMessage) ?? "")
             }
         }
-        .preferredColorScheme(.dark)
     }
 
     // MARK: GPX Route
@@ -387,18 +398,18 @@ struct FuelingPlanEditorView: View {
     private var gpxRouteSection: some View {
         Section {
             if let route = draft.gpxRoute {
-                VStack(alignment: .leading, spacing: 4) {
-                    Text(route.name ?? "未命名路線").foregroundStyle(.white)
+                VStack(alignment: .leading, spacing: DSSpacing.xxs) {
+                    Text(route.name ?? "未命名路線").foregroundStyle(DSColor.onSurface)
                     Text("\(RunFormat.kmLabel(route.totalDistanceMeters)) km・\(route.sourcePointCount) 點")
-                        .font(.caption).foregroundStyle(.gray)
+                        .font(DSFont.caption).foregroundStyle(DSColor.secondaryText)
                     let scale = GPXRouteScale.factor(officialMeters: editingOfficialMeters,
                                                      routeMeters: route.totalDistanceMeters)
                     Text(String(format: "距離比例 %.4f", scale))
-                        .font(.caption.monospacedDigit()).foregroundStyle(.gray)
+                        .font(DSFont.caption.monospacedDigit()).foregroundStyle(DSColor.secondaryText)
                     if GPXRouteScale.requiresConfirmation(officialMeters: editingOfficialMeters,
                                                           routeMeters: route.totalDistanceMeters) {
                         Label("與賽事距離差異超過 5%，投影距離會依比例縮放", systemImage: "exclamationmark.triangle.fill")
-                            .font(.caption).foregroundStyle(.yellow)
+                            .font(DSFont.caption).foregroundStyle(DSColor.warning)
                     }
                 }
                 Button(role: .destructive) {
@@ -422,6 +433,7 @@ struct FuelingPlanEditorView: View {
         } footer: {
             Text("在跑步設定開啟「路線校正模式」並選用此計畫時，投影到路線上的距離會成為主距離（水站提醒、預估完賽、配速都以它為準）；未開啟時僅於背景記錄投影距離供紀錄比對。檔案上限 5 MB、至少 10 個軌跡點。")
         }
+        .listRowBackground(DSColor.surface)
     }
 
     private func mismatchMessage(_ route: GPXRoute) -> String {
@@ -526,19 +538,21 @@ enum GPXFileLoader {
 
 struct AidStationRow: View {
     let station: AidStation
+    @Environment(\.dsAccent) private var accent
 
     var body: some View {
-        HStack(spacing: 12) {
+        HStack(spacing: DSSpacing.sm) {
             Text("\(RunFormat.kmLabel(station.distanceMeters)) km")
-                .font(.subheadline.bold().monospacedDigit())
-                .foregroundStyle(.orange)
+                .font(DSFont.headline.monospacedDigit())
+                .foregroundStyle(accent.color)
+                .lineLimit(1).minimumScaleFactor(0.7)
                 .frame(width: 70, alignment: .leading)
-            VStack(alignment: .leading, spacing: 2) {
-                Text(station.name).font(.subheadline).foregroundStyle(.white)
+            VStack(alignment: .leading, spacing: DSSpacing.xxs / 2) {
+                Text(station.name).font(DSFont.bodySmall).foregroundStyle(DSColor.onSurface)
                 Text(station.actions.map(\.displayName).joined(separator: "、"))
-                    .font(.caption).foregroundStyle(.gray)
+                    .font(DSFont.caption).foregroundStyle(DSColor.secondaryText)
                 if let note = station.note, !note.isEmpty {
-                    Text(note).font(.caption2).foregroundStyle(.gray.opacity(0.7)).lineLimit(1)
+                    Text(note).font(DSFont.caption).foregroundStyle(DSColor.tertiaryText).lineLimit(1)
                 }
             }
             Spacer()
@@ -556,6 +570,8 @@ struct AidStationEditorView: View {
     @State private var draft: AidStation
     @State private var kmText: String
     @State private var noteText: String
+    /// 呈現端注入的模式色（sheet 繼承環境）
+    @Environment(\.dsAccent) private var accent
 
     init(station: AidStation, onSave: @escaping (AidStation) -> Void) {
         self.onSave = onSave
@@ -584,12 +600,13 @@ struct AidStationEditorView: View {
                             .keyboardType(.decimalPad)
                             .multilineTextAlignment(.trailing)
                             .frame(width: 100)
-                        Text("km").foregroundStyle(.gray)
+                        Text("km").foregroundStyle(DSColor.secondaryText)
                     }
                     if parsedKm == nil {
-                        Text("請輸入 0–\(Int(KmInput.maxKm)) 之間的公里數").font(.caption).foregroundStyle(.red)
+                        Text("請輸入 0–\(Int(KmInput.maxKm)) 之間的公里數").font(DSFont.caption).foregroundStyle(DSColor.danger)
                     }
                 }
+                .listRowBackground(DSColor.surface)
 
                 Section {
                     ForEach(FuelingAction.allCases) { action in
@@ -602,17 +619,22 @@ struct AidStationEditorView: View {
                     Text("補給動作（可複選）")
                 } footer: {
                     if draft.actions.isEmpty {
-                        Text("至少選擇一個動作").foregroundStyle(.red)
+                        Text("至少選擇一個動作").foregroundStyle(DSColor.danger)
                     } else {
                         Text("預告語音：「\(RunningAnnouncementText.preAlert(station: draft, remainMeters: 200, kind: .normal))」")
                     }
                 }
+                .listRowBackground(DSColor.surface)
 
                 Section("備註") {
                     TextField("選填", text: $noteText, axis: .vertical)
                         .lineLimit(1...3)
                 }
+                .listRowBackground(DSColor.surface)
             }
+            .scrollContentBackground(.hidden)
+            .background(DSColor.background.ignoresSafeArea())
+            .tint(accent.color)
             .navigationTitle("編輯水站")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
@@ -634,7 +656,6 @@ struct AidStationEditorView: View {
                 }
             }
         }
-        .preferredColorScheme(.dark)
     }
 
     /// 多動作勾選；維持 FuelingAction.allCases 的固定順序，播報文案穩定

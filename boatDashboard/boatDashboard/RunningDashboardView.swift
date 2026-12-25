@@ -814,6 +814,5 @@ struct CustomKmCalibrationSheet: View {
                     effectiveDistance: reference?.effectiveDistanceMeters ?? session.effectiveDistanceMeters)
             }
         }
-        .preferredColorScheme(.dark)
     }
 }
