@@ -293,7 +293,8 @@ final class ErgSessionController: ObservableObject {
             workoutName: workoutEngine?.planName,
             decouplingPercent: decouplingPercent,
             sensitivityRaw: preferences.sensitivityRaw,
-            wristRaw: preferences.wristRaw
+            wristRaw: preferences.wristRaw,
+            paddleSideRaw: preferences.paddleSideRaw
         )
 
         state = .finished

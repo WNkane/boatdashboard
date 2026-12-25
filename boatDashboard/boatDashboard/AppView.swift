@@ -31,13 +31,14 @@ enum AppRoute: Equatable {
     /// 運動模式切換後應停留的 route（純邏輯，供 `AppView` 的 `onChange` 與測試共用）。
     /// - 隊友追蹤：新模式不支援隊友追蹤 → 導回首頁。
     /// - 賽事補給與水站：新模式不支援補給提醒 → 導回首頁。
-    /// - 公路車設定（含定時補給補水 / 能量膠開關）：切到龍舟 → 導回首頁，避免龍舟露出補水 UI。
+    /// - 公路車設定（含 FTP / 超功率等功率項目與定時補給開關）：切到非公路車（跑步 / 龍舟）→ 導回首頁，
+    ///   避免在漢堡選單切換模式後，跑步 / 龍舟仍停在含功率項目的公路車設定頁。
     /// - 其餘 route 維持不變。僅決定導頁，不自動離隊或停止共享（使用者可能切回原模式）。
     static func resolvedAfterModeChange(current: AppRoute, newMode: SportMode) -> AppRoute {
         switch current {
         case .teamTracking where !newMode.supportsTeamTracking,
              .fuelingPlans where !newMode.supportsFuelingReminders,
-             .cyclingSettings where newMode == .dragonBoat:
+             .cyclingSettings where !newMode.supportsPower:
             return .dashboard
         default:
             return current
@@ -112,14 +113,19 @@ struct AppView: View {
             MainActor.assumeIsolated { currentAppearance.applyToWindows() }
             // ModelContext 必須先注入，提示中的「結束並儲存」才寫得進 SwiftData
             dataStore.modelContext = modelContext
-            // 隊友追蹤：位置上傳附帶有效心率 / 功率。龍舟模式不提供隊友追蹤，若切到龍舟仍在共享也不帶數值。
+            // 隊友追蹤：位置上傳附帶有效心率；功率僅公路車模式附帶（跑步不分享功率）。
+            // 龍舟模式不提供隊友追蹤，若切到龍舟仍在共享也不帶數值。
             let lm = dataStore.locationManager
             let settings = sportSettings
             let controller = teamTrackingController
             MainActor.assumeIsolated {
                 controller.metricsProvider = { [weak lm, weak settings] in
                     guard let lm, let settings, settings.sportMode.supportsTeamTracking else { return TeamSensorReading.empty }
-                    return lm.teamSensorReading()
+                    let reading = lm.teamSensorReading()
+                    guard settings.sportMode.supportsPower else {
+                        return TeamSensorReading(heartRateBpm: reading.heartRateBpm, powerWatts: nil)
+                    }
+                    return reading
                 }
             }
         }

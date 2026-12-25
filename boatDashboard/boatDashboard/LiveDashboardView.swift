@@ -297,7 +297,8 @@ struct LiveDashboardView: View {
                 content: .init(state: initialState, staleDate: nil)
             )
         } catch {
-            // Live Activity not available (simulator / older OS) — silently skip
+            // Live Activity 不可用（模擬器 / 系統限流）時略過；原因寫入 log 供排查
+            NSLog("[LiveActivity] dragonBoat Activity.request failed: %@", String(describing: error))
         }
         #endif
     }

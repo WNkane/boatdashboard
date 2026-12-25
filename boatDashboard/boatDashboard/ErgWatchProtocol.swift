@@ -5,7 +5,8 @@ import Foundation
 // 本檔同時編入手機 App、手錶 App 與單元測試 target，不得引用 UIKit / SwiftUI / WatchConnectivity。
 // 負責定義配戴手別、指令與狀態封包、WCSession dictionary 編解碼與數值消毒，以及場次更新閘門（gate）。
 
-/// 手錶配戴手別（僅供紀錄與介面提示；偵測演算法具鏡像不變性，不依手別改變參數）
+/// 手錶配戴手別。與槳側組合決定偵測校準（見 `ErgStrokeCalibration`）：手錶在槳側為下手、
+/// 在對側為上手，兩者動作幅度與轉動量不同，門檻倍率隨之調整。
 enum ErgWristSide: String, Codable, CaseIterable, Identifiable {
     case left
     case right
@@ -16,6 +17,21 @@ enum ErgWristSide: String, Codable, CaseIterable, Identifiable {
         switch self {
         case .left:  return "左手"
         case .right: return "右手"
+        }
+    }
+}
+
+/// 划槳槳側（左槳 / 右槳）。槳側手為下手（握槳身、掃幅大），對側手為上手（握槳柄頂端、轉動多）。
+enum ErgPaddleSide: String, Codable, CaseIterable, Identifiable {
+    case left
+    case right
+
+    var id: String { rawValue }
+
+    var displayName: String {
+        switch self {
+        case .left:  return "左槳"
+        case .right: return "右槳"
         }
     }
 }
@@ -42,6 +58,7 @@ struct ErgWatchCommandMessage: Codable, Equatable {
         case stop
         case setSensitivity
         case setWrist
+        case setPaddleSide
     }
 
     /// 指令型別 rawValue（start / pause / resume / stop / setSensitivity / setWrist）
@@ -49,17 +66,20 @@ struct ErgWatchCommandMessage: Codable, Equatable {
     var sessionID: UUID?
     var sensitivityRaw: String?
     var wristRaw: String?
+    var paddleSideRaw: String?
     var sentAt: Date
 
     init(kind: String,
          sessionID: UUID? = nil,
          sensitivityRaw: String? = nil,
          wristRaw: String? = nil,
+         paddleSideRaw: String? = nil,
          sentAt: Date = Date()) {
         self.kind           = kind
         self.sessionID      = sessionID
         self.sensitivityRaw = sensitivityRaw
         self.wristRaw       = wristRaw
+        self.paddleSideRaw  = paddleSideRaw
         self.sentAt         = sentAt
     }
 
@@ -67,28 +87,33 @@ struct ErgWatchCommandMessage: Codable, Equatable {
          sessionID: UUID? = nil,
          sensitivity: ErgSensitivity? = nil,
          wrist: ErgWristSide? = nil,
+         paddleSide: ErgPaddleSide? = nil,
          sentAt: Date = Date()) {
         self.init(kind: kind.rawValue,
                   sessionID: sessionID,
                   sensitivityRaw: sensitivity?.rawValue,
                   wristRaw: wrist?.rawValue,
+                  paddleSideRaw: paddleSide?.rawValue,
                   sentAt: sentAt)
     }
 
     var commandKind: Kind? { Kind(rawValue: kind) }
     var sensitivity: ErgSensitivity? { sensitivityRaw.flatMap(ErgSensitivity.init(rawValue:)) }
     var wrist: ErgWristSide? { wristRaw.flatMap(ErgWristSide.init(rawValue:)) }
+    var paddleSide: ErgPaddleSide? { paddleSideRaw.flatMap(ErgPaddleSide.init(rawValue:)) }
 
     // MARK: 便利建構子
 
     static func start(sessionID: UUID,
                       sensitivity: ErgSensitivity? = nil,
                       wrist: ErgWristSide? = nil,
+                      paddleSide: ErgPaddleSide? = nil,
                       sentAt: Date = Date()) -> ErgWatchCommandMessage {
         ErgWatchCommandMessage(kind: .start,
                                sessionID: sessionID,
                                sensitivity: sensitivity,
                                wrist: wrist,
+                               paddleSide: paddleSide,
                                sentAt: sentAt)
     }
 
@@ -122,6 +147,15 @@ struct ErgWatchCommandMessage: Codable, Equatable {
                                sentAt: sentAt)
     }
 
+    static func setPaddleSide(_ paddleSide: ErgPaddleSide,
+                              sessionID: UUID? = nil,
+                              sentAt: Date = Date()) -> ErgWatchCommandMessage {
+        ErgWatchCommandMessage(kind: .setPaddleSide,
+                               sessionID: sessionID,
+                               paddleSide: paddleSide,
+                               sentAt: sentAt)
+    }
+
     // MARK: WCSession Dictionary Codec
 
     func dictionary() -> [String: Any] {
@@ -133,6 +167,7 @@ struct ErgWatchCommandMessage: Codable, Equatable {
             sessionID: sessionID,
             sensitivityRaw: sensitivity?.rawValue,
             wristRaw: wrist?.rawValue,
+            paddleSideRaw: paddleSide?.rawValue,
             sentAt: safeSentAt
         )
         guard let data = try? JSONEncoder().encode(clean) else { return [:] }
@@ -150,6 +185,7 @@ struct ErgWatchCommandMessage: Codable, Equatable {
         self.sessionID      = decoded.sessionID
         self.sensitivityRaw = decoded.sensitivityRaw.flatMap { ErgSensitivity(rawValue: $0)?.rawValue }
         self.wristRaw       = decoded.wristRaw.flatMap { ErgWristSide(rawValue: $0)?.rawValue }
+        self.paddleSideRaw  = decoded.paddleSideRaw.flatMap { ErgPaddleSide(rawValue: $0)?.rawValue }
         self.sentAt         = decoded.sentAt
     }
 }

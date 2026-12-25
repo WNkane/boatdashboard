@@ -44,6 +44,7 @@ final class ErgWatchSessionManager: NSObject, ObservableObject {
 
     private static let sensitivityDefaultsKey = "ergWatchSensitivity_v1"
     private static let wristDefaultsKey       = "ergWatchWrist_v1"
+    private static let paddleSideDefaultsKey  = "ergWatchPaddleSide_v1"
 
     // MARK: Published State
 
@@ -70,7 +71,25 @@ final class ErgWatchSessionManager: NSObject, ObservableObject {
         didSet {
             guard wrist != oldValue else { return }
             UserDefaults.standard.set(wrist.rawValue, forKey: Self.wristDefaultsKey)
+            applyCalibration()
         }
+    }
+
+    @Published var paddleSide: ErgPaddleSide {
+        didSet {
+            guard paddleSide != oldValue else { return }
+            UserDefaults.standard.set(paddleSide.rawValue, forKey: Self.paddleSideDefaultsKey)
+            applyCalibration()
+        }
+    }
+
+    /// 配戴手腕 × 槳側組合（顯示與偵測校準共用）
+    var calibration: ErgStrokeCalibration {
+        ErgStrokeCalibration(wrist: wrist, paddleSide: paddleSide)
+    }
+
+    private func applyCalibration() {
+        detector.setCalibration(calibration)
     }
 
     // MARK: Private Properties
@@ -118,9 +137,14 @@ final class ErgWatchSessionManager: NSObject, ObservableObject {
             .flatMap(ErgSensitivity.init(rawValue:)) ?? .medium
         let savedWrist = UserDefaults.standard.string(forKey: Self.wristDefaultsKey)
             .flatMap(ErgWristSide.init(rawValue:)) ?? .left
+        let savedPaddleSide = UserDefaults.standard.string(forKey: Self.paddleSideDefaultsKey)
+            .flatMap(ErgPaddleSide.init(rawValue:)) ?? .left
         self.sensitivity = savedSensitivity
         self.wrist = savedWrist
-        self.detector = ErgStrokeDetector(sensitivity: savedSensitivity)
+        self.paddleSide = savedPaddleSide
+        self.detector = ErgStrokeDetector(
+            sensitivity: savedSensitivity,
+            calibration: ErgStrokeCalibration(wrist: savedWrist, paddleSide: savedPaddleSide))
         super.init()
     }
 
@@ -223,6 +247,7 @@ final class ErgWatchSessionManager: NSObject, ObservableObject {
 
         detector.reset()
         detector.setSensitivity(sensitivity)
+        applyCalibration()
 
         sessionID = newID
         // 若由手機遠端啟動，取 now 與 sentAt 較晚者作為錨點，確保更早的舊 start 指令必被忽略
@@ -558,6 +583,7 @@ final class ErgWatchSessionManager: NSObject, ObservableObject {
                     // 同一場次的重複 start 指令：同步參數即可
                     if let s = cmd.sensitivity { sensitivity = s }
                     if let w = cmd.wrist { wrist = w }
+                    if let side = cmd.paddleSide { paddleSide = side }
                     return
                 }
                 if let startedAt = sessionStartedAt, cmd.sentAt < startedAt {
@@ -567,6 +593,7 @@ final class ErgWatchSessionManager: NSObject, ObservableObject {
             }
             if let s = cmd.sensitivity { sensitivity = s }
             if let w = cmd.wrist { wrist = w }
+            if let side = cmd.paddleSide { paddleSide = side }
             startSession(sessionID: cmd.sessionID, remoteSentAt: cmd.sentAt)
 
         case .pause:
@@ -604,6 +631,14 @@ final class ErgWatchSessionManager: NSObject, ObservableObject {
             }
             if let w = cmd.wrist {
                 wrist = w
+            }
+
+        case .setPaddleSide:
+            if state != .idle, let cmdID = cmd.sessionID, let activeID = sessionID, cmdID != activeID {
+                return
+            }
+            if let side = cmd.paddleSide {
+                paddleSide = side
             }
         }
     }

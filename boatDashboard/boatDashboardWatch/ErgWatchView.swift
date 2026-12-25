@@ -72,10 +72,18 @@ struct ErgWatchView: View {
                         Text(side.displayName).tag(side)
                     }
                 }
+                Picker("槳側", selection: $manager.paddleSide) {
+                    ForEach(ErgPaddleSide.allCases) { side in
+                        Text(side.displayName).tag(side)
+                    }
+                }
+                Text(manager.calibration.displayText)
+                    .font(.caption2)
+                    .foregroundStyle(.secondary)
             }
 
             Section {
-                Text("請戴緊手錶並讓錶面朝外，演算法自動適應左右手。若漏計調高靈敏度、誤計調低。")
+                Text("請戴緊手錶並讓錶面朝外，並確認槳側設定與實際划槳側一致。若漏計調高靈敏度、誤計調低。")
                     .font(.caption2)
                     .foregroundStyle(.secondary)
             }

@@ -646,6 +646,18 @@ final class TeamTrackingTests: XCTestCase {
     }
 
     @MainActor
+    func test_controller_initClearsStoredCustomConfig_usesBuiltIn() {
+        // 伺服器不給使用者選：舊版存下的自訂覆寫在啟動時清除，固定內建
+        let d = makeDefaults()
+        XCTAssertNotNil(TeamSupabaseConfig.save(url: "https://abcd.supabase.co", anonKey: validKey, defaults: d))
+        let c = TeamTrackingController(defaults: d)
+        XCTAssertEqual(c.config, TeamSupabaseConfig.builtIn)
+        XCTAssertEqual(c.configSource, .builtIn)
+        XCTAssertFalse(c.hasCustomConfig)
+        XCTAssertNil(d.string(forKey: TeamSupabaseConfig.defaultsURLKey))
+    }
+
+    @MainActor
     func test_controller_rejectsInvalidJoinCode() async {
         let c = TeamTrackingController(defaults: makeDefaults())
         await c.joinTeam(code: "12a")

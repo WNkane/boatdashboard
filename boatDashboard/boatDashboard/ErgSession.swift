@@ -19,6 +19,7 @@ struct ErgPreferences: Codable, Equatable {
 
     var sensitivityRaw: String
     var wristRaw: String
+    var paddleSideRaw: String
     var metersPerStroke: Double
     var metronomeEnabled: Bool
     var metronomeSPM: Int
@@ -28,6 +29,7 @@ struct ErgPreferences: Codable, Equatable {
 
     init(sensitivityRaw: String = ErgSensitivity.medium.rawValue,
          wristRaw: String = ErgWristSide.left.rawValue,
+         paddleSideRaw: String = ErgPaddleSide.left.rawValue,
          metersPerStroke: Double = ErgPreferences.defaultMetersPerStroke,
          metronomeEnabled: Bool = false,
          metronomeSPM: Int = ErgPreferences.defaultMetronomeSPM,
@@ -36,6 +38,7 @@ struct ErgPreferences: Codable, Equatable {
          targetDurationSec: Double? = nil) {
         self.sensitivityRaw       = sensitivityRaw
         self.wristRaw             = wristRaw
+        self.paddleSideRaw        = paddleSideRaw
         self.metersPerStroke      = metersPerStroke
         self.metronomeEnabled     = metronomeEnabled
         self.metronomeSPM         = metronomeSPM
@@ -47,6 +50,7 @@ struct ErgPreferences: Codable, Equatable {
     private enum CodingKeys: String, CodingKey {
         case sensitivityRaw
         case wristRaw
+        case paddleSideRaw
         case metersPerStroke
         case metronomeEnabled
         case metronomeSPM
@@ -62,6 +66,8 @@ struct ErgPreferences: Codable, Equatable {
                 ?? ErgSensitivity.medium.rawValue,
             wristRaw: try c.decodeIfPresent(String.self, forKey: .wristRaw)
                 ?? ErgWristSide.left.rawValue,
+            paddleSideRaw: try c.decodeIfPresent(String.self, forKey: .paddleSideRaw)
+                ?? ErgPaddleSide.left.rawValue,
             metersPerStroke: try c.decodeIfPresent(Double.self, forKey: .metersPerStroke)
                 ?? Self.defaultMetersPerStroke,
             metronomeEnabled: try c.decodeIfPresent(Bool.self, forKey: .metronomeEnabled)
@@ -86,10 +92,21 @@ struct ErgPreferences: Codable, Equatable {
         set { wristRaw = newValue.rawValue }
     }
 
+    var paddleSide: ErgPaddleSide {
+        get { ErgPaddleSide(rawValue: paddleSideRaw) ?? .left }
+        set { paddleSideRaw = newValue.rawValue }
+    }
+
+    /// 配戴手腕 × 槳側偵測校準
+    var calibration: ErgStrokeCalibration {
+        ErgStrokeCalibration(wrist: wrist, paddleSide: paddleSide)
+    }
+
     /// 夾到合法範圍並消毒非法 rawValue / 非有限數值
     func clamped() -> ErgPreferences {
         let safeSens = (ErgSensitivity(rawValue: sensitivityRaw) ?? .medium).rawValue
         let safeWrist = (ErgWristSide(rawValue: wristRaw) ?? .left).rawValue
+        let safePaddleSide = (ErgPaddleSide(rawValue: paddleSideRaw) ?? .left).rawValue
         let safeMPS: Double
         if metersPerStroke.isFinite {
             safeMPS = min(max(metersPerStroke, Self.metersPerStrokeRange.lowerBound),
@@ -108,6 +125,7 @@ struct ErgPreferences: Codable, Equatable {
         return ErgPreferences(
             sensitivityRaw: safeSens,
             wristRaw: safeWrist,
+            paddleSideRaw: safePaddleSide,
             metersPerStroke: safeMPS,
             metronomeEnabled: metronomeEnabled,
             metronomeSPM: safeSPM,
@@ -504,6 +522,8 @@ struct ErgSessionSummary: Codable, Equatable {
     var decouplingPercent: Double?
     var sensitivityRaw: String
     var wristRaw: String
+    /// 槳側（舊紀錄無此欄為 nil）
+    var paddleSideRaw: String? = nil
 
     var distanceSource: ErgDistanceSource {
         ErgDistanceSource(rawValue: distanceSourceRaw) ?? .estimated
@@ -523,6 +543,10 @@ struct ErgSessionSummary: Codable, Equatable {
 
     var wrist: ErgWristSide {
         ErgWristSide(rawValue: wristRaw) ?? .left
+    }
+
+    var paddleSide: ErgPaddleSide? {
+        paddleSideRaw.flatMap(ErgPaddleSide.init(rawValue:))
     }
 
     func encodedJSON() -> Data? {

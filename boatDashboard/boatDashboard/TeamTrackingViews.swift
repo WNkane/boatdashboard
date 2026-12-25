@@ -3,7 +3,8 @@ import MapKit
 
 // MARK: - 車隊追蹤畫面
 //
-// 區塊：狀態訊息 → 伺服器設定 → 暱稱 → 車隊（建立 / 加入 / 代碼 / 共享 / 離隊）→ 地圖 → 隊友清單 → 藍牙狀態
+// 區塊：狀態訊息 → 暱稱 → 車隊（建立 / 加入 / 代碼 / 共享 / 離隊）→ 地圖 → 隊友清單 → 藍牙狀態
+// 伺服器固定使用內建設定，不提供使用者選擇（自訂設定僅保留底層開發者入口，不出現在畫面）
 // 樣式套用設計系統：DSColor.background 底、DSColor.surface 列背景、模式色 accent（由上層 .dsAccent 注入）。
 // 本畫面不自帶 NavigationStack，由上層路由包覆。
 
@@ -15,16 +16,18 @@ struct TeamTrackingView: View {
     @StateObject private var controller: TeamTrackingController
 
     @State private var joinCode = ""
-    @State private var urlInput = ""
-    @State private var keyInput = ""
     @State private var showLeaveConfirm = false
-    @State private var showCustomServer = false
     @State private var cameraPosition: MapCameraPosition = .automatic
     @FocusState private var focusedField: Field?
     /// 目前運動模式色
     @Environment(\.dsAccent) private var accent
+    @EnvironmentObject private var sportSettings: SportSettingsStore
 
-    private enum Field { case nickname, joinCode, url, key }
+    /// 功率僅公路車模式顯示 / 分享；跑步模式隊友頁只顯示心率
+    private var showsPower: Bool { sportSettings.sportMode.supportsPower }
+    private var metricsLabel: String { showsPower ? "心率／功率" : "心率" }
+
+    private enum Field { case nickname, joinCode }
 
     /// 自行建立控制器（離開畫面即釋放，共享會中斷）。
     /// 拆成兩個 @MainActor init：預設參數值在非隔離環境求值，無法呼叫 @MainActor 的 TeamTrackingController()。
@@ -50,7 +53,6 @@ struct TeamTrackingView: View {
                 }
             }
 
-            configSection
             nicknameSection
             teamSection
 
@@ -83,62 +85,6 @@ struct TeamTrackingView: View {
         }
     }
 
-    // MARK: - Config
-
-    private var configSection: some View {
-        Section {
-            if let config = controller.config {
-                HStack {
-                    Label(controller.configSource?.label ?? "已設定",
-                          systemImage: controller.hasCustomConfig ? "gearshape.fill" : "checkmark.icloud.fill")
-                        .foregroundStyle(controller.hasCustomConfig ? accent.color : DSColor.success)
-                    Spacer()
-                    Text(config.host).font(DSFont.caption).foregroundStyle(DSColor.secondaryText).lineLimit(1)
-                }
-                .listRowBackground(teamRowBackground)
-            } else {
-                // 內建預設恆存在，理論上不會走到這裡；保留以防內建常數被改壞
-                Label("尚未設定伺服器（僅藍牙近距離模式）", systemImage: "icloud.slash")
-                    .foregroundStyle(DSColor.warning)
-                    .listRowBackground(teamRowBackground)
-            }
-
-            DisclosureGroup("自訂伺服器", isExpanded: $showCustomServer) {
-                TextField("Project URL（https://xxxx.supabase.co）", text: $urlInput)
-                    .keyboardType(.URL)
-                    .textInputAutocapitalization(.never)
-                    .autocorrectionDisabled()
-                    .focused($focusedField, equals: .url)
-                SecureField("publishable key（sb_publishable_…）", text: $keyInput)
-                    .textInputAutocapitalization(.never)
-                    .autocorrectionDisabled()
-                    .focused($focusedField, equals: .key)
-                Button("儲存並使用自訂伺服器") {
-                    focusedField = nil
-                    if controller.saveConfig(url: urlInput, anonKey: keyInput) {
-                        urlInput = ""
-                        keyInput = ""
-                        showCustomServer = false
-                    }
-                }
-                .disabled(urlInput.isEmpty || keyInput.isEmpty || controller.isInTeam)
-            }
-            .foregroundStyle(DSColor.onSurface)
-            .disabled(controller.isInTeam)
-            .listRowBackground(teamRowBackground)
-
-            if controller.hasCustomConfig {
-                Button("恢復內建設定", role: .destructive) { controller.clearConfig() }
-                    .disabled(controller.isInTeam)
-                    .listRowBackground(teamRowBackground)
-            }
-        } header: {
-            Text("位置共享伺服器（Supabase）")
-        } footer: {
-            Text("無登入模式下伺服器只做基本的過期過濾與欄位檢查，不是嚴格的存取控制：知道車隊代碼的人可以讀寫同隊資料。請只與信任的隊友分享代碼。\(controller.isInTeam ? "（車隊進行中無法變更伺服器）" : "")")
-        }
-    }
-
     // MARK: - Nickname
 
     private var nicknameSection: some View {
@@ -154,7 +100,7 @@ struct TeamTrackingView: View {
             }
             .listRowBackground(teamRowBackground)
         } footer: {
-            Text("隊友看到的名稱。本機識別碼：\(controller.shortDeviceID)")
+            Text("隊友看到的名稱。知道車隊代碼的人可以讀寫同隊資料，請只與信任的隊友分享代碼。")
         }
     }
 
@@ -205,12 +151,12 @@ struct TeamTrackingView: View {
 
                     VStack(alignment: .leading, spacing: DSSpacing.xxs) {
                         Toggle(isOn: $controller.shareMetrics) {
-                            Label("分享心率／功率", systemImage: "heart.fill")
+                            Label("分享\(metricsLabel)", systemImage: "heart.fill")
                                 .foregroundStyle(DSColor.onSurface)
                         }
                         Text(controller.shareMetrics
-                             ? "隨位置分享目前心率與功率（只存最新一筆，不存歷史）。關閉後會立即清除伺服器上的數值。"
-                             : "不分享心率與功率，隊友只看得到你的位置。")
+                             ? "隨位置分享目前\(metricsLabel)（只存最新一筆，不存歷史）。關閉後會立即清除伺服器上的數值。"
+                             : "不分享\(metricsLabel)，隊友只看得到你的位置。")
                             .font(DSFont.caption).foregroundStyle(DSColor.secondaryText)
                         if controller.metricsServerUnsupported {
                             Text(TeamTrackingController.metricsUnsupportedMessage)
@@ -262,7 +208,7 @@ struct TeamTrackingView: View {
             } header: {
                 Text("車隊")
             } footer: {
-                Text("代碼 12 小時後過期。位置只在你按下「開始共享」後上傳，預設一併分享心率／功率（可在車隊內關閉）；停止或離隊時會嘗試刪除，若失敗或斷網，約 30 分鐘後不再顯示，並於清理時移除。")
+                Text("代碼 12 小時後過期。位置只在你按下「開始共享」後上傳，預設一併分享\(metricsLabel)（可在車隊內關閉）；停止或離隊時會嘗試刪除，若失敗或斷網，約 30 分鐘後不再顯示，並於清理時移除。")
             }
         }
     }
@@ -284,14 +230,14 @@ struct TeamTrackingView: View {
                                     .fill(isMe ? accent.color : (controller.isDeviceDropped(p.deviceId) ? DSColor.danger : DSColor.info))
                                     .frame(width: 16, height: 16)
                                     .overlay(Circle().stroke(Color.white, lineWidth: 2))
-                                if p.hrBpm != nil || p.powerW != nil {
+                                if p.hrBpm != nil || (showsPower && p.powerW != nil) {
                                     // 每秒重算過期狀態（> 30 秒灰階）。
                                     // 取捨：每個有數值的標記各自一個 1Hz TimelineView。若改成共用計時，
                                     // 需把整個 Map 包進 TimelineView（每秒重建整張地圖內容，成本更高），
                                     // 或另加 @State 計時器驅動整個 mapSection 重繪，效果相同。
                                     // 車隊人數通常 < 20 且只有帶數值的標記才掛，維持現狀。
                                     TimelineView(.periodic(from: .now, by: 1)) { context in
-                                        TeamMapMetricsBadge(hrBpm: p.hrBpm, powerW: p.powerW,
+                                        TeamMapMetricsBadge(hrBpm: p.hrBpm, powerW: showsPower ? p.powerW : nil,
                                                             isStale: TeamMetricsFreshness.isStale(updatedAt: p.updatedAt,
                                                                                                   now: context.date))
                                     }
@@ -339,7 +285,7 @@ struct TeamTrackingView: View {
             if controller.isCloudTeam && controller.isSharing {
                 // 自己分享出去的數值（隊友看到的就是這一筆）
                 TimelineView(.periodic(from: .now, by: 1)) { context in
-                    TeamSelfMetricsRowView(state: controller.selfMetricsState, now: context.date)
+                    TeamSelfMetricsRowView(state: controller.selfMetricsState, now: context.date, showsPower: showsPower)
                 }
                 .listRowBackground(teamRowBackground)
             }
@@ -351,7 +297,7 @@ struct TeamTrackingView: View {
                 TimelineView(.periodic(from: .now, by: 1)) { context in
                     VStack(spacing: DSSpacing.sm) {
                         ForEach(rows) { row in
-                            TeamMateRowView(row: row, now: context.date)
+                            TeamMateRowView(row: row, now: context.date, showsPower: showsPower)
                             if row.id != rows.last?.id { DSDivider() }
                         }
                     }
@@ -396,6 +342,7 @@ struct TeamTrackingView: View {
 private struct TeamMateRowView: View {
     let row: TeamMateRow
     let now: Date
+    var showsPower: Bool = true
 
     var body: some View {
         HStack(alignment: .center, spacing: DSSpacing.sm) {
@@ -422,7 +369,7 @@ private struct TeamMateRowView: View {
                     .foregroundStyle(DSColor.onSurface)
                 // BLE-only 列沒有伺服器資料，不顯示數值
                 if !row.isBLEOnly {
-                    TeamMetricsInlineView(hrBpm: row.hrBpm, powerW: row.powerW, isStale: isStale)
+                    TeamMetricsInlineView(hrBpm: row.hrBpm, powerW: row.powerW, isStale: isStale, showsPower: showsPower)
                 }
             }
         }
@@ -447,6 +394,8 @@ private struct TeamMetricsInlineView: View {
     let hrBpm: Int?
     let powerW: Int?
     let isStale: Bool
+    /// 功率僅公路車模式顯示；跑步模式不出現功率欄位
+    var showsPower: Bool = true
 
     var body: some View {
         HStack(spacing: DSSpacing.xs) {
@@ -456,17 +405,21 @@ private struct TeamMetricsInlineView: View {
                     .foregroundStyle(isStale || hrBpm == nil ? DSColor.tertiaryText : DSColor.danger)
                 Text(TeamMetricsFreshness.heartRateText(hrBpm))
             }
+            if showsPower {
             HStack(spacing: 2) {
                 Image(systemName: "bolt.fill")
                     .foregroundStyle(isStale || powerW == nil ? DSColor.tertiaryText : DSColor.onSurface)
                 Text(TeamMetricsFreshness.powerText(powerW))
+            }
             }
         }
         .font(DSFont.caption.monospacedDigit())
         // 過期：tertiaryText（不再疊 opacity，避免低於 4.5:1）
         .foregroundStyle(isStale ? DSColor.tertiaryText : DSColor.onSurface)
         .accessibilityElement(children: .combine)
-        .accessibilityLabel("心率 \(hrBpm.map { "\($0)" } ?? "無資料")，功率 \(powerW.map { "\($0) 瓦" } ?? "無資料")\(isStale ? "，資料已過時" : "")")
+        .accessibilityLabel(showsPower
+            ? "心率 \(hrBpm.map { "\($0)" } ?? "無資料")，功率 \(powerW.map { "\($0) 瓦" } ?? "無資料")\(isStale ? "，資料已過時" : "")"
+            : "心率 \(hrBpm.map { "\($0)" } ?? "無資料")\(isStale ? "，資料已過時" : "")")
     }
 }
 
@@ -474,6 +427,7 @@ private struct TeamMetricsInlineView: View {
 private struct TeamSelfMetricsRowView: View {
     let state: TeamSelfMetricsState
     let now: Date
+    var showsPower: Bool = true
     @Environment(\.dsAccent) private var accent
 
     var body: some View {
@@ -489,9 +443,10 @@ private struct TeamSelfMetricsRowView: View {
             switch state {
             case .sent(let m, let at):
                 TeamMetricsInlineView(hrBpm: m.hrBpm, powerW: m.powerW,
-                                      isStale: TeamMetricsFreshness.isStale(updatedAt: at, now: now))
+                                      isStale: TeamMetricsFreshness.isStale(updatedAt: at, now: now),
+                                      showsPower: showsPower)
             case .notSentYet:
-                TeamMetricsInlineView(hrBpm: nil, powerW: nil, isStale: false)
+                TeamMetricsInlineView(hrBpm: nil, powerW: nil, isStale: false, showsPower: showsPower)
             case .disabledByUser, .serverUnsupported:
                 Text("—").font(DSFont.caption).foregroundStyle(DSColor.secondaryText)
             }
@@ -501,8 +456,8 @@ private struct TeamSelfMetricsRowView: View {
     private var subtitle: String {
         switch state {
         case .notSentYet:        return "等待定位後上傳"
-        case .disabledByUser:    return "未分享心率／功率"
-        case .serverUnsupported: return "伺服器未支援心率／功率，只分享位置"
+        case .disabledByUser:    return showsPower ? "未分享心率／功率" : "未分享心率"
+        case .serverUnsupported: return showsPower ? "伺服器未支援心率／功率，只分享位置" : "伺服器未支援心率，只分享位置"
         case .sent(_, let at):   return "\(TeamMetricsFreshness.ageText(updatedAt: at, now: now) ?? "")送出"
         }
     }

@@ -37,6 +37,12 @@ enum SportMode: String, Codable, CaseIterable, Identifiable {
         }
     }
 
+    /// 是否提供功率相關功能（功率計連線 / FTP / 超功率警戒）。功率僅屬於公路車；
+    /// 跑步與龍舟（含室內測功儀）不顯示功率入口、不分享功率。
+    var supportsPower: Bool {
+        self == .roadCycling
+    }
+
     /// 是否提供賽事補給與水站（補水 / 補給提醒）。龍舟訓練與賽事無補水規劃。
     var supportsFuelingReminders: Bool {
         switch self {

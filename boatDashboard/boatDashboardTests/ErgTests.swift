@@ -1968,3 +1968,88 @@ final class ErgPreferencesTests: XCTestCase {
         XCTAssertEqual(loaded, saved)
     }
 }
+
+// MARK: - 配戴手腕 × 槳側校準
+
+final class ErgPaddleSideCalibrationTests: XCTestCase {
+
+    func test_calibration_bottomHandVsTopHand() {
+        let bottom = ErgStrokeCalibration(wrist: .left, paddleSide: .left)
+        XCTAssertTrue(bottom.watchOnPaddleSide)
+        XCTAssertEqual(bottom.floorMultiplier, 1.15, accuracy: 0.0001)
+        XCTAssertEqual(bottom.displayText, "左槳 · 手錶左手（下手）")
+
+        let top = ErgStrokeCalibration(wrist: .left, paddleSide: .right)
+        XCTAssertFalse(top.watchOnPaddleSide)
+        XCTAssertEqual(top.floorMultiplier, 0.8, accuracy: 0.0001)
+        XCTAssertGreaterThan(top.stillGyroMultiplier, bottom.stillGyroMultiplier)
+        XCTAssertEqual(top.displayText, "右槳 · 手錶左手（上手）")
+    }
+
+    func test_calibration_signalSign_mirrorCombos() {
+        XCTAssertEqual(ErgStrokeCalibration(wrist: .left, paddleSide: .left).signalSign, 1)
+        XCTAssertEqual(ErgStrokeCalibration(wrist: .right, paddleSide: .right).signalSign, -1)
+        XCTAssertEqual(ErgStrokeCalibration(wrist: .right, paddleSide: .left).signalSign, -1)
+        XCTAssertEqual(ErgStrokeCalibration(wrist: .left, paddleSide: .right).signalSign, 1)
+    }
+
+    func test_detector_thresholdFloor_dependsOnPaddleSideCombo() {
+        var bottom = ErgStrokeDetector(sensitivity: .medium,
+                                       calibration: ErgStrokeCalibration(wrist: .right, paddleSide: .right))
+        var top = ErgStrokeDetector(sensitivity: .medium,
+                                    calibration: ErgStrokeCalibration(wrist: .right, paddleSide: .left))
+        XCTAssertEqual(bottom.currentThreshold, 0.18 * 1.15, accuracy: 0.0001)
+        XCTAssertEqual(top.currentThreshold, 0.18 * 0.8, accuracy: 0.0001)
+        // 切換槳側即時改變門檻，不重置計數
+        bottom.setCalibration(ErgStrokeCalibration(wrist: .right, paddleSide: .left))
+        XCTAssertEqual(bottom.currentThreshold, 0.18 * 0.8, accuracy: 0.0001)
+        _ = top
+    }
+
+    func test_detector_smallAmplitude_topHandCounts_bottomHandRejects() {
+        // 0.17g 正弦低通後峰值約 0.159g：上手門檻 0.144g 可計，下手門檻 0.207g 不計
+        var top = ErgStrokeDetector(sensitivity: .medium,
+                                    calibration: ErgStrokeCalibration(wrist: .left, paddleSide: .right))
+        var bottom = ErgStrokeDetector(sensitivity: .medium,
+                                       calibration: ErgStrokeCalibration(wrist: .left, paddleSide: .left))
+        feedSineX(into: &top, spm: 60, durationSec: 15.0, amplitude: 0.17)
+        feedSineX(into: &bottom, spm: 60, durationSec: 15.0, amplitude: 0.17)
+        XCTAssertTrue(abs(top.strokeCount - 15) <= 1, "上手應計 15±1，實得 \(top.strokeCount)")
+        XCTAssertEqual(bottom.strokeCount, 0)
+    }
+
+    func test_detector_mirroredWaveform_rightPaddle_countsSame() {
+        // 右槳鏡像波形（x 軸翻號）+ 右槳校準，計數與左槳相同
+        var left = ErgStrokeDetector(sensitivity: .medium,
+                                     calibration: ErgStrokeCalibration(wrist: .left, paddleSide: .left))
+        var right = ErgStrokeDetector(sensitivity: .medium,
+                                      calibration: ErgStrokeCalibration(wrist: .right, paddleSide: .right))
+        feedSineX(into: &left, spm: 60, durationSec: 15.0, amplitude: 0.8)
+        feedSineX(into: &right, spm: 60, durationSec: 15.0, amplitude: -0.8)
+        XCTAssertEqual(left.strokeCount, right.strokeCount)
+    }
+
+    func test_preferences_paddleSideRoundTripAndLegacyDefault() throws {
+        let defaults = ergMakeDefaults()
+        var prefs = ErgPreferences()
+        prefs.paddleSide = .right
+        prefs.save(to: defaults)
+        XCTAssertEqual(ErgPreferences.load(from: defaults).paddleSide, .right)
+
+        // 舊版 JSON 無 paddleSideRaw → 預設左槳
+        let legacy = #"{"wristRaw": "right"}"#
+        let decoded = try JSONDecoder().decode(ErgPreferences.self, from: Data(legacy.utf8))
+        XCTAssertEqual(decoded.paddleSide, .left)
+        XCTAssertEqual(decoded.calibration.displayText, "左槳 · 手錶右手（上手）")
+    }
+
+    func test_watchCommand_paddleSideRoundTripAndSanitize() {
+        let cmd = ErgWatchCommandMessage.setPaddleSide(.right)
+        let decoded = ErgWatchCommandMessage(dictionary: cmd.dictionary())
+        XCTAssertEqual(decoded?.commandKind, .setPaddleSide)
+        XCTAssertEqual(decoded?.paddleSide, .right)
+
+        let bogus = ErgWatchCommandMessage(kind: "setPaddleSide", paddleSideRaw: "middle")
+        XCTAssertNil(ErgWatchCommandMessage(dictionary: bogus.dictionary())?.paddleSideRaw)
+    }
+}

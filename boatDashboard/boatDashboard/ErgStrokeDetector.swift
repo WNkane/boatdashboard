@@ -78,6 +78,49 @@ enum ErgSensitivity: String, Codable, CaseIterable, Identifiable {
     }
 }
 
+// MARK: - 配戴手腕 × 槳側校準
+
+/// 手錶配戴手腕與槳側的組合校準。
+///
+/// 龍舟划槳：槳側手是下手（握槳身，掃幅大、加速度幅度大）；對側手是上手（握槳柄頂端，
+/// 掃幅小、腕部轉動多）。因此：
+/// - 手錶在槳側（下手）：門檻底線倍率 > 1，避免大幅掃動的回槳段被誤計；
+/// - 手錶在對側（上手）：幅度小，門檻底線倍率 < 1 才抓得到；同時轉動量大，
+///   靜止判定陀螺儀門檻放寬，避免把上手轉動誤判為「沒在划」。
+/// - `signalSign`：左右鏡像時投影訊號正負相反，以組合正規化，讓「拉槳相位」方向一致
+///   （雙極狀態機本身計數不變，正規化供相位判讀與除錯一致）。
+/// 倍率為合成推估值，待真機校準（與靈敏度底線同級）。
+struct ErgStrokeCalibration: Equatable {
+    var wrist: ErgWristSide
+    var paddleSide: ErgPaddleSide
+
+    init(wrist: ErgWristSide = .left, paddleSide: ErgPaddleSide = .left) {
+        self.wrist = wrist
+        self.paddleSide = paddleSide
+    }
+
+    /// 手錶是否戴在槳側（下手）
+    var watchOnPaddleSide: Bool { wrist.rawValue == paddleSide.rawValue }
+
+    /// 觸發門檻底線倍率：下手 1.15、上手 0.8（待真機校準）
+    var floorMultiplier: Double { watchOnPaddleSide ? 1.15 : 0.8 }
+
+    /// 靜止判定陀螺儀門檻倍率：上手轉動多，放寬為 1.25（待真機校準）
+    var stillGyroMultiplier: Double { watchOnPaddleSide ? 1.0 : 1.25 }
+
+    /// 投影訊號方向正規化：左槳為基準，右槳鏡像翻號；配戴手與槳側不同側再翻一次。
+    var signalSign: Double {
+        var sign = paddleSide == .left ? 1.0 : -1.0
+        if !watchOnPaddleSide { sign = -sign }
+        return sign
+    }
+
+    /// 介面顯示用組合說明，例：「左槳 · 手錶左手（下手）」
+    var displayText: String {
+        "\(paddleSide.displayName) · 手錶\(wrist.displayName)（\(watchOnPaddleSide ? "下手" : "上手")）"
+    }
+}
+
 // MARK: - 槳間隔 → 槳頻（偵測器與手動點按共用）
 
 /// 由逐槳時間推算槳頻：合法間隔 0.5…2.0 秒，取最近至多 4 個間隔的中位數。
@@ -178,6 +221,7 @@ struct ErgStrokeDetector {
     }
 
     private(set) var sensitivity: ErgSensitivity
+    private(set) var calibration: ErgStrokeCalibration
     private var cadence = ErgStrokeIntervalTracker()
 
     // 濾波狀態
@@ -201,8 +245,10 @@ struct ErgStrokeDetector {
     /// 最近一次計算的投影訊號（g；除錯 / 測試用）
     private(set) var lastSignal: Double = 0
 
-    init(sensitivity: ErgSensitivity = .medium) {
+    init(sensitivity: ErgSensitivity = .medium,
+         calibration: ErgStrokeCalibration = ErgStrokeCalibration()) {
         self.sensitivity = sensitivity
+        self.calibration = calibration
     }
 
     // MARK: Accessors
@@ -214,9 +260,9 @@ struct ErgStrokeDetector {
         cadence.currentSPM(at: t)
     }
 
-    /// 目前觸發門檻（g）
+    /// 目前觸發門檻（g；底線已乘配戴手腕 × 槳側校準倍率）
     var currentThreshold: Double {
-        let floor = sensitivity.floorThresholdG
+        let floor = sensitivity.floorThresholdG * calibration.floorMultiplier
         let adaptive = min(Self.adaptiveThresholdRatio * amplitudeEstimate,
                            Self.thresholdCapRatio * fastEnvelope)
         return max(floor, adaptive)
@@ -226,6 +272,11 @@ struct ErgStrokeDetector {
 
     mutating func setSensitivity(_ s: ErgSensitivity) {
         sensitivity = s
+    }
+
+    /// 更新配戴手腕 × 槳側校準（門檻倍率與訊號方向即時生效，不重置計數）
+    mutating func setCalibration(_ c: ErgStrokeCalibration) {
+        calibration = c
     }
 
     /// 全部歸零（新場次）
@@ -322,7 +373,8 @@ struct ErgStrokeDetector {
             lastSignal = 0
             return false
         }
-        let s = d[0] * axis[0] + d[1] * axis[1] + d[2] * axis[2]
+        // 依配戴手腕 × 槳側正規化方向，讓拉槳相位在左右槳 / 左右手組合下一致
+        let s = calibration.signalSign * (d[0] * axis[0] + d[1] * axis[1] + d[2] * axis[2])
         lastSignal = s
         let mag = abs(s)
 
@@ -331,9 +383,9 @@ struct ErgStrokeDetector {
         updateEnvelopes(magnitude: mag, dt: dt)
 
         // 4. 靜止判斷（有陀螺儀資料時才啟用；以包絡判斷，避免大幅度划槳過零瞬間解除武裝）
-        let floor = sensitivity.floorThresholdG
+        let floor = sensitivity.floorThresholdG * calibration.floorMultiplier
         let looksStill = gyroSeen
-            && gyroActivity < Self.stillGyroActivity
+            && gyroActivity < Self.stillGyroActivity * calibration.stillGyroMultiplier
             && max(mag, fastEnvelope) < Self.stillSignalFloorMultiple * floor
         if looksStill {
             // 靜止：不武裝也不觸發；已武裝狀態一併解除，避免靜止中的小震動湊成一槳

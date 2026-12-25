@@ -164,6 +164,9 @@ final class TeamTrackingController: ObservableObject {
         nickname = TeamNickname.sanitize(defaults.string(forKey: Self.nicknameKey) ?? "", deviceId: id)
         // 預設分享（未設定過 → true）；init 內賦值不觸發 didSet
         shareMetrics = (defaults.object(forKey: Self.shareMetricsKey) as? Bool) ?? true
+        // 伺服器固定使用內建設定，不給使用者選擇：清掉舊版可能存下的自訂覆寫，
+        // 避免移除設定 UI 後仍默默連到自訂伺服器。自訂 API 僅保留開發者 / 測試入口。
+        TeamSupabaseConfig.clear(defaults: defaults)
         let resolved = TeamSupabaseConfig.loadWithSource(defaults: defaults)
         config = resolved?.config
         configSource = resolved?.source
@@ -195,7 +198,7 @@ final class TeamTrackingController: ObservableObject {
 
     // MARK: - Config
 
-    /// 儲存 App 內貼上的自訂 Supabase 設定（立即生效）；回傳是否成功。車隊進行中不允許切換。
+    /// 開發者 / 測試入口：儲存自訂 Supabase 設定（一般使用者畫面不提供此功能，啟動時會清除覆寫回到內建）。
     @discardableResult
     func saveConfig(url: String, anonKey: String) -> Bool {
         guard !isInTeam else {

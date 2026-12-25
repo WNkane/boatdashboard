@@ -358,4 +358,31 @@ final class AppRouteModeChangeTests: XCTestCase {
     func test_cyclingSettings_switchToRoadCycling_stays() {
         XCTAssertEqual(resolve(.cyclingSettings, .roadCycling), .cyclingSettings)
     }
+
+    func test_cyclingSettings_switchToRunning_goesToDashboard() {
+        // 公路車設定含 FTP / 超功率等功率項目，跑步模式不得停留
+        XCTAssertEqual(resolve(.cyclingSettings, .running), .dashboard)
+    }
+}
+
+// MARK: - 功率僅公路車模式
+
+final class PowerModeGateTests: XCTestCase {
+
+    func test_supportsPower_onlyRoadCycling() {
+        XCTAssertTrue(SportMode.roadCycling.supportsPower)
+        XCTAssertFalse(SportMode.running.supportsPower)
+        XCTAssertFalse(SportMode.dragonBoat.supportsPower)
+    }
+
+    func test_sideMenu_powerSettingsOnlyInCycling() {
+        for mode in [SportMode.running, .dragonBoat] {
+            let items = SideMenuView.menuItems(for: mode)
+            XCTAssertFalse(items.contains { $0.route == .cyclingSettings }, "\(mode) 不應有公路車設定入口")
+            XCTAssertFalse(items.contains { $0.title.contains("功率") || $0.title.contains("FTP") },
+                           "\(mode) 選單不應出現功率項目")
+        }
+        let cycling = SideMenuView.menuItems(for: .roadCycling)
+        XCTAssertTrue(cycling.contains { $0.route == .cyclingSettings })
+    }
 }

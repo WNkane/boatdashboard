@@ -367,7 +367,7 @@ struct ErgDashboardView: View {
             .buttonStyle(SecondaryPillButtonStyle(tint: busy ? DSColor.secondaryText : accent.color,
                                                   fullWidth: false,
                                                   height: DSSize.pillButtonHeightCompact))
-            Text("多數龍舟測功儀沒有藍牙輸出；只有支援標準 FTMS Rower 的機種能連線並提供槳頻、距離與功率。找不到裝置屬正常，請改用手錶感應或手動點按。")
+            Text("多數龍舟測功儀沒有藍牙輸出；只有支援標準 FTMS Rower 的機種能連線並提供槳頻與距離。找不到裝置屬正常，請改用手錶感應或手動點按。")
                 .font(DSFont.caption)
                 .foregroundStyle(DSColor.secondaryText)
                 .fixedSize(horizontal: false, vertical: true)
@@ -398,6 +398,19 @@ struct ErgDashboardView: View {
                     }
                 }
                 .pickerStyle(.segmented)
+            }
+
+            VStack(alignment: .leading, spacing: DSSpacing.xxs) {
+                Text("槳側").font(DSFont.caption).foregroundStyle(DSColor.secondaryText)
+                Picker("槳側", selection: $prefs.paddleSide) {
+                    ForEach(ErgPaddleSide.allCases) { side in
+                        Text(side.displayName).tag(side)
+                    }
+                }
+                .pickerStyle(.segmented)
+                Text("目前：\(prefs.calibration.displayText)。手錶在槳側為下手（掃幅大）、對側為上手（掃幅小、轉動多），偵測門檻會依組合校準。")
+                    .font(DSFont.caption).foregroundStyle(DSColor.secondaryText)
+                    .fixedSize(horizontal: false, vertical: true)
             }
 
             DSDivider()
@@ -461,6 +474,7 @@ struct ErgDashboardView: View {
                 .foregroundStyle(DSColor.secondaryText)
             Text("• 手錶戴緊、錶面朝外，避免划槳時晃動。")
             Text("• 漏算槳數時調高靈敏度；多算（例如回槳或晃動被計入）時調低。")
+            Text("• 左槳 / 右槳與配戴手腕會影響判讀：換槳側時記得同步改槳側設定。")
             Text("• 偵測參數尚待真機校準，初期請對照測功儀螢幕的槳數確認準確度。")
             Text("• 手動點按：無手錶、無 FTMS 時每划一槳點一下大按鈕。手機不做加速度偵測——測功儀訓練時手機多放在支架看儀表板，拿在手上揮動不安全也不切實際。手錶或 FTMS 有資料時以感測器為準，點按不覆蓋。")
         }
@@ -505,10 +519,9 @@ struct ErgDashboardView: View {
 
         sourceRow
 
-        if controller.powerWatts != nil || controller.paceSecPer500m != nil {
+        // 測功儀不顯示功率（功率僅公路車模式）；FTMS 只取槳頻 / 距離 / 500m 配速
+        if controller.paceSecPer500m != nil {
             HStack(spacing: DSSpacing.sm) {
-                ErgMetricTile(label: "功率", value: controller.powerWatts.map { "\($0)" } ?? "--", unit: "W",
-                              color: DSColor.onSurface, large: false)
                 ErgMetricTile(label: "500m 配速", value: RunFormat.pace(controller.paceSecPer500m), unit: "/500m",
                               color: DSColor.onSurface, large: false)
             }
@@ -553,7 +566,7 @@ struct ErgDashboardView: View {
         HStack(spacing: DSSpacing.xs) {
             Image(systemName: "waveform.path")
                 .foregroundStyle(DSColor.secondaryText)
-            Text("計槳來源：\(controller.activeStrokeSource?.displayName ?? "等待槳頻…")")
+            Text("計槳來源：\(controller.activeStrokeSource?.displayName ?? "等待槳頻…") · \(prefs.calibration.displayText)")
                 .font(DSFont.caption)
                 .foregroundStyle(DSColor.onSurface)
             Spacer()
@@ -812,6 +825,7 @@ struct ErgDashboardView: View {
         link.send(command: .start(sessionID: id,
                                   sensitivity: prefs.sensitivity,
                                   wrist: prefs.wrist,
+                                  paddleSide: prefs.paddleSide,
                                   sentAt: now))
         // 依課表執行時控制器已播報第 1 段；自由划才播「開始」
         if controller.workoutProgress == nil {
@@ -918,6 +932,9 @@ struct ErgDashboardView: View {
         if old.wristRaw != clamped.wristRaw {
             link.send(command: .setWrist(clamped.wrist, sessionID: activeID))
         }
+        if old.paddleSideRaw != clamped.paddleSideRaw {
+            link.send(command: .setPaddleSide(clamped.paddleSide, sessionID: activeID))
+        }
         if clamped.metronomeEnabled && !old.metronomeEnabled {
             if controller.state == .running && !audio.isSpeaking {
                 beeper.prepare()
@@ -1023,16 +1040,11 @@ struct ErgFinishSheet: View {
                     ErgMetricTile(label: "最高心率", value: summary.maxHeartRate > 0 ? "\(summary.maxHeartRate)" : "--",
                                   unit: "bpm", color: DSColor.heartRateZone(HRZone.zone(for: summary.maxHeartRate)))
                 }
-                if let avgPower = summary.averagePowerWatts, avgPower.isFinite {
+                // 測功儀摘要不顯示功率（功率僅公路車模式）
+                if let d = summary.decouplingPercent, d.isFinite {
                     HStack(spacing: DSSpacing.sm) {
-                        ErgMetricTile(label: "平均功率", value: String(format: "%.0f", avgPower), unit: "W",
+                        ErgMetricTile(label: "解耦", value: String(format: "%.1f", d), unit: "%",
                                       color: DSColor.onSurface)
-                        ErgMetricTile(label: "最大功率", value: summary.maxPowerWatts.map { "\($0)" } ?? "--",
-                                      unit: "W", color: DSColor.onSurface)
-                        if let d = summary.decouplingPercent, d.isFinite {
-                            ErgMetricTile(label: "解耦", value: String(format: "%.1f", d), unit: "%",
-                                          color: DSColor.onSurface)
-                        }
                     }
                 }
 

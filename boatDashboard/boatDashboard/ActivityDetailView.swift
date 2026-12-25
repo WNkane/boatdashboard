@@ -711,7 +711,7 @@ struct ErgSummaryCard: View {
                     .foregroundStyle(DSColor.secondaryText)
                     .fixedSize(horizontal: false, vertical: true)
             }
-            Text("靈敏度 \(summary.sensitivity.displayName)・配戴 \(summary.wrist.displayName)")
+            Text("靈敏度 \(summary.sensitivity.displayName)・配戴 \(summary.wrist.displayName)" + (summary.paddleSide.map { "・\($0.displayName)" } ?? ""))
                 .font(DSFont.caption)
                 .foregroundStyle(DSColor.secondaryText)
         }

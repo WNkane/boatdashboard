@@ -373,7 +373,9 @@ final class RunningLiveActivityManager {
             activity = try Activity.request(attributes: attrs, content: content)
             throttle.record(now: now, snapshot: snapshot)
         } catch {
-            // 模擬器 / 系統限流 / 背景不允許建立時靜默略過，後續 tick 可再嘗試重建
+            // 模擬器 / 系統限流 / 背景不允許建立時略過，後續 tick 可再嘗試重建；
+            // 失敗原因寫入 log（Xcode console 搜尋 [LiveActivity]），避免無聲失敗難排查
+            NSLog("[LiveActivity] running Activity.request failed: %@", String(describing: error))
             activity = nil
             throttle.reset()
         }
