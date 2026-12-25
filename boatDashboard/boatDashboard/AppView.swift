@@ -48,6 +48,21 @@ enum AppRoute: Equatable {
             return current
         }
     }
+
+    /// 是否為運動儀表板（龍舟 / 跑步 / 公路車 / 室內測功儀；含待機與結算 sheet）
+    var isLiveDashboard: Bool {
+        switch self {
+        case .live, .runningLive, .cyclingLive, .ergLive: return true
+        default:                                         return false
+        }
+    }
+
+    /// route 變更時是否重新評估延後中的 deep link：只在離開運動儀表板時。
+    /// 運動中收到的連結因停在儀表板而延後（運動中儀表板無返回鈕，離開即代表場次已結束），離開後自動開啟；
+    /// 一般 route 切換（含離開約騎頁）不重評，避免使用者被強制導回約騎頁。
+    static func shouldReevaluateDeepLink(old: AppRoute, new: AppRoute) -> Bool {
+        old.isLiveDashboard && !new.isLiveDashboard
+    }
 }
 
 // MARK: - App Root
@@ -110,8 +125,40 @@ struct AppView: View {
         }
         .onChange(of: sportSettings.sportMode) { _, newMode in
             // 切到不支援的模式（龍舟）時，若停在隊友追蹤 / 補給 / 公路車設定頁則導回首頁（規則見 AppRoute）。
+            // Deep link 會「先切公路車、再設 .groupRide」：此處 newMode == .roadCycling，.groupRide 維持不變，不會被導回首頁。
             let resolved = AppRoute.resolvedAfterModeChange(current: currentRoute, newMode: newMode)
             if resolved != currentRoute { currentRoute = resolved }
+        }
+        // Deep link（bonkfree://ride/CODE、bonkfree://checkin/CODE/DEVICE）。放在 AppView 而非 boatDashboardApp：
+        // 導頁需要的 currentRoute / sportSettings / locationManager / groupRideController 都由 AppView 持有。
+        // 冷啟動時 SwiftUI 於根畫面掛上後才遞送 URL；先存 pending，條件不允許時（運動中 / 復原提示未處理）延後。
+        .onOpenURL { url in
+            guard let link = GroupRideLink.parse(url: url) else { return }   // 非法 / 非約騎 URL：忽略
+            MainActor.assumeIsolated { groupRideController.receiveDeepLink(link) }
+            routePendingDeepLink()
+        }
+        // 延後中的 pending：離開運動儀表板或復原提示處理完後重新評估（冷啟動另由下方啟動 .task 評估）
+        .onChange(of: currentRoute) { old, new in
+            // 離開約騎 route：清掉 push 中的詳情 / 開團表單旗標與未開啟的連結（App 層持有，畫面卸下不會自動重設）
+            if old == .groupRide && new != .groupRide {
+                let controller = groupRideController
+                MainActor.assumeIsolated { controller.leaveGroupRideRoute() }
+            }
+            // 只在離開運動儀表板時重評；一般切頁不重評，否則仍有 pending 時會把使用者彈回約騎頁
+            if AppRoute.shouldReevaluateDeepLink(old: old, new: new) {
+                routePendingDeepLink()
+            }
+        }
+        .onChange(of: recoveryDecision) { _, _ in routePendingDeepLink() }
+        // Deep link 消費（查團 → push 詳情）：掛在 AppView 而非約騎首頁 / 詳情頁。
+        // 約騎首頁是 NavigationStack 根頁，push 詳情時根頁 onDisappear 會取消其 task；詳情頁切團時本身會被移除。
+        // key = (token, 是否在 .groupRide)：收到新連結或進出約騎 route 才重啟 / 取消；
+        // route 內 push / pop 詳情、切團（selectedRide = nil → 新團）都不影響本 task。
+        // 冷啟動：進入 .groupRide 時 key 變動即消費已保存的 pending。
+        .task(id: deepLinkConsumeKey) {
+            guard currentRoute == .groupRide else { return }
+            let controller = groupRideController
+            await controller.openPendingDeepLink()
         }
         .onAppear {
             // 啟動時套用已儲存的外觀（之後的切換由 onChange(of: appearance) 同步）
@@ -153,15 +200,48 @@ struct AppView: View {
                 // 龍舟無 checkpoint 機制，啟動時若有必為孤兒，一併清理。
                 lm.runningLiveActivity.endAllDragonBoatOrphans()
             }
+            // 冷啟動：URL 可能比復原檢查早到，檢查完成後再評估一次
+            routePendingDeepLink()
         }
     }
 
-    private var isLive: Bool {
-        switch currentRoute {
-        case .live, .runningLive, .cyclingLive, .ergLive: return true
-        default:                                return false
+    // MARK: - Deep link 導頁
+
+    /// 是否暫緩 deep link 導頁：停在任一運動儀表板（含待機 / 結算 sheet；室內測功儀的場次狀態在畫面內部無法得知，
+    /// 一律視為忙碌）、任一場次進行中、或啟動復原檢查未完成 / 提示未處理。
+    private var deepLinkBusy: Bool {
+        let lm = dataStore.locationManager
+        return isLive || lm.isRiding || lm.runningSession.isActive || lm.cyclingSession.isActive
+            || !didCheckRecovery || recoveryDecision != .none
+    }
+
+    /// Deep link 消費 task 的 key：token 變（新連結）或進出 .groupRide route 時重啟
+    private var deepLinkConsumeKey: GroupRideDeepLinkConsumeKey {
+        let controller = groupRideController
+        let token = MainActor.assumeIsolated { controller.deepLinkToken }
+        return GroupRideDeepLinkConsumeKey(token: token, isOnGroupRide: currentRoute == .groupRide)
+    }
+
+    /// 依 pending deep link 切模式 / 導到約騎頁（查團與 push 詳情由上方 .task(id: deepLinkConsumeKey) 消費 pending 時處理）
+    private func routePendingDeepLink() {
+        let controller = groupRideController
+        let link = MainActor.assumeIsolated { controller.pendingDeepLink }
+        switch GroupRideDeepLinkRouter.action(for: link, currentMode: sportSettings.sportMode, isBusy: deepLinkBusy) {
+        case .ignore, .wait:
+            return
+        case .openGroupRide(let switchToRoadCycling):
+            if switchToRoadCycling {
+                // 沿用既有鎖定規則（運動中不可切模式）；被拒絕則保持 pending 等下次評估
+                let lm = dataStore.locationManager
+                let sessionActive = lm.isRiding || lm.runningSession.isActive || lm.cyclingSession.isActive
+                guard sportSettings.select(.roadCycling, isSessionActive: sessionActive) else { return }
+            }
+            if menuOpen { withAnimation { menuOpen = false } }
+            if currentRoute != .groupRide { currentRoute = .groupRide }
         }
     }
+
+    private var isLive: Bool { currentRoute.isLiveDashboard }
 
     private var mainContent: some View {
         NavigationStack {

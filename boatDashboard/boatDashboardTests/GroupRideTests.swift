@@ -1,4 +1,5 @@
 import XCTest
+import CoreGraphics
 @testable import boatDashboard
 
 // MARK: - 約騎：純邏輯（團碼 / payload / 強度 / 狀態機 / 表單 / 爬升 / JSON / 錯誤分類）
@@ -1563,6 +1564,165 @@ final class GroupRideControllerTests: XCTestCase {
         XCTAssertEqual(TeamStubURLProtocol.requests.count, 1, "已離開不再重讀名單")
     }
 
+    // MARK: Deep link 消費（App 層 task；selectedRide / 開團表單旗標由控制器持有）
+
+    @MainActor
+    private func makeDeepLinkController() -> GroupRideController {
+        let c = makeController()
+        c.deepLinkTransitionDelayNanos = 1_000_000
+        c.deepLinkPollNanos = 5_000_000
+        return c
+    }
+
+    @MainActor
+    func test_deepLink_noPending_returnsWithoutRequest() async {
+        let c = makeDeepLinkController()
+        c.isCreateSheetActive = true   // 無 pending 時不得進入等待迴圈（否則此處會卡住）
+        await c.openPendingDeepLink()
+        XCTAssertTrue(TeamStubURLProtocol.requests.isEmpty)
+        XCTAssertNil(c.selectedRide)
+        XCTAssertNil(c.statusMessage)
+    }
+
+    @MainActor
+    func test_deepLink_whileOtherDetailShown_switchesToNewRide() async {
+        TeamStubURLProtocol.reset([.init(status: 200, body: "[\(GroupRideClientTests.rideJSON(id: "R2", code: "XYZ789", start: "2026-12-27T00:00:00Z"))]")])
+        let c = makeDeepLinkController()
+        let shown = ride(id: "R1", leader: "OTHER")
+        c.selectedRide = shown          // 詳情頁蓋住約騎首頁
+        c.openDetail(shown)
+        c.receiveDeepLink(.ride(code: "XYZ789"))
+        await c.openPendingDeepLink()
+        XCTAssertEqual(c.selectedRide?.id, "R2", "詳情頁顯示中收到別團連結：切到新團")
+        XCTAssertNil(c.pendingDeepLink)
+        XCTAssertNil(c.statusMessage, "成功後不殘留「正在開啟」")
+    }
+
+    @MainActor
+    func test_deepLink_sameRideFailure_errorShownOnDetail() async {
+        TeamStubURLProtocol.reset([.init(status: 500, body: "")])
+        let c = makeDeepLinkController()
+        let shown = ride(id: "R1", leader: "OTHER")   // code ABC234
+        c.selectedRide = shown
+        c.openDetail(shown)
+        c.receiveDeepLink(.checkin(code: "ABC234", deviceId: "DEV-X"))
+        await c.openPendingDeepLink()
+        XCTAssertEqual(c.selectedRide?.id, "R1", "同團失敗不退頁")
+        XCTAssertNil(c.statusMessage, "首頁不留錯誤")
+        XCTAssertNotNil(c.detailMessage, "錯誤顯示在詳情頁")
+        XCTAssertNil(c.pendingDeepLink, "已消費，按返回不會被彈回詳情")
+        XCTAssertNil(c.pendingCheckin, "失敗丟棄同團待點名")
+    }
+
+    @MainActor
+    func test_deepLink_waitsForCreateSheetThenOpens() async throws {
+        TeamStubURLProtocol.reset([.init(status: 200, body: "[\(GroupRideClientTests.rideJSON(id: "R2", code: "XYZ789", start: "2026-12-27T00:00:00Z"))]")])
+        let c = makeDeepLinkController()
+        c.isCreateSheetActive = true
+        c.receiveDeepLink(.ride(code: "XYZ789"))
+        let t = Task { await c.openPendingDeepLink() }
+        try await Task.sleep(nanoseconds: 50_000_000)
+        XCTAssertNotNil(c.pendingDeepLink, "表單忙碌中不取連結")
+        XCTAssertTrue(TeamStubURLProtocol.requests.isEmpty)
+        XCTAssertNil(c.selectedRide)
+
+        // 建團成功後 onDismiss push 自己的團，同時放下旗標；等待中的連結接續開啟並切到連結的團
+        c.selectedRide = ride(id: "R1", leader: "DEV-ME")
+        c.isCreateSheetActive = false
+        await t.value
+        XCTAssertEqual(c.selectedRide?.id, "R2")
+        XCTAssertNil(c.pendingDeepLink)
+    }
+
+    @MainActor
+    func test_deepLink_cancelledWhileWaitingBySupersedingLink_keepsNewPending() async throws {
+        let c = makeDeepLinkController()
+        c.isCreateSheetActive = true
+        c.receiveDeepLink(.ride(code: "ABC234"))
+        let t = Task { await c.openPendingDeepLink() }
+        try await Task.sleep(nanoseconds: 30_000_000)
+        // 等待中收到新連結：token 遞增使 AppView 的消費 task 重啟（舊 task 被取消）
+        c.receiveDeepLink(.checkin(code: "XYZ789", deviceId: "DEV-X"))
+        t.cancel()
+        await t.value
+        XCTAssertEqual(c.pendingDeepLink, .checkin(code: "XYZ789", deviceId: "DEV-X"),
+                       "舊 task 取消收尾不得清掉新連結")
+        XCTAssertEqual(c.pendingCheckin, GroupRidePendingCheckin(code: "XYZ789", deviceId: "DEV-X"))
+        XCTAssertTrue(TeamStubURLProtocol.requests.isEmpty)
+    }
+
+    @MainActor
+    func test_leaveGroupRideRoute_clearsSelectionSheetFlagAndPending() {
+        let c = makeController()
+        c.selectedRide = ride(id: "R1", leader: "OTHER")
+        c.isCreateSheetActive = true
+        c.receiveDeepLink(.checkin(code: "ABC234", deviceId: "DEV-X"))
+        c.leaveGroupRideRoute()
+        XCTAssertNil(c.selectedRide)
+        XCTAssertFalse(c.isCreateSheetActive)
+        XCTAssertNil(c.pendingDeepLink, "主動離開約騎頁：放棄未開啟的連結，不會被彈回")
+        XCTAssertNil(c.pendingCheckin)
+        XCTAssertEqual(c.deepLinkToken, 1, "清除不動 token")
+    }
+
+    @MainActor
+    func test_leaveGroupRideRoute_whileWaiting_doesNotReviveAndNewLinkKept() async throws {
+        let c = makeDeepLinkController()
+        c.isCreateSheetActive = true
+        c.receiveDeepLink(.ride(code: "ABC234"))
+        let t = Task { await c.openPendingDeepLink() }
+        try await Task.sleep(nanoseconds: 30_000_000)
+        // 等待中切離 .groupRide：AppView 先呼叫 leaveGroupRideRoute，task key 變更隨後取消舊 task
+        c.leaveGroupRideRoute()
+        t.cancel()
+        await t.value
+        XCTAssertNil(c.pendingDeepLink, "舊等待 task 收尾不讓已清除的連結復活")
+        XCTAssertNil(c.pendingCheckin)
+        XCTAssertTrue(TeamStubURLProtocol.requests.isEmpty)
+        XCTAssertNil(c.selectedRide)
+
+        // 離開後才收到的新連結照常保存（AppView 會再導回約騎頁消費）
+        c.receiveDeepLink(.checkin(code: "XYZ789", deviceId: "DEV-X"))
+        XCTAssertEqual(c.pendingDeepLink, .checkin(code: "XYZ789", deviceId: "DEV-X"))
+        XCTAssertNotNil(c.pendingCheckin)
+        XCTAssertEqual(c.deepLinkToken, 2)
+    }
+
+    @MainActor
+    func test_deepLink_otherRideFailureWhileDetailShown_popsToHomeWithError() async {
+        TeamStubURLProtocol.reset([.init(status: 500, body: "")])
+        let c = makeDeepLinkController()
+        let shown = ride(id: "R1", leader: "OTHER")   // code ABC234
+        c.selectedRide = shown
+        c.openDetail(shown)
+        c.receiveDeepLink(.checkin(code: "XYZ789", deviceId: "DEV-X"))
+        await c.openPendingDeepLink()
+        XCTAssertNil(c.selectedRide, "別團查詢失敗：退回約騎首頁")
+        XCTAssertNotNil(c.statusMessage, "首頁顯示錯誤")
+        XCTAssertNotEqual(c.statusMessage, .info("正在開啟約騎 XYZ789…"), "不殘留「正在開啟」")
+        XCTAssertNil(c.pendingDeepLink, "已消費，不會再次開啟")
+        XCTAssertNil(c.pendingCheckin, "失敗丟棄該團待點名")
+    }
+
+    func test_route_deepLinkReevaluatedOnlyWhenLeavingLiveDashboard() {
+        let live: [AppRoute] = [.live(nil), .runningLive(nil), .cyclingLive(nil), .ergLive(nil)]
+        let other: [AppRoute] = [.dashboard, .workout, .records, .groupRide, .teamTracking, .settings]
+        for l in live {
+            XCTAssertTrue(l.isLiveDashboard)
+            for o in other {
+                XCTAssertTrue(AppRoute.shouldReevaluateDeepLink(old: l, new: o), "運動結束離開儀表板：重評")
+                XCTAssertFalse(AppRoute.shouldReevaluateDeepLink(old: o, new: l), "進入儀表板不重評")
+            }
+        }
+        for o in other {
+            XCTAssertFalse(o.isLiveDashboard)
+            for p in other where p != o {
+                XCTAssertFalse(AppRoute.shouldReevaluateDeepLink(old: o, new: p), "一般切頁（含離開約騎頁）不重評")
+            }
+        }
+        XCTAssertFalse(AppRoute.shouldReevaluateDeepLink(old: .cyclingLive(nil), new: .runningLive(nil)))
+    }
+
     // MARK: 伺服器固定內建
 
     @MainActor
@@ -1626,5 +1786,404 @@ private final class TaskCanceller: @unchecked Sendable {
         let a = action
         lock.unlock()
         a?()
+    }
+}
+
+// MARK: - 約騎邀請：分享文字 / 邀請 QR / Deep link 路由與 pending
+
+final class GroupRideInviteTests: XCTestCase {
+
+    private let taipei = TimeZone(identifier: "Asia/Taipei")!
+    private let utc = TimeZone(identifier: "UTC")!
+    /// 2026-12-25 12:00 台北（週五）
+    private let now = GroupRideInviteTests.iso("2026-12-25T04:00:00Z")
+    private let landing = "https://bvzbquogprcfkidvthti.supabase.co/functions/v1/ride?code=ABC234"
+
+    private static func iso(_ s: String) -> Date {
+        let f = ISO8601DateFormatter()
+        f.formatOptions = [.withInternetDateTime]
+        return f.date(from: s)!
+    }
+
+    private func fullRide(code: String = "abc234") -> GroupRide {
+        GroupRide(id: "R1", code: code, title: "週日碧潭",
+                  startAt: Self.iso("2026-12-26T23:30:00Z"),     // 台北 12/27（週日）07:30
+                  meetingPoint: "碧潭\n吊橋  停車場",
+                  intensity: .hard, distanceMeters: 62_300, ascentMeters: 850,
+                  leaderDeviceId: "DEV-L")
+    }
+
+    private func bareRide(code: String = "ABC234") -> GroupRide {
+        GroupRide(id: "R2", code: code, title: "  \n ", leaderDeviceId: "DEV-L")
+    }
+
+    // MARK: 分享文字
+
+    func test_shareText_allFields_exactOutput() {
+        let text = GroupRideShareText.make(ride: fullRide(), timeZone: taipei, now: now)
+        XCTAssertEqual(text, """
+        【約騎邀請】週日碧潭
+        時間：12月27日（週日）07:30
+        集合：碧潭 吊橋 停車場
+        強度：強力
+        路線：62.3 km・爬升 850 m
+        團碼：ABC234
+        查看 / 報名：\(landing)
+        """)
+        XCTAssertEqual(GroupRideShareText.subject(for: fullRide()), "約騎邀請：週日碧潭")
+    }
+
+    func test_shareText_missingFields_omitsLinesWithoutBlankOrNil() {
+        let text = GroupRideShareText.make(ride: bareRide(), timeZone: taipei, now: now)
+        XCTAssertEqual(text, """
+        【約騎邀請】未命名約騎
+        時間：時間未定
+        強度：穩定
+        團碼：ABC234
+        查看 / 報名：\(landing)
+        """)
+        XCTAssertFalse(text.contains("\n\n"))
+        XCTAssertFalse(text.contains("nil"))
+        XCTAssertFalse(text.contains("集合"))
+        XCTAssertFalse(text.contains("路線"))
+        XCTAssertFalse(text.hasSuffix("\n"))
+        XCTAssertEqual(GroupRideShareText.subject(for: bareRide()), "約騎邀請：未命名約騎")
+    }
+
+    func test_shareText_invalidCode_noCodeLineAndNoLink() {
+        let r = bareRide(code: "ABC1")
+        let text = GroupRideShareText.make(ride: r, timeZone: taipei, now: now)
+        XCTAssertFalse(text.contains("團碼"))
+        XCTAssertFalse(text.contains("https://"))
+        XCTAssertNil(GroupRideInvite.landingURL(for: r))
+        XCTAssertNil(GroupRideInvite.qrPayload(for: r))
+        XCTAssertNil(GroupRideQRCode.makeCGImage(for: r))
+    }
+
+    func test_timeText_fixedTimeZoneAndYearRule() {
+        let d = Self.iso("2026-12-26T16:05:00Z")
+        XCTAssertEqual(GroupRideShareText.timeText(d, timeZone: taipei, now: now), "12月27日（週日）00:05")
+        XCTAssertEqual(GroupRideShareText.timeText(d, timeZone: utc, now: now), "12月26日（週六）16:05")
+        // 跨年才顯示年份
+        XCTAssertEqual(GroupRideShareText.timeText(Self.iso("2027-01-01T23:30:00Z"), timeZone: taipei, now: now),
+                       "2027年1月2日（週六）07:30")
+        XCTAssertEqual(GroupRideShareText.timeText(nil, timeZone: taipei, now: now), "時間未定")
+    }
+
+    func test_routeText_partialAndInvalidValues() {
+        XCTAssertEqual(GroupRideShareText.routeText(distanceMeters: 10_000, ascentMeters: nil), "10.0 km")
+        XCTAssertEqual(GroupRideShareText.routeText(distanceMeters: nil, ascentMeters: 420.4), "爬升 420 m")
+        XCTAssertEqual(GroupRideShareText.routeText(distanceMeters: .nan, ascentMeters: 0), "爬升 0 m")
+        XCTAssertNil(GroupRideShareText.routeText(distanceMeters: nil, ascentMeters: nil))
+        XCTAssertNil(GroupRideShareText.routeText(distanceMeters: 0, ascentMeters: -5))
+        XCTAssertNil(GroupRideShareText.routeText(distanceMeters: .infinity, ascentMeters: .nan))
+    }
+
+    func test_routeTextAndAscentText_negativeZeroNeverPrintsMinusZero() {
+        let route = GroupRideShareText.routeText(distanceMeters: nil, ascentMeters: -0.0)
+        XCTAssertEqual(route, "爬升 0 m")
+        XCTAssertFalse(route?.contains("-0") ?? true)
+        XCTAssertEqual(GroupRideShareText.routeText(distanceMeters: 5_000, ascentMeters: -0.0), "5.0 km・爬升 0 m")
+
+        let ascent = GroupRideFormat.ascentText(-0.0)
+        XCTAssertEqual(ascent, "0 m")
+        XCTAssertFalse(ascent?.contains("-0") ?? true)
+        XCTAssertEqual(GroupRideFormat.ascentText(0), "0 m")
+        XCTAssertNil(GroupRideFormat.ascentText(-0.5))
+    }
+
+    func test_deepLinkFailurePlan_decisions() {
+        typealias P = GroupRideDeepLinkFailurePlan
+        // 被新連結取代：不論是否已標記取消、停在哪頁，都不動待點名與畫面
+        XCTAssertEqual(P.decide(cancelled: true, tokenChanged: true, failedCode: "ABC234", shownRideCode: nil), .superseded)
+        XCTAssertEqual(P.decide(cancelled: false, tokenChanged: true, failedCode: "ABC234", shownRideCode: "XYZ789"), .superseded)
+        // 同一連結被取消（離開約騎頁）
+        XCTAssertEqual(P.decide(cancelled: true, tokenChanged: false, failedCode: "ABC234", shownRideCode: nil), .abandoned)
+        XCTAssertEqual(P.decide(cancelled: true, tokenChanged: false, failedCode: "ABC234", shownRideCode: "ABC234"), .abandoned,
+                       "取消不退頁")
+        XCTAssertEqual(P.decide(cancelled: true, tokenChanged: false, failedCode: "ABC234", shownRideCode: "XYZ789"), .abandoned,
+                       "看別團時被取消（切離約騎 route）也不退頁")
+        // 失敗：首頁 / 別團詳情退回首頁 / 同團詳情留在原頁（團碼大小寫不敏感）
+        XCTAssertEqual(P.decide(cancelled: false, tokenChanged: false, failedCode: "ABC234", shownRideCode: nil), .showOnHome)
+        XCTAssertEqual(P.decide(cancelled: false, tokenChanged: false, failedCode: "ABC234", shownRideCode: "XYZ789"), .popToHome)
+        XCTAssertEqual(P.decide(cancelled: false, tokenChanged: false, failedCode: "ABC234", shownRideCode: "abc234"), .showOnDetail)
+
+        XCTAssertFalse(P.superseded.discardsCheckin)
+        for plan in [P.abandoned, .showOnHome, .popToHome, .showOnDetail] {
+            XCTAssertTrue(plan.discardsCheckin, "\(plan)")
+        }
+    }
+
+    func test_singleLine_collapsesBreaksAndEmpty() {
+        XCTAssertEqual(GroupRideShareText.singleLine("  a\r\nb\t c  "), "a b c")
+        XCTAssertNil(GroupRideShareText.singleLine(" \n\t "))
+        XCTAssertNil(GroupRideShareText.singleLine(nil))
+    }
+
+    // MARK: 邀請 QR
+
+    func test_qrPayload_isLandingURL_uppercased() {
+        XCTAssertEqual(GroupRideInvite.qrPayload(for: fullRide(code: "abc234")), landing)
+        XCTAssertEqual(GroupRideInvite.landingURL(for: fullRide())?.absoluteString, landing)
+        // QR 內容可被 App 自己解析回同一團
+        XCTAssertEqual(GroupRideLink.parse(landing), .ride(code: "ABC234"))
+    }
+
+    func test_qrImage_nonNilSquareIntegerScaled() throws {
+        let one = try XCTUnwrap(GroupRideQRCode.makeCGImage(from: landing, scale: 1))
+        let ten = try XCTUnwrap(GroupRideQRCode.makeCGImage(from: landing, scale: 10))
+        XCTAssertEqual(one.width, one.height)
+        XCTAssertGreaterThanOrEqual(one.width, 21, "至少 version 1 的 21 模組")
+        XCTAssertEqual(ten.width, one.width * 10, "整數倍放大")
+        XCTAssertEqual(ten.height, one.height * 10)
+        XCTAssertNotNil(GroupRideQRCode.makeCGImage(for: fullRide()))
+    }
+
+    func test_qrImage_whiteBackgroundBlackModules() throws {
+        let img = try XCTUnwrap(GroupRideQRCode.makeCGImage(from: landing, scale: 4))
+        let w = img.width, h = img.height
+        var px = [UInt8](repeating: 0, count: w * h * 4)
+        let drawn = px.withUnsafeMutableBytes { buf -> Bool in
+            guard let ctx = CGContext(data: buf.baseAddress, width: w, height: h, bitsPerComponent: 8, bytesPerRow: w * 4,
+                                      space: CGColorSpaceCreateDeviceRGB(),
+                                      bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue) else { return false }
+            ctx.draw(img, in: CGRect(x: 0, y: 0, width: w, height: h))
+            return true
+        }
+        XCTAssertTrue(drawn)
+        // 左上角為留白（白）
+        XCTAssertGreaterThan(px[0], 240); XCTAssertGreaterThan(px[1], 240); XCTAssertGreaterThan(px[2], 240)
+        XCTAssertEqual(px[3], 255, "不透明")
+        var dark = 0, light = 0
+        for i in stride(from: 0, to: px.count, by: 4) {
+            let isDark = px[i] < 16 && px[i + 1] < 16 && px[i + 2] < 16
+            let isLight = px[i] > 240 && px[i + 1] > 240 && px[i + 2] > 240
+            XCTAssertTrue(isDark || isLight, "只有黑白兩色（nearest 取樣無灰階邊）")
+            if isDark { dark += 1 } else if isLight { light += 1 }
+            if !(isDark || isLight) { break }
+        }
+        XCTAssertGreaterThan(dark, 0)
+        XCTAssertGreaterThan(light, 0)
+    }
+
+    func test_qrImage_invalidInputsReturnNil() {
+        XCTAssertNil(GroupRideQRCode.makeCGImage(from: ""))
+        XCTAssertNil(GroupRideQRCode.makeCGImage(from: landing, scale: 0))
+        XCTAssertNil(GroupRideQRCode.makeCGImage(from: landing, scale: 65))
+        XCTAssertNil(GroupRideQRCode.makeCGImage(from: String(repeating: "a", count: GroupRideQRCode.maxPayloadBytes + 1)))
+        XCTAssertEqual(GroupRideQRCode.correctionLevel, "M")
+    }
+
+    // MARK: Deep link 路由決策
+
+    func test_router_validLink_byMode() throws {
+        let url = try XCTUnwrap(URL(string: "bonkfree://ride/ABC234"))
+        XCTAssertEqual(GroupRideDeepLinkRouter.action(for: url, currentMode: .roadCycling, isBusy: false),
+                       .openGroupRide(switchToRoadCycling: false))
+        XCTAssertEqual(GroupRideDeepLinkRouter.action(for: url, currentMode: .running, isBusy: false),
+                       .openGroupRide(switchToRoadCycling: true))
+        XCTAssertEqual(GroupRideDeepLinkRouter.action(for: url, currentMode: .dragonBoat, isBusy: false),
+                       .openGroupRide(switchToRoadCycling: true))
+        let checkin = try XCTUnwrap(URL(string: "bonkfree://checkin/abc234/DEV-1"))
+        XCTAssertEqual(GroupRideDeepLinkRouter.action(for: checkin, currentMode: .running, isBusy: false),
+                       .openGroupRide(switchToRoadCycling: true))
+        let web = try XCTUnwrap(URL(string: landing))
+        XCTAssertEqual(GroupRideDeepLinkRouter.action(for: web, currentMode: .roadCycling, isBusy: false),
+                       .openGroupRide(switchToRoadCycling: false))
+    }
+
+    func test_router_busyWaitsWithoutSwitchingMode() throws {
+        let url = try XCTUnwrap(URL(string: "bonkfree://ride/ABC234"))
+        for mode in [SportMode.roadCycling, .running, .dragonBoat] {
+            XCTAssertEqual(GroupRideDeepLinkRouter.action(for: url, currentMode: mode, isBusy: true), .wait)
+        }
+        XCTAssertEqual(GroupRideDeepLinkRouter.action(for: GroupRideLink.ride(code: "ABC234"),
+                                                      currentMode: .running, isBusy: true), .wait)
+    }
+
+    func test_router_invalidOrMissingLinkIgnored() throws {
+        let bad = ["bonkfree://ride/ABC1", "bonkfree://ride/ABC234/extra", "bonkfree://other/ABC234",
+                   "bonkfree://checkin/ABC234", "https://example.com/functions/v1/ride?code=ABC234",
+                   "http://bvzbquogprcfkidvthti.supabase.co/functions/v1/ride?code=ABC234", "mailto:a@b.c"]
+        for s in bad {
+            let url = try XCTUnwrap(URL(string: s), s)
+            XCTAssertEqual(GroupRideDeepLinkRouter.action(for: url, currentMode: .roadCycling, isBusy: false), .ignore, s)
+            XCTAssertEqual(GroupRideDeepLinkRouter.action(for: url, currentMode: .running, isBusy: true), .ignore, s)
+        }
+        XCTAssertEqual(GroupRideDeepLinkRouter.action(for: nil as GroupRideLink?, currentMode: .roadCycling, isBusy: false),
+                       .ignore)
+    }
+
+    /// 先切公路車、再設 .groupRide：onChange(sportMode) 的導回規則不得把約騎頁導回首頁
+    func test_modeChangeRule_keepsGroupRideAfterSwitchToRoadCycling() {
+        XCTAssertEqual(AppRoute.resolvedAfterModeChange(current: .groupRide, newMode: .roadCycling), .groupRide)
+        XCTAssertEqual(AppRoute.resolvedAfterModeChange(current: .groupRide, newMode: .running), .dashboard)
+    }
+
+    func test_rideCode_forBothLinkKinds() {
+        XCTAssertEqual(GroupRideLink.ride(code: "ABC234").rideCode, "ABC234")
+        XCTAssertEqual(GroupRideLink.checkin(code: "XYZ789", deviceId: "D").rideCode, "XYZ789")
+    }
+
+    // MARK: Inbox（pending 保存 / 消費）
+
+    func test_inbox_linkConsumedOnce_tokenStable() {
+        var box = GroupRideDeepLinkInbox()
+        XCTAssertEqual(box.token, 0)
+        XCTAssertNil(box.takeLink())
+        box.receive(.ride(code: "ABC234"))
+        XCTAssertEqual(box.token, 1)
+        XCTAssertEqual(box.pendingLink, .ride(code: "ABC234"))
+        XCTAssertEqual(box.takeLink(), .ride(code: "ABC234"))
+        XCTAssertNil(box.takeLink(), "同一連結只消費一次")
+        XCTAssertEqual(box.token, 1, "消費不改 token（不取消畫面 task）")
+        // 相同內容再次收到仍遞增 token（熱啟動重複點同一連結要能再開）
+        box.receive(.ride(code: "ABC234"))
+        XCTAssertEqual(box.token, 2)
+        box.discardLink()
+        XCTAssertNil(box.pendingLink)
+        XCTAssertEqual(box.token, 2)
+    }
+
+    func test_inbox_keepsOnlyLatestLink() {
+        var box = GroupRideDeepLinkInbox()
+        box.receive(.ride(code: "ABC234"))
+        box.receive(.ride(code: "XYZ789"))
+        XCTAssertEqual(box.takeLink(), .ride(code: "XYZ789"))
+        XCTAssertNil(box.takeLink())
+    }
+
+    func test_inbox_checkinTakenOnlyForMatchingRide() {
+        var box = GroupRideDeepLinkInbox()
+        box.receive(.checkin(code: "ABC234", deviceId: "DEV-X"))
+        XCTAssertEqual(box.pendingCheckin, GroupRidePendingCheckin(code: "ABC234", deviceId: "DEV-X"))
+        // 點名連結也會開詳情
+        XCTAssertEqual(box.takeLink(), .checkin(code: "ABC234", deviceId: "DEV-X"))
+        XCTAssertNotNil(box.pendingCheckin, "取走連結不影響待點名")
+        XCTAssertNil(box.takeCheckin(rideCode: "XYZ789"))
+        XCTAssertNotNil(box.pendingCheckin, "團碼不符不清除")
+        XCTAssertEqual(box.takeCheckin(rideCode: "abc234"), GroupRidePendingCheckin(code: "ABC234", deviceId: "DEV-X"),
+                       "伺服器團碼大小寫不同仍視為同團")
+        XCTAssertNil(box.takeCheckin(rideCode: "ABC234"), "只取出一次")
+    }
+
+    func test_inbox_rideLinkClearsCheckin_discardOnlyMatching() {
+        var box = GroupRideDeepLinkInbox()
+        box.receive(.checkin(code: "ABC234", deviceId: "DEV-X"))
+        box.receive(.ride(code: "XYZ789"))
+        XCTAssertNil(box.pendingCheckin, "新的 ride 連結取代舊的待點名")
+
+        box.receive(.checkin(code: "ABC234", deviceId: "DEV-X"))
+        box.discardCheckin(code: "XYZ789")
+        XCTAssertNotNil(box.pendingCheckin)
+        box.discardCheckin(code: "abc234")
+        XCTAssertNil(box.pendingCheckin)
+    }
+
+    func test_inbox_clearPending_keepsToken() {
+        var box = GroupRideDeepLinkInbox()
+        box.receive(.checkin(code: "ABC234", deviceId: "DEV-X"))
+        box.clearPending()
+        XCTAssertNil(box.pendingLink)
+        XCTAssertNil(box.pendingCheckin)
+        XCTAssertEqual(box.token, 1, "不動 token（不重啟消費 task）")
+        box.receive(.ride(code: "XYZ789"))
+        XCTAssertEqual(box.token, 2)
+        XCTAssertEqual(box.pendingLink, .ride(code: "XYZ789"), "清除後新連結照常保存")
+    }
+
+    // MARK: 點名提示（不假裝已點名）
+
+    func test_checkinNotice_neverClaimsCompleted() {
+        let scanned = GroupRidePendingCheckin(code: "ABC234", deviceId: "DEV-OTHER")
+        let leader = GroupRideCheckinNotice.banner(scanned: scanned, isLeader: true, myDeviceId: "DEV-ME")
+        let member = GroupRideCheckinNotice.banner(scanned: scanned, isLeader: false, myDeviceId: "DEV-ME")
+        let selfScan = GroupRideCheckinNotice.banner(scanned: GroupRidePendingCheckin(code: "ABC234", deviceId: "dev-me"),
+                                                     isLeader: true, myDeviceId: "DEV-ME")
+        XCTAssertEqual(leader.tone, .info)
+        XCTAssertEqual(member.tone, .warning)
+        XCTAssertEqual(selfScan.tone, .info)
+        XCTAssertTrue(selfScan.text.contains("自己"))
+        XCTAssertTrue(member.text.contains("團長"))
+        for b in [leader, member, selfScan] {
+            XCTAssertTrue(b.text.contains("尚未"), b.text)
+            XCTAssertFalse(b.text.contains("點名成功"), b.text)
+            XCTAssertFalse(b.text.contains("已點名"), b.text)
+        }
+    }
+
+    // MARK: 控制器（pending 消費 / 詳情頁提示）
+
+    @MainActor
+    private func makeController(deviceId: String = "DEV-ME") -> GroupRideController {
+        let name = "GroupRideInviteTests-\(UUID().uuidString)"
+        let d = UserDefaults(suiteName: name)!
+        d.removePersistentDomain(forName: name)
+        d.set(deviceId, forKey: TeamTrackingController.deviceIdKey)
+        d.set("阿明", forKey: TeamTrackingController.nicknameKey)
+        return GroupRideController(defaults: d, client: nil)
+    }
+
+    @MainActor
+    func test_controller_deepLinkConsumedOnce() {
+        let c = makeController()
+        XCTAssertEqual(c.deepLinkToken, 0)
+        c.receiveDeepLink(.ride(code: "ABC234"))
+        XCTAssertEqual(c.deepLinkToken, 1)
+        XCTAssertEqual(c.pendingDeepLink, .ride(code: "ABC234"))
+        XCTAssertEqual(c.takePendingDeepLink(), .ride(code: "ABC234"))
+        XCTAssertNil(c.takePendingDeepLink())
+        XCTAssertNil(c.pendingDeepLink)
+        XCTAssertEqual(c.deepLinkToken, 1)
+    }
+
+    @MainActor
+    func test_controller_checkinNotice_onlyForOpenDetailOfSameRide() {
+        let c = makeController()
+        let r = GroupRide(id: "R1", code: "ABC234", title: "團", leaderDeviceId: "DEV-ME")
+        c.receiveDeepLink(.checkin(code: "ABC234", deviceId: "DEV-OTHER"))
+
+        // 詳情尚未開啟：不顯示、不消費
+        c.showPendingCheckinNotice(for: r)
+        XCTAssertNil(c.detailMessage)
+        XCTAssertNotNil(c.pendingCheckin)
+
+        // 開啟別團詳情：團碼不符，不消費
+        let other = GroupRide(id: "R9", code: "XYZ789", title: "別團", leaderDeviceId: "DEV-ME")
+        c.openDetail(other)
+        c.showPendingCheckinNotice(for: other)
+        XCTAssertNil(c.detailMessage)
+        XCTAssertNotNil(c.pendingCheckin)
+
+        // 開啟此團詳情（本機為團長）：顯示提示並消費一次
+        c.openDetail(r)
+        c.showPendingCheckinNotice(for: r)
+        XCTAssertEqual(c.detailMessage,
+                       GroupRideCheckinNotice.banner(scanned: GroupRidePendingCheckin(code: "ABC234", deviceId: "DEV-OTHER"),
+                                                     isLeader: true, myDeviceId: "DEV-ME"))
+        XCTAssertNil(c.pendingCheckin)
+        c.detailMessage = nil
+        c.showPendingCheckinNotice(for: r)
+        XCTAssertNil(c.detailMessage, "不重複提示")
+    }
+
+    @MainActor
+    func test_controller_checkinNotice_nonLeaderWarnsAndStage3EntryWorks() {
+        let c = makeController()
+        let r = GroupRide(id: "R1", code: "ABC234", title: "團", leaderDeviceId: "DEV-LEADER")
+        c.receiveDeepLink(.checkin(code: "ABC234", deviceId: "DEV-OTHER"))
+        c.openDetail(r)
+        c.showPendingCheckinNotice(for: r)
+        XCTAssertEqual(c.detailMessage?.tone, .warning)
+
+        // 階段 3 入口：takePendingCheckin 取出 (code, deviceId)
+        c.receiveDeepLink(.checkin(code: "ABC234", deviceId: "DEV-2"))
+        XCTAssertNil(c.takePendingCheckin(rideCode: "XYZ789"))
+        XCTAssertEqual(c.takePendingCheckin(rideCode: "ABC234"), GroupRidePendingCheckin(code: "ABC234", deviceId: "DEV-2"))
+        XCTAssertNil(c.takePendingCheckin(rideCode: "ABC234"))
+
+        c.receiveDeepLink(.checkin(code: "ABC234", deviceId: "DEV-3"))
+        c.discardPendingCheckin(code: "ABC234")
+        XCTAssertNil(c.pendingCheckin)
     }
 }

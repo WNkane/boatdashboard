@@ -7,7 +7,9 @@ import UniformTypeIdentifiers
 // 開團表單：sheet（自帶 NavigationStack，比照 FuelingPlanEditorView 等表單 sheet）
 // 詳情頁：在 AppView 根層 NavigationStack 內以 navigationDestination(item:) push（比照 RecordsView）
 // 樣式：DSColor.background 底、DSColor.surface 列背景、模式色 accent（由上層 .dsAccent 注入）。
-// 本畫面不自帶 NavigationStack，由上層路由包覆。分享 / QR / 點名 / 出發屬後續階段，本畫面不放入口。
+// 本畫面不自帶 NavigationStack，由上層路由包覆。
+// 詳情頁「邀請」區塊：分享邀請（ShareLink，單一字串 = 摘要 + 落地頁連結，理由見 GroupRideInvite.swift）+ 邀請 QR。
+// 點名 / 出發屬後續階段；掃到點名 QR 時本階段只提示「即將開放」。
 
 private let rideRowBackground = DSColor.surface
 
@@ -26,7 +28,8 @@ enum GroupRideFormat {
 
     static func ascentText(_ meters: Double?) -> String? {
         guard let meters, meters.isFinite, meters >= 0 else { return nil }
-        return String(format: "%.0f m", meters)
+        // -0.0 通過 >= 0，但 %.0f 會輸出「-0」：正規化為 +0
+        return String(format: "%.0f m", meters == 0 ? 0 : meters)
     }
 
     /// 提示訊息配色：依語意型別，不從文字內容反推
@@ -69,7 +72,6 @@ struct GroupRideView: View {
     @State private var codeInput = ""
     @State private var showCreate = false
     @State private var createdRide: GroupRide? = nil
-    @State private var selectedRide: GroupRide? = nil
     @FocusState private var focusedField: Field?
 
     private enum Field { case nickname, code }
@@ -103,12 +105,20 @@ struct GroupRideView: View {
             if old == .nickname { controller.commitNickname() }
         }
         .task { await controller.loadMyRides() }
+        // Deep link 由 AppView 的 task 消費（本頁是 NavigationStack 根頁，push 詳情時 onDisappear 會取消本頁 task）。
+        // 本頁只同步開團表單忙碌狀態給消費端，並在 push 詳情時收起鍵盤。
+        .onChange(of: showCreate || createdRide != nil, initial: true) { _, active in
+            controller.isCreateSheetActive = active
+        }
+        .onChange(of: controller.selectedRide?.id) { _, new in
+            if new != nil { focusedField = nil }
+        }
         .refreshable { await controller.loadMyRides() }
         .sheet(isPresented: $showCreate, onDismiss: {
             // sheet 完全關閉後才 push 詳情，避免 dismiss 與 push 動畫互相干擾
             if let ride = createdRide {
                 createdRide = nil
-                selectedRide = ride
+                controller.selectedRide = ride
             }
         }) {
             GroupRideCreateView(controller: controller) { ride in
@@ -116,7 +126,7 @@ struct GroupRideView: View {
             }
             .environment(\.dsAccent, accent)
         }
-        .navigationDestination(item: $selectedRide) { ride in
+        .navigationDestination(item: $controller.selectedRide) { ride in
             GroupRideDetailView(controller: controller, ride: ride)
                 .environment(\.dsAccent, accent)
         }
@@ -201,7 +211,7 @@ struct GroupRideView: View {
         Task {
             if let ride = await controller.findRide(code: raw) {
                 codeInput = ""
-                selectedRide = ride
+                controller.selectedRide = ride
             }
         }
     }
@@ -245,7 +255,7 @@ struct GroupRideView: View {
                     }
                 } else {
                     ForEach(controller.myRides) { ride in
-                        Button { selectedRide = ride } label: {
+                        Button { controller.selectedRide = ride } label: {
                             GroupRideRowView(ride: ride, isLeader: controller.isLeader(ride))
                         }
                         .listRowBackground(rideRowBackground)
@@ -577,6 +587,7 @@ struct GroupRideDetailView: View {
     var body: some View {
         List {
             infoSection
+            inviteSection
             signupSection
             rosterSection
         }
@@ -586,8 +597,17 @@ struct GroupRideDetailView: View {
         .tint(accent.color)
         .navigationTitle(current.title.isEmpty ? "約騎" : current.title)
         .navigationBarTitleDisplayMode(.inline)
-        .onAppear { controller.openDetail(ride) }
+        .onAppear {
+            controller.openDetail(ride)
+            // openDetail 切團時會清 detailMessage，點名提示須在其後設定
+            controller.showPendingCheckinNotice(for: ride)
+        }
         .onDisappear { controller.closeDetail(ride.id) }
+        // TODO(階段3)：此處在查團前就消費同團待點名（離線時提示會被隨後的查團錯誤覆蓋）；
+        // 真點名改由 openPendingDeepLink 查團成功後觸發，屆時移除此 onChange 消費。
+        .onChange(of: controller.pendingCheckin) { _, new in
+            if new != nil { controller.showPendingCheckinNotice(for: current) }
+        }
         // 輪詢生命週期綁定畫面：離開頁面或 App 不在前景時 task 被取消，回到前景時重新整理並恢復輪詢
         .task(id: PollKey(rideId: ride.id, active: scenePhase == .active)) {
             controller.openDetail(ride)
@@ -653,6 +673,41 @@ struct GroupRideDetailView: View {
             }
         } footer: {
             Text("知道團碼的人都能看到此頁與報名名單，團碼只分享給信任的人。")
+        }
+    }
+
+    // MARK: Invite（分享 + QR）
+
+    /// 只在報名中顯示：已出發 / 結束 / 取消 / 未知狀態的團無法報名，不再提供邀請
+    @ViewBuilder
+    private var inviteSection: some View {
+        let r = current
+        if r.status == .open {
+            Section {
+                if let url = GroupRideInvite.landingURL(for: r) {
+                    ShareLink(item: GroupRideShareText.make(ride: r),
+                              subject: Text(GroupRideShareText.subject(for: r))) {
+                        Label("分享邀請", systemImage: "square.and.arrow.up")
+                    }
+                    .buttonStyle(PrimaryPillButtonStyle(tint: accent.color, onTint: accent.onColor))
+                    .listRowBackground(rideRowBackground)
+
+                    GroupRideInviteQRView(payload: url.absoluteString,
+                                          code: GroupRideLink.linkCode(r.code) ?? r.code)
+                        .frame(maxWidth: .infinity)
+                        .padding(.vertical, DSSpacing.xs)
+                        .listRowBackground(rideRowBackground)
+                } else {
+                    Label("團碼格式異常，無法產生邀請連結", systemImage: "exclamationmark.triangle.fill")
+                        .font(DSFont.bodySmall)
+                        .foregroundStyle(DSColor.warning)
+                        .listRowBackground(rideRowBackground)
+                }
+            } header: {
+                Text("邀請")
+            } footer: {
+                Text("分享到 LINE 等 App 會附上活動摘要與報名連結；面對面可直接讓朋友掃 QR。")
+            }
         }
     }
 
@@ -788,6 +843,61 @@ struct GroupRideDetailView: View {
             Text(controller.hasLoadedSignups ? "報名名單（\(rows.count) 人）" : "報名名單")
         } footer: {
             Text("停留在此頁時每 10 秒自動更新。")
+        }
+    }
+}
+
+// MARK: - 邀請 QR 區塊
+
+/// 固定白底黑碼（深色模式也維持，確保相機可掃）+ 團碼大字 + 說明。
+/// QR 以 nearest 取樣整數倍產生，顯示時 `.interpolation(.none)` 放大不糊。
+struct GroupRideInviteQRView: View {
+    let payload: String
+    let code: String
+
+    @State private var image: CGImage? = nil
+    @State private var failed = false
+
+    private static let side: CGFloat = 220
+
+    var body: some View {
+        VStack(spacing: DSSpacing.xs) {
+            Group {
+                if let image {
+                    Image(image, scale: 1, label: Text("約騎邀請 QR Code，團碼 \(code)"))
+                        .interpolation(.none)
+                        .resizable()
+                        .scaledToFit()
+                } else if failed {
+                    Label("無法產生 QR Code，請改用「分享邀請」或團碼", systemImage: "qrcode")
+                        .font(DSFont.caption)
+                        .foregroundStyle(Color.black.opacity(0.7))
+                        .multilineTextAlignment(.center)
+                } else {
+                    ProgressView().tint(Color.black)
+                }
+            }
+            .frame(width: Self.side, height: Self.side)
+
+            Text(code)
+                .font(.system(size: 34, weight: .bold, design: .monospaced))
+                .tracking(4)
+                .foregroundStyle(Color.black)
+                .lineLimit(1)
+                .minimumScaleFactor(0.5)
+                .accessibilityLabel("團碼 \(code.map { String($0) }.joined(separator: " "))")
+            Text("掃碼看約騎 / 報名")
+                .font(DSFont.bodySmall)
+                .foregroundStyle(Color.black.opacity(0.7))
+        }
+        .padding(DSSpacing.md)
+        .background(RoundedRectangle(cornerRadius: DSRadius.md).fill(Color.white))
+        // 區塊內固定淺色語意（ProgressView 等系統元件不隨深色模式反白）
+        .environment(\.colorScheme, .light)
+        .task(id: payload) {
+            let generated = GroupRideQRCode.makeCGImage(from: payload)
+            image = generated
+            failed = generated == nil
         }
     }
 }

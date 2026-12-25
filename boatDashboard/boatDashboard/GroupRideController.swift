@@ -48,6 +48,17 @@ final class GroupRideController: ObservableObject {
     /// 詳情頁操作錯誤 / 提示
     @Published var detailMessage: GroupRideBanner? = nil
 
+    /// Deep link 待處理狀態（bonkfree://ride / checkin）。App 層長期持有，冷啟動時於畫面就緒前先保存。
+    @Published private(set) var deepLinkInbox = GroupRideDeepLinkInbox()
+
+    /// 約騎首頁 NavigationStack 目前 push 的詳情（nil = 停在約騎首頁）。
+    /// 由控制器（App 層）持有而非 GroupRideView @State：deep link 消費 task 掛在 AppView，
+    /// 詳情頁蓋住首頁（首頁 onDisappear）時仍需讀寫此值。離開 .groupRide route 時由 AppView 清空。
+    @Published var selectedRide: GroupRide? = nil
+    /// 開團表單忙碌中（sheet 開著，或剛建團待 sheet onDismiss push 詳情）：由 GroupRideView 同步。
+    /// deep link 消費等此旗標放下才開啟，不在表單底下推詳情、不與 onDismiss 的 push 搶 selectedRide。
+    @Published var isCreateSheetActive = false
+
     static let maxCodeAttempts = 5
     static let pollInterval: TimeInterval = 10
 
@@ -352,6 +363,161 @@ final class GroupRideController: ObservableObject {
         } catch {
             guard detailRide?.id == ride.id else { return }
             if let msg = GroupRideErrorText.message(for: error, action: "取消報名") { detailMessage = .error(msg) }
+        }
+    }
+
+    // MARK: - Deep link（pending 保存 / 消費）
+    //
+    // 流程：AppView.onOpenURL → receiveDeepLink（保存）→ AppView 依 GroupRideDeepLinkRouter 決定切模式 / 導到 .groupRide
+    // → AppView `.task(id: (deepLinkToken, 是否在 .groupRide))` → openPendingDeepLink → takePendingDeepLink（只取一次）
+    // → findRide → 設 selectedRide（GroupRideView 的 navigationDestination 綁此值 push 詳情）。
+    // 消費 task 掛在 AppView（不掛約騎首頁 / 詳情頁）：route 內 push / pop 詳情、切團都不會取消；
+    // 只有切離 .groupRide route 或收到新連結（token 變）才取消。
+    // 點名連結另存 pendingCheckin，由詳情頁取出：
+    // - 階段 2：showPendingCheckinNotice(for:) 只顯示「點名即將開放」提示，不寫入。
+    // - 階段 3：詳情頁改呼叫 takePendingCheckin(rideCode:) 取得 (code, deviceId)，團長身分時執行點名。
+
+    var deepLinkToken: Int { deepLinkInbox.token }
+    var pendingDeepLink: GroupRideLink? { deepLinkInbox.pendingLink }
+    var pendingCheckin: GroupRidePendingCheckin? { deepLinkInbox.pendingCheckin }
+
+    func receiveDeepLink(_ link: GroupRideLink) {
+        deepLinkInbox.receive(link)
+    }
+
+    /// 取出並清除待開啟連結（同一連結只會被消費一次）
+    func takePendingDeepLink() -> GroupRideLink? {
+        deepLinkInbox.takeLink()
+    }
+
+    func discardPendingDeepLink() {
+        deepLinkInbox.discardLink()
+    }
+
+    /// （階段 3 入口）取出屬於此團的待點名；團碼不符回 nil 且保留
+    func takePendingCheckin(rideCode: String) -> GroupRidePendingCheckin? {
+        deepLinkInbox.takeCheckin(rideCode: rideCode)
+    }
+
+    func discardPendingCheckin(code: String) {
+        deepLinkInbox.discardCheckin(code: code)
+    }
+
+    /// 階段 2 行為：詳情頁顯示此團時若有待點名，取出並顯示提示（不執行點名、不假裝已點名）
+    // TODO(階段3)：目前詳情頁 onChange(pendingCheckin) 會在 openPendingDeepLink 查團前搶先消費同團待點名；
+    // 離線掃同團點名 QR 時，提示先出現、隨後 findRide 失敗的錯誤（showOnDetail）再覆蓋 detailMessage。
+    // 階段 3 實作真點名時，改為只在 openPendingDeepLink 查團成功後才取出待點名並執行，詳情頁不再自行消費。
+    func showPendingCheckinNotice(for ride: GroupRide) {
+        guard detailRide?.id == ride.id, let scanned = takePendingCheckin(rideCode: ride.code) else { return }
+        detailMessage = GroupRideCheckinNotice.banner(scanned: scanned, isLeader: isLeader(ride), myDeviceId: deviceId)
+    }
+
+    /// 離開 .groupRide route：清掉 push 中的詳情與開團表單旗標（畫面已卸下，避免下次進入時殘留），
+    /// 並放棄尚未開啟的連結 / 待點名——否則等待中（isBusy / 表單）切頁或切模式後，
+    /// AppView 重評 pending 會把使用者強制導回約騎頁並切回公路車。
+    /// 時序：本方法與 receiveDeepLink 皆在主執行緒序列執行；離開後才收到的新連結會重新保存並導頁，不受影響。
+    /// 被取消的舊等待 task 只回傳 false、不寫回 pending，不會讓已清除的連結復活。
+    func leaveGroupRideRoute() {
+        selectedRide = nil
+        isCreateSheetActive = false
+        deepLinkInbox.clearPending()
+    }
+
+    /// pop / push 轉場與表單 dismiss 動畫的等待時間（測試可縮短）
+    var deepLinkTransitionDelayNanos: UInt64 = 450_000_000
+    /// 等待忙碌 / 表單結束的輪詢間隔（測試可縮短）
+    var deepLinkPollNanos: UInt64 = 200_000_000
+
+    /// 消費 pending deep link：查團 → 設 selectedRide push 詳情。由 AppView 在 .groupRide route 期間的 task 呼叫。
+    /// 查不到 / 資料表未建立 / 網路錯誤由 findRide 寫入 statusMessage（約騎首頁頂端顯示），不會停在空白畫面；
+    /// 同團詳情的失敗改寫 detailMessage（見 handleDeepLinkFailure）。
+    func openPendingDeepLink() async {
+        // 沒有待開啟連結（例如 route 進入時 / 已消費）：不進入等待迴圈
+        guard pendingDeepLink != nil else { return }
+        // 等其他操作與開團表單結束再取連結：
+        // - isBusy：findRide 會因防重入直接返回，連結會被吃掉
+        // - 開團表單忙碌（isCreateSheetActive）：不在表單底下推開詳情、不強制關表單（輸入保留），
+        //   也不與 onDismiss 的 push 搶 selectedRide
+        guard await waitUntilReadyForDeepLink() else { return }
+        guard let link = takePendingDeepLink() else { return }
+        let startToken = deepLinkToken
+        let code = link.rideCode
+        let opening = GroupRideBanner.info("正在開啟約騎 \(code)…")
+        statusMessage = opening
+
+        guard let ride = await findRide(code: code) else {
+            handleDeepLinkFailure(code: code, startToken: startToken, opening: opening)
+            return
+        }
+        guard !Task.isCancelled, deepLinkToken == startToken else {
+            handleDeepLinkFailure(code: code, startToken: startToken, opening: opening)
+            return
+        }
+        if let shown = selectedRide {
+            if shown.id == ride.id {
+                // 已在此團詳情：不重 push，直接顯示點名提示（若有）並重新整理
+                showPendingCheckinNotice(for: shown)
+                await refreshDetail(rideId: shown.id)
+                return
+            }
+            // 正在看別團：先 pop 再 push，讓舊頁 onDisappear / 新頁 onAppear 依序執行。
+            // 消費 task 掛在 AppView，selectedRide = nil 不會取消本 task。
+            selectedRide = nil
+            try? await Task.sleep(nanoseconds: deepLinkTransitionDelayNanos)
+            guard !Task.isCancelled, deepLinkToken == startToken else {
+                handleDeepLinkFailure(code: code, startToken: startToken, opening: opening)
+                return
+            }
+        }
+        selectedRide = ride
+    }
+
+    /// 等到可以開啟 deep link；task 被取消回 false（不清除 pending：若為新連結取代則保留新 pending，若為主動離開則由 leaveGroupRideRoute 清除）
+    private func waitUntilReadyForDeepLink() async -> Bool {
+        var waitedForSheet = false
+        while true {
+            if Task.isCancelled { return false }
+            let sheetActive = isCreateSheetActive
+            if sheetActive { waitedForSheet = true }
+            if !isBusy && !sheetActive {
+                guard waitedForSheet else { return true }
+                // 表單剛關：等 dismiss 動畫結束再 push，避免兩段轉場互相干擾；之後重新檢查一次
+                waitedForSheet = false
+                try? await Task.sleep(nanoseconds: deepLinkTransitionDelayNanos)
+                continue
+            }
+            try? await Task.sleep(nanoseconds: deepLinkPollNanos)
+        }
+    }
+
+    /// 查團未成功（失敗 / 取消 / 被取代）的收尾：決策見 GroupRideDeepLinkFailurePlan
+    private func handleDeepLinkFailure(code: String, startToken: Int, opening: GroupRideBanner) {
+        let plan = GroupRideDeepLinkFailurePlan.decide(
+            cancelled: Task.isCancelled,
+            tokenChanged: deepLinkToken != startToken,
+            failedCode: code,
+            shownRideCode: selectedRide?.code)
+        if plan.discardsCheckin { discardPendingCheckin(code: code) }
+
+        switch plan {
+        case .superseded, .abandoned:
+            // 只清掉殘留的「正在開啟」；新連結的訊息由新 task 負責
+            if statusMessage == opening { statusMessage = nil }
+        case .showOnHome, .popToHome, .showOnDetail:
+            // findRide 未寫入任何訊息（例如防重入直接返回 / 錯誤無對應文字）：不留下「正在開啟」假狀態
+            let fallback = GroupRideBanner.warning("無法開啟約騎 \(code)，請稍後再試或手動輸入團碼")
+            let written = statusMessage.flatMap { $0 == opening ? nil : $0 }
+            let error = written ?? fallback
+            if plan == .showOnDetail {
+                // 同團詳情：錯誤搬到詳情頁（首頁不留，避免返回後看到過時錯誤）。
+                // 會蓋掉同團點名提示，錯誤優先；點名本階段本就未執行。
+                statusMessage = nil
+                detailMessage = error
+            } else {
+                statusMessage = error
+                // 正在看別團：退回首頁讓錯誤 banner 呈現（成功路徑不經過這裡，不會誤退同團頁）
+                if plan == .popToHome { selectedRide = nil }
+            }
         }
     }
 
