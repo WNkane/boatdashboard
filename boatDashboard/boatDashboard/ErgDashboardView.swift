@@ -166,21 +166,25 @@ struct ErgDashboardView: View {
 
     // MARK: Body
 
+    /// 本畫面 accent = 龍舟模式色（室內測功儀屬龍舟模式）
+    private let accent = SportMode.dragonBoat.accent
+    @Environment(\.colorScheme) private var colorScheme
+
     var body: some View {
         ZStack {
-            Color.black.ignoresSafeArea()
+            DSColor.background.ignoresSafeArea()
             VStack(spacing: 0) {
                 topBar
                 ScrollView {
-                    VStack(spacing: 14) {
+                    VStack(spacing: DSSpacing.sm) {
                         if isActive {
                             activeContent
                         } else {
                             standbyContent
                         }
                     }
-                    .padding(.horizontal, 16)
-                    .padding(.vertical, 12)
+                    .padding(.horizontal, DSSpacing.md)
+                    .padding(.vertical, DSSpacing.sm)
                 }
                 if isActive {
                     controlBar
@@ -226,6 +230,8 @@ struct ErgDashboardView: View {
             )
             .interactiveDismissDisabled(true)
         }
+        // 置於所有 sheet / alert 之後：sheet 內容（如 ErgFinishSheet）才會繼承模式色
+        .dsAccent(.dragonBoat)
     }
 
     // MARK: Top Bar
@@ -236,27 +242,53 @@ struct ErgDashboardView: View {
                 Button(action: { currentRoute = .dashboard }) {
                     Image(systemName: "chevron.left")
                         .font(.title3.bold())
-                        .foregroundStyle(.orange)
+                        .foregroundStyle(accent.color)
+                        .frame(width: DSSize.minTouchTarget, height: DSSize.minTouchTarget)
+                        .contentShape(Rectangle())
                 }
             } else {
-                // 進行中不可離開：場次綁定本畫面生命週期
+                // 進行中不可離開：場次綁定本畫面生命週期（透明佔位維持標題置中）
                 Image(systemName: "chevron.left")
                     .font(.title3.bold())
                     .foregroundStyle(Color.clear)
+                    .frame(width: DSSize.minTouchTarget, height: DSSize.minTouchTarget)
             }
             Spacer()
             Label("室內測功儀", systemImage: "figure.rower")
-                .font(.headline)
-                .foregroundStyle(.white)
+                .font(DSFont.headline)
+                .foregroundStyle(DSColor.onSurface)
             Spacer()
             Image(systemName: link.isReachable ? "applewatch.radiowaves.left.and.right" : "applewatch")
                 .font(.title3)
-                .foregroundStyle(link.isReachable ? Color.green : Color.gray)
+                .foregroundStyle(link.isReachable ? DSColor.success : DSColor.secondaryText)
+                .frame(width: DSSize.minTouchTarget, height: DSSize.minTouchTarget)
                 .accessibilityLabel(link.isReachable ? "手錶已連線" : "手錶未連線")
         }
-        .padding(.horizontal, 16)
-        .padding(.vertical, 10)
-        .background(Color(white: 0.06))
+        .padding(.horizontal, DSSpacing.xs)
+        .padding(.vertical, DSSpacing.xxs)
+        .background(DSColor.surface)
+        .overlay(alignment: .bottom) { DSDivider() }
+    }
+
+    /// 卡片標題（模式色小標）
+    private func cardTitle(_ title: String, systemImage: String) -> some View {
+        Label(title, systemImage: systemImage)
+            .font(DSFont.label)
+            .foregroundStyle(accent.color)
+    }
+
+    /// 狀態底色：比照 DSTag 疊色透明度（淺色 7% / 深色 15%），確保文字對比
+    private func statusFill(_ color: Color) -> Color {
+        color.opacity(colorScheme == .dark ? DSTag.darkFillOpacity : DSTag.lightFillOpacity)
+    }
+
+    /// 狀態底：先填 surface 再疊 statusFill（疊色對比僅在 surface 上驗證，不可直接疊 background）
+    private func statusBackground(_ color: Color, radius: CGFloat = DSRadius.sm) -> some View {
+        let shape = RoundedRectangle(cornerRadius: radius, style: .continuous)
+        return ZStack {
+            shape.fill(DSColor.surface)
+            shape.fill(statusFill(color))
+        }
     }
 
     // MARK: Standby
@@ -271,99 +303,85 @@ struct ErgDashboardView: View {
         settingsCard
         Button(action: startSession) {
             Label("開始", systemImage: "play.fill")
-                .font(.title3.bold())
-                .foregroundStyle(.black)
-                .frame(maxWidth: .infinity)
-                .padding(.vertical, 16)
-                .background(RoundedRectangle(cornerRadius: 16).fill(Color.orange))
         }
-        .buttonStyle(.plain)
+        .buttonStyle(PrimaryPillButtonStyle(mode: .dragonBoat))
         calibrationFooter
     }
 
     private var watchStatusCard: some View {
-        VStack(alignment: .leading, spacing: 8) {
-            Label("手錶感應（主要槳頻來源）", systemImage: "applewatch")
-                .font(.caption.bold())
-                .foregroundStyle(.orange)
+        VStack(alignment: .leading, spacing: DSSpacing.xs) {
+            cardTitle("手錶感應（主要槳頻來源）", systemImage: "applewatch")
             if !link.isSupported {
                 Text("此裝置不支援 Apple Watch 連線，請使用手動點按或藍牙 FTMS。")
-                    .font(.caption).foregroundStyle(.yellow)
+                    .font(DSFont.caption).foregroundStyle(DSColor.warning)
             } else {
                 statusLine("已配對 Apple Watch", ok: link.isPaired)
                 statusLine("手錶已安裝 App", ok: link.isWatchAppInstalled)
                 statusLine("即時連線", ok: link.isReachable)
                 if !link.isPaired {
                     Text("未配對手錶：可改用手動點按或藍牙 FTMS 計槳。")
-                        .font(.caption2).foregroundStyle(.gray)
+                        .font(DSFont.caption).foregroundStyle(DSColor.secondaryText)
                 } else if !link.isWatchAppInstalled {
                     Text("請在手錶上安裝本 App 以啟用槳頻感應。")
-                        .font(.caption2).foregroundStyle(.gray)
+                        .font(DSFont.caption).foregroundStyle(DSColor.secondaryText)
                 } else if !link.isReachable {
                     Text("請在手錶上開啟本 App；開始後指令會在手錶可連線時送達。")
-                        .font(.caption2).foregroundStyle(.gray)
+                        .font(DSFont.caption).foregroundStyle(DSColor.secondaryText)
                 }
             }
             if controller.foreignWatchSessionActive {
                 Text("手錶上有一場獨立開始的測功儀紀錄進行中，本機不會自動接續。請先在手錶結束，或直接在本機開始新場次。")
-                    .font(.caption2)
-                    .foregroundStyle(.yellow)
+                    .font(DSFont.caption)
+                    .foregroundStyle(DSColor.warning)
                     .fixedSize(horizontal: false, vertical: true)
             }
         }
-        .padding(12)
         .frame(maxWidth: .infinity, alignment: .leading)
-        .background(RoundedRectangle(cornerRadius: 14).fill(Color(white: 0.1)))
+        .bonkCard()
     }
 
     private func statusLine(_ title: String, ok: Bool) -> some View {
-        HStack(spacing: 6) {
+        HStack(spacing: DSSpacing.xs) {
             Image(systemName: ok ? "checkmark.circle.fill" : "xmark.circle")
-                .foregroundStyle(ok ? Color.green : Color.gray)
+                .foregroundStyle(ok ? DSColor.success : DSColor.tertiaryText)
             Text(title)
-                .font(.caption)
-                .foregroundStyle(ok ? Color.white : Color.gray)
+                .font(DSFont.caption)
+                .foregroundStyle(ok ? DSColor.onSurface : DSColor.secondaryText)
         }
     }
 
     private var ftmsCard: some View {
-        VStack(alignment: .leading, spacing: 8) {
+        let busy = ftms.isConnected || ftms.isScanning
+        return VStack(alignment: .leading, spacing: DSSpacing.xs) {
             HStack {
-                Label("藍牙測功儀（FTMS）", systemImage: "antenna.radiowaves.left.and.right")
-                    .font(.caption.bold())
-                    .foregroundStyle(.orange)
+                cardTitle("藍牙測功儀（FTMS）", systemImage: "antenna.radiowaves.left.and.right")
                 Spacer()
                 Text(ftms.deviceName ?? ftms.stateLabel)
-                    .font(.caption)
-                    .foregroundStyle(ftms.isConnected ? Color.green : Color.gray)
+                    .font(DSFont.caption)
+                    .foregroundStyle(ftms.isConnected ? DSColor.success : DSColor.secondaryText)
                     .lineLimit(1)
             }
             Button(action: toggleFTMS) {
-                Text(ftms.isConnected || ftms.isScanning ? "中斷 / 停止搜尋" : "搜尋測功儀")
-                    .font(.caption.bold())
-                    .foregroundStyle(.black)
-                    .padding(.horizontal, 12).padding(.vertical, 6)
-                    .background(Capsule().fill(ftms.isConnected || ftms.isScanning ? Color.gray : Color.orange))
+                Text(busy ? "中斷 / 停止搜尋" : "搜尋測功儀")
             }
-            .buttonStyle(.plain)
+            .buttonStyle(SecondaryPillButtonStyle(tint: busy ? DSColor.secondaryText : accent.color,
+                                                  fullWidth: false,
+                                                  height: DSSize.pillButtonHeightCompact))
             Text("多數龍舟測功儀沒有藍牙輸出；只有支援標準 FTMS Rower 的機種能連線並提供槳頻、距離與功率。找不到裝置屬正常，請改用手錶感應或手動點按。")
-                .font(.caption2)
-                .foregroundStyle(.gray)
+                .font(DSFont.caption)
+                .foregroundStyle(DSColor.secondaryText)
                 .fixedSize(horizontal: false, vertical: true)
         }
-        .padding(12)
         .frame(maxWidth: .infinity, alignment: .leading)
-        .background(RoundedRectangle(cornerRadius: 14).fill(Color(white: 0.1)))
+        .bonkCard()
     }
 
     private var settingsCard: some View {
-        VStack(alignment: .leading, spacing: 12) {
-            Label("設定", systemImage: "slider.horizontal.3")
-                .font(.caption.bold())
-                .foregroundStyle(.orange)
+        VStack(alignment: .leading, spacing: DSSpacing.sm) {
+            cardTitle("設定", systemImage: "slider.horizontal.3")
 
-            VStack(alignment: .leading, spacing: 4) {
-                Text("手錶偵測靈敏度").font(.caption).foregroundStyle(.gray)
+            VStack(alignment: .leading, spacing: DSSpacing.xxs) {
+                Text("手錶偵測靈敏度").font(DSFont.caption).foregroundStyle(DSColor.secondaryText)
                 Picker("靈敏度", selection: $prefs.sensitivity) {
                     ForEach(ErgSensitivity.allCases) { s in
                         Text(s.displayName).tag(s)
@@ -372,8 +390,8 @@ struct ErgDashboardView: View {
                 .pickerStyle(.segmented)
             }
 
-            VStack(alignment: .leading, spacing: 4) {
-                Text("手錶配戴").font(.caption).foregroundStyle(.gray)
+            VStack(alignment: .leading, spacing: DSSpacing.xxs) {
+                Text("手錶配戴").font(DSFont.caption).foregroundStyle(DSColor.secondaryText)
                 Picker("配戴手", selection: $prefs.wrist) {
                     ForEach(ErgWristSide.allCases) { w in
                         Text(w.displayName).tag(w)
@@ -382,77 +400,75 @@ struct ErgDashboardView: View {
                 .pickerStyle(.segmented)
             }
 
-            Divider().background(Color.gray.opacity(0.3))
+            DSDivider()
 
             Stepper(value: metersPerStrokeBinding, in: ErgPreferences.metersPerStrokeRange, step: 0.1) {
                 Text(String(format: "每槳距離 %.1f m", prefs.metersPerStroke))
-                    .font(.subheadline).foregroundStyle(.white)
+                    .font(DSFont.bodySmall).monospacedDigit().foregroundStyle(DSColor.onSurface)
             }
             Text("無 FTMS 時距離 = 槳數 × 每槳距離，屬估算值；可在訓練中依測功儀螢幕手動校正。")
-                .font(.caption2).foregroundStyle(.gray)
+                .font(DSFont.caption).foregroundStyle(DSColor.secondaryText)
                 .fixedSize(horizontal: false, vertical: true)
 
-            Divider().background(Color.gray.opacity(0.3))
+            DSDivider()
 
             Toggle(isOn: targetDistanceEnabled) {
-                Text("目標距離").font(.subheadline).foregroundStyle(.white)
+                Text("目標距離").font(DSFont.bodySmall).foregroundStyle(DSColor.onSurface)
             }
             if prefs.targetDistanceMeters != nil {
                 Stepper(value: targetDistanceBinding, in: 100...42_000, step: 100) {
                     Text("\(Int(targetDistanceBinding.wrappedValue)) m")
-                        .font(.subheadline.monospacedDigit()).foregroundStyle(.cyan)
+                        .font(DSFont.bodySmall.monospacedDigit()).foregroundStyle(accent.color)
                 }
             }
 
             Toggle(isOn: targetDurationEnabled) {
-                Text("目標時間").font(.subheadline).foregroundStyle(.white)
+                Text("目標時間").font(DSFont.bodySmall).foregroundStyle(DSColor.onSurface)
             }
             if prefs.targetDurationSec != nil {
                 Stepper(value: targetDurationMinutesBinding, in: 1...300, step: 1) {
                     Text("\(targetDurationMinutesBinding.wrappedValue) 分鐘")
-                        .font(.subheadline.monospacedDigit()).foregroundStyle(.cyan)
+                        .font(DSFont.bodySmall.monospacedDigit()).foregroundStyle(accent.color)
                 }
             }
 
-            Divider().background(Color.gray.opacity(0.3))
+            DSDivider()
 
             Toggle(isOn: $prefs.metronomeEnabled) {
-                Text("節拍器").font(.subheadline).foregroundStyle(.white)
+                Text("節拍器").font(DSFont.bodySmall).foregroundStyle(DSColor.onSurface)
             }
             if prefs.metronomeEnabled {
                 Stepper(value: $prefs.metronomeSPM, in: ErgPreferences.metronomeSPMRange, step: 1) {
                     Text("目標槳頻 \(prefs.metronomeSPM) SPM")
-                        .font(.subheadline.monospacedDigit()).foregroundStyle(.purple)
+                        .font(DSFont.bodySmall.monospacedDigit()).foregroundStyle(accent.color)
                 }
                 Toggle(isOn: $prefs.metronomeHaptic) {
-                    Text("震動").font(.subheadline).foregroundStyle(.white)
+                    Text("震動").font(DSFont.bodySmall).foregroundStyle(DSColor.onSurface)
                 }
                 Text("嗶聲與音樂混音；語音播報期間暫停嗶聲（震動照常）。")
-                    .font(.caption2).foregroundStyle(.gray)
+                    .font(DSFont.caption).foregroundStyle(DSColor.secondaryText)
             }
         }
-        .tint(.orange)
-        .padding(12)
+        .tint(accent.color)
         .frame(maxWidth: .infinity, alignment: .leading)
-        .background(RoundedRectangle(cornerRadius: 14).fill(Color(white: 0.1)))
+        .bonkCard()
     }
 
     private var calibrationFooter: some View {
-        VStack(alignment: .leading, spacing: 6) {
+        VStack(alignment: .leading, spacing: DSSpacing.xs) {
             Label("手錶感應配戴與校準", systemImage: "info.circle")
-                .font(.caption.bold())
-                .foregroundStyle(.gray)
+                .font(DSFont.label)
+                .foregroundStyle(DSColor.secondaryText)
             Text("• 手錶戴緊、錶面朝外，避免划槳時晃動。")
             Text("• 漏算槳數時調高靈敏度；多算（例如回槳或晃動被計入）時調低。")
             Text("• 偵測參數尚待真機校準，初期請對照測功儀螢幕的槳數確認準確度。")
             Text("• 手動點按：無手錶、無 FTMS 時每划一槳點一下大按鈕。手機不做加速度偵測——測功儀訓練時手機多放在支架看儀表板，拿在手上揮動不安全也不切實際。手錶或 FTMS 有資料時以感測器為準，點按不覆蓋。")
         }
-        .font(.caption2)
-        .foregroundStyle(.gray)
+        .font(DSFont.caption)
+        .foregroundStyle(DSColor.secondaryText)
         .fixedSize(horizontal: false, vertical: true)
-        .padding(12)
         .frame(maxWidth: .infinity, alignment: .leading)
-        .background(RoundedRectangle(cornerRadius: 14).fill(Color(white: 0.07)))
+        .bonkCard()
     }
 
     // MARK: Active
@@ -461,35 +477,40 @@ struct ErgDashboardView: View {
     private var activeContent: some View {
         if controller.state == .paused {
             Text("已暫停")
-                .font(.headline)
-                .foregroundStyle(.yellow)
+                .font(DSFont.headline)
+                .foregroundStyle(DSColor.warning)
                 .frame(maxWidth: .infinity)
-                .padding(.vertical, 6)
-                .background(RoundedRectangle(cornerRadius: 10).fill(Color.yellow.opacity(0.15)))
+                .padding(.vertical, DSSpacing.xs)
+                .background(statusBackground(DSColor.warning))
+                .overlay(RoundedRectangle(cornerRadius: DSRadius.sm, style: .continuous)
+                    .strokeBorder(DSColor.warning, lineWidth: 1))
         }
 
-        HStack(spacing: 10) {
-            ErgMetricTile(label: "槳頻", value: spmText, unit: "SPM", color: .purple, large: true)
-            ErgMetricTile(label: "時間", value: RunFormat.duration(controller.movingSec), unit: "", color: .white, large: true)
+        HStack(spacing: DSSpacing.sm) {
+            // 槳頻為本畫面 hero 數據（模式色）
+            ErgMetricTile(label: "槳頻", value: spmText, unit: "SPM", color: accent.color, large: true)
+            ErgMetricTile(label: "時間", value: RunFormat.duration(controller.movingSec), unit: "",
+                          color: DSColor.onSurface, large: true)
         }
-        HStack(spacing: 10) {
+        HStack(spacing: DSSpacing.sm) {
             ErgMetricTile(label: "距離", value: String(format: "%.0f", controller.distanceMeters), unit: "m",
-                          color: .cyan, large: false,
+                          color: DSColor.onSurface, large: false,
                           caption: controller.distanceSource.label,
-                          captionColor: controller.distanceSource.isEstimated ? .yellow : .green)
+                          captionColor: controller.distanceSource.isEstimated ? DSColor.warning : DSColor.success)
             ErgMetricTile(label: "心率", value: controller.heartRateBpm.map { "\($0)" } ?? "--", unit: "bpm",
-                          color: HRZone.zone(for: controller.heartRateBpm ?? 0).color, large: false)
-            ErgMetricTile(label: "槳數", value: "\(controller.displayCount)", unit: "", color: .white, large: false)
+                          color: DSColor.heartRateZone(HRZone.zone(for: controller.heartRateBpm ?? 0)), large: false)
+            ErgMetricTile(label: "槳數", value: "\(controller.displayCount)", unit: "",
+                          color: DSColor.onSurface, large: false)
         }
 
         sourceRow
 
         if controller.powerWatts != nil || controller.paceSecPer500m != nil {
-            HStack(spacing: 10) {
+            HStack(spacing: DSSpacing.sm) {
                 ErgMetricTile(label: "功率", value: controller.powerWatts.map { "\($0)" } ?? "--", unit: "W",
-                              color: .green, large: false)
+                              color: DSColor.onSurface, large: false)
                 ErgMetricTile(label: "500m 配速", value: RunFormat.pace(controller.paceSecPer500m), unit: "/500m",
-                              color: .orange, large: false)
+                              color: DSColor.onSurface, large: false)
             }
         }
 
@@ -512,19 +533,14 @@ struct ErgDashboardView: View {
                 showDistanceAlert = true
             }) {
                 Label("手動校正距離", systemImage: "ruler")
-                    .font(.subheadline.bold())
-                    .foregroundStyle(.cyan)
-                    .frame(maxWidth: .infinity)
-                    .padding(.vertical, 10)
-                    .background(RoundedRectangle(cornerRadius: 12).fill(Color(white: 0.1)))
             }
-            .buttonStyle(.plain)
+            .buttonStyle(SecondaryPillButtonStyle(mode: .dragonBoat, height: DSSize.pillButtonHeightCompact))
         }
 
         if controller.foreignWatchSessionActive {
             Text("手錶上另有獨立場次進行中，該場資料不會併入本次紀錄。")
-                .font(.caption2)
-                .foregroundStyle(.yellow)
+                .font(DSFont.caption)
+                .foregroundStyle(DSColor.warning)
         }
     }
 
@@ -534,112 +550,118 @@ struct ErgDashboardView: View {
     }
 
     private var sourceRow: some View {
-        HStack(spacing: 8) {
+        HStack(spacing: DSSpacing.xs) {
             Image(systemName: "waveform.path")
-                .foregroundStyle(.gray)
+                .foregroundStyle(DSColor.secondaryText)
             Text("計槳來源：\(controller.activeStrokeSource?.displayName ?? "等待槳頻…")")
-                .font(.caption)
-                .foregroundStyle(.white)
+                .font(DSFont.caption)
+                .foregroundStyle(DSColor.onSurface)
             Spacer()
             if ftms.isConnected {
                 Text("FTMS 已連線")
-                    .font(.caption2).foregroundStyle(.green)
+                    .font(DSFont.caption).foregroundStyle(DSColor.success)
             } else if link.isReachable {
                 Text("手錶已連線")
-                    .font(.caption2).foregroundStyle(.green)
+                    .font(DSFont.caption).foregroundStyle(DSColor.success)
             }
         }
-        .padding(10)
-        .background(RoundedRectangle(cornerRadius: 10).fill(Color(white: 0.08)))
+        .bonkCard(padding: DSSpacing.sm, radius: DSRadius.sm)
     }
 
     @ViewBuilder
     private var targetProgress: some View {
         if let target = prefs.targetDistanceMeters, target > 0 {
-            VStack(alignment: .leading, spacing: 4) {
+            VStack(alignment: .leading, spacing: DSSpacing.xxs) {
                 HStack {
                     Text("目標距離 \(Int(target)) m")
-                        .font(.caption).foregroundStyle(.gray)
+                        .font(DSFont.caption).foregroundStyle(DSColor.secondaryText)
                     Spacer()
                     if controller.targetDistanceReached {
-                        Text("已達成").font(.caption.bold()).foregroundStyle(.green)
+                        Text("已達成").font(DSFont.label).foregroundStyle(DSColor.success)
                     }
                 }
                 ProgressView(value: min(1.0, max(0.0, controller.distanceMeters / target)))
-                    .tint(.cyan)
+                    .tint(accent.color)
             }
         }
         if let target = prefs.targetDurationSec, target > 0 {
-            VStack(alignment: .leading, spacing: 4) {
+            VStack(alignment: .leading, spacing: DSSpacing.xxs) {
                 HStack {
                     Text("目標時間 \(RunFormat.duration(target))")
-                        .font(.caption).foregroundStyle(.gray)
+                        .font(DSFont.caption).foregroundStyle(DSColor.secondaryText)
                     Spacer()
                     if controller.targetDurationReached {
-                        Text("已達成").font(.caption.bold()).foregroundStyle(.green)
+                        Text("已達成").font(DSFont.label).foregroundStyle(DSColor.success)
                     }
                 }
                 ProgressView(value: min(1.0, max(0.0, controller.movingSec / target)))
-                    .tint(.orange)
+                    .tint(accent.color)
             }
         }
     }
 
     private var metronomeRow: some View {
-        HStack(spacing: 12) {
+        HStack(spacing: DSSpacing.sm) {
             Toggle(isOn: $prefs.metronomeEnabled) {
                 Label("節拍器", systemImage: "metronome")
-                    .font(.subheadline)
-                    .foregroundStyle(.white)
+                    .font(DSFont.bodySmall)
+                    .foregroundStyle(DSColor.onSurface)
             }
-            .tint(.purple)
+            .tint(accent.color)
             .fixedSize()
             Spacer()
             Button(action: { adjustMetronomeSPM(by: -1) }) {
                 Image(systemName: "minus.circle.fill").font(.title2)
+                    .frame(width: DSSize.minTouchTarget, height: DSSize.minTouchTarget)
+                    .contentShape(Rectangle())
             }
             .buttonStyle(.plain)
-            .foregroundStyle(.purple)
+            .foregroundStyle(accent.color)
             Text("\(prefs.metronomeSPM)")
-                .font(.title3.bold().monospacedDigit())
-                .foregroundStyle(.white)
+                .font(DSFont.titleSmall.monospacedDigit())
+                .foregroundStyle(DSColor.onSurface)
                 .frame(minWidth: 40)
             Button(action: { adjustMetronomeSPM(by: 1) }) {
                 Image(systemName: "plus.circle.fill").font(.title2)
+                    .frame(width: DSSize.minTouchTarget, height: DSSize.minTouchTarget)
+                    .contentShape(Rectangle())
             }
             .buttonStyle(.plain)
-            .foregroundStyle(.purple)
+            .foregroundStyle(accent.color)
         }
-        .padding(10)
-        .background(RoundedRectangle(cornerRadius: 10).fill(Color(white: 0.08)))
+        .bonkCard(padding: DSSpacing.sm, radius: DSRadius.sm)
     }
 
+    /// 手動計槳大按鈕：進行中為本畫面主要操作（模式色填滿）；暫停時停用
     private var manualStrokeButton: some View {
-        Button(action: tapManualStroke) {
-            VStack(spacing: 4) {
+        let enabled = controller.state == .running
+        return Button(action: tapManualStroke) {
+            VStack(spacing: DSSpacing.xxs) {
                 Image(systemName: "hand.tap.fill")
-                    .font(.system(size: 34))
+                    .font(.largeTitle)
                 Text("手動計槳（每划一槳點一下）")
-                    .font(.subheadline.bold())
+                    .font(DSFont.headline)
             }
-            .foregroundStyle(controller.state == .running ? Color.black : Color.gray)
+            .foregroundStyle(enabled ? accent.onColor : DSColor.tertiaryText)
             .frame(maxWidth: .infinity)
-            .padding(.vertical, 28)
-            .background(RoundedRectangle(cornerRadius: 18)
-                .fill(controller.state == .running ? Color.orange : Color(white: 0.15)))
+            .padding(.vertical, DSSpacing.lg)
+            .background(RoundedRectangle(cornerRadius: DSRadius.lg, style: .continuous)
+                .fill(enabled ? accent.color : DSColor.surfaceMuted))
         }
         .buttonStyle(.plain)
         .disabled(controller.state != .running)
     }
 
+    /// 底部控制列：手動計槳已是主按鈕，暫停 / 結束改用外框次按鈕
     private var controlBar: some View {
-        HStack(spacing: 12) {
+        HStack(spacing: DSSpacing.sm) {
             Button(action: { showDiscardAlert = true }) {
                 Image(systemName: "trash")
                     .font(.title3)
-                    .foregroundStyle(.red)
-                    .frame(width: 52, height: 52)
-                    .background(Circle().fill(Color(white: 0.12)))
+                    .foregroundStyle(DSColor.danger)
+                    .frame(width: DSSize.pillButtonHeight, height: DSSize.pillButtonHeight)
+                    .background(Circle().fill(DSColor.surfaceMuted))
+                    .contentShape(Circle())
             }
             .buttonStyle(.plain)
             .accessibilityLabel("放棄")
@@ -647,28 +669,18 @@ struct ErgDashboardView: View {
             Button(action: togglePause) {
                 Label(controller.state == .running ? "暫停" : "繼續",
                       systemImage: controller.state == .running ? "pause.fill" : "play.fill")
-                    .font(.headline)
-                    .foregroundStyle(.black)
-                    .frame(maxWidth: .infinity)
-                    .padding(.vertical, 15)
-                    .background(RoundedRectangle(cornerRadius: 14)
-                        .fill(controller.state == .running ? Color.yellow : Color.green))
             }
-            .buttonStyle(.plain)
+            .buttonStyle(SecondaryPillButtonStyle(mode: .dragonBoat))
 
             Button(action: { showEndDialog = true }) {
                 Label("結束", systemImage: "stop.fill")
-                    .font(.headline)
-                    .foregroundStyle(.white)
-                    .frame(maxWidth: .infinity)
-                    .padding(.vertical, 15)
-                    .background(RoundedRectangle(cornerRadius: 14).fill(Color.red))
             }
-            .buttonStyle(.plain)
+            .buttonStyle(SecondaryPillButtonStyle(tint: DSColor.danger))
         }
-        .padding(.horizontal, 16)
-        .padding(.vertical, 10)
-        .background(Color(white: 0.06))
+        .padding(.horizontal, DSSpacing.md)
+        .padding(.vertical, DSSpacing.sm)
+        .background(DSColor.surface)
+        .overlay(alignment: .top) { DSDivider() }
     }
 
     // MARK: Bindings
@@ -925,37 +937,40 @@ struct ErgMetricTile: View {
     let color: Color
     var large: Bool = false
     var caption: String? = nil
-    var captionColor: Color = .gray
+    var captionColor: Color = DSColor.secondaryText
 
+    /// 標籤在上、等寬大字數值 + 單位、可選語意色副標（MetricTile 副標固定次要色，故保留本元件）
     var body: some View {
-        VStack(spacing: 4) {
+        VStack(spacing: DSSpacing.xxs) {
             Text(label)
-                .font(.caption)
-                .foregroundStyle(.gray)
-            HStack(alignment: .lastTextBaseline, spacing: 3) {
+                .font(DSFont.label)
+                .foregroundStyle(DSColor.secondaryText)
+                .lineLimit(1)
+                .minimumScaleFactor(0.7)
+            HStack(alignment: .firstTextBaseline, spacing: DSSpacing.xxs) {
                 Text(value)
-                    .font(.system(size: large ? 56 : 30, weight: .bold, design: .rounded))
-                    .monospacedDigit()
+                    .font(large ? DSFont.displayLarge : DSFont.displayScaled)
                     .foregroundStyle(color)
                     .lineLimit(1)
-                    .minimumScaleFactor(0.5)
+                    .minimumScaleFactor(0.4)
                 if !unit.isEmpty {
                     Text(unit)
-                        .font(.caption2)
-                        .foregroundStyle(.gray)
+                        .font(DSFont.unit)
+                        .foregroundStyle(DSColor.secondaryText)
+                        .lineLimit(1)
+                        .fixedSize()
                 }
             }
             if let caption {
                 Text(caption)
-                    .font(.caption2.bold())
+                    .font(DSFont.label)
                     .foregroundStyle(captionColor)
                     .lineLimit(1)
                     .minimumScaleFactor(0.7)
             }
         }
         .frame(maxWidth: .infinity)
-        .padding(.vertical, large ? 14 : 10)
-        .background(RoundedRectangle(cornerRadius: 14).fill(Color(white: 0.1)))
+        .bonkCard(padding: large ? DSSpacing.md : DSSpacing.sm)
     }
 }
 
@@ -970,6 +985,9 @@ struct ErgFinishSheet: View {
     @State private var saveFailed = false
     @State private var confirmDontSave = false
 
+    /// 測功儀屬龍舟模式，accent 固定為龍舟色
+    private var accent: DSAccent { SportMode.dragonBoat.accent }
+
     private var avgSPMText: String {
         guard let v = summary.averageSPM, v.isFinite else { return "--" }
         return String(format: "%.0f", v)
@@ -977,50 +995,53 @@ struct ErgFinishSheet: View {
 
     var body: some View {
         ScrollView {
-            VStack(alignment: .leading, spacing: 16) {
+            VStack(alignment: .leading, spacing: DSSpacing.md) {
                 Label("測功儀訓練完成", systemImage: "figure.rower")
-                    .font(.title2.bold())
-                    .foregroundStyle(.white)
+                    .font(DSFont.titleSmall)
+                    .foregroundStyle(DSColor.onSurface)
                 if let name = summary.workoutName {
                     Label(name, systemImage: "list.bullet.clipboard")
-                        .font(.caption).foregroundStyle(.orange)
+                        .font(DSFont.caption).foregroundStyle(accent.color)
                 }
 
-                HStack(spacing: 10) {
-                    ErgMetricTile(label: "時間", value: RunFormat.duration(summary.movingSec), unit: "", color: .white)
+                HStack(spacing: DSSpacing.sm) {
+                    ErgMetricTile(label: "時間", value: RunFormat.duration(summary.movingSec), unit: "",
+                                  color: DSColor.onSurface)
                     ErgMetricTile(label: "距離", value: String(format: "%.0f", summary.distanceMeters), unit: "m",
-                                  color: .cyan, caption: summary.distanceSource.label,
-                                  captionColor: summary.isEstimatedDistance ? .yellow : .green)
+                                  color: accent.color, caption: summary.distanceSource.label,
+                                  captionColor: summary.isEstimatedDistance ? DSColor.warning : DSColor.success)
                 }
-                HStack(spacing: 10) {
-                    ErgMetricTile(label: "槳數", value: "\(summary.strokeCount)", unit: "", color: .white)
-                    ErgMetricTile(label: "均槳頻", value: avgSPMText, unit: "spm", color: .purple)
+                HStack(spacing: DSSpacing.sm) {
+                    ErgMetricTile(label: "槳數", value: "\(summary.strokeCount)", unit: "", color: DSColor.onSurface)
+                    ErgMetricTile(label: "均槳頻", value: avgSPMText, unit: "spm", color: DSColor.onSurface)
                     ErgMetricTile(label: "最高槳頻", value: summary.maxSPM > 0 ? "\(summary.maxSPM)" : "--",
-                                  unit: "spm", color: .purple)
+                                  unit: "spm", color: DSColor.onSurface)
                 }
-                HStack(spacing: 10) {
+                HStack(spacing: DSSpacing.sm) {
                     ErgMetricTile(label: "平均心率", value: summary.averageHeartRate > 0 ? "\(summary.averageHeartRate)" : "--",
-                                  unit: "bpm", color: HRZone.zone(for: summary.averageHeartRate).color)
+                                  unit: "bpm", color: DSColor.heartRateZone(HRZone.zone(for: summary.averageHeartRate)))
                     ErgMetricTile(label: "最高心率", value: summary.maxHeartRate > 0 ? "\(summary.maxHeartRate)" : "--",
-                                  unit: "bpm", color: HRZone.zone(for: summary.maxHeartRate).color)
+                                  unit: "bpm", color: DSColor.heartRateZone(HRZone.zone(for: summary.maxHeartRate)))
                 }
                 if let avgPower = summary.averagePowerWatts, avgPower.isFinite {
-                    HStack(spacing: 10) {
-                        ErgMetricTile(label: "平均功率", value: String(format: "%.0f", avgPower), unit: "W", color: .green)
+                    HStack(spacing: DSSpacing.sm) {
+                        ErgMetricTile(label: "平均功率", value: String(format: "%.0f", avgPower), unit: "W",
+                                      color: DSColor.onSurface)
                         ErgMetricTile(label: "最大功率", value: summary.maxPowerWatts.map { "\($0)" } ?? "--",
-                                      unit: "W", color: .green)
+                                      unit: "W", color: DSColor.onSurface)
                         if let d = summary.decouplingPercent, d.isFinite {
-                            ErgMetricTile(label: "解耦", value: String(format: "%.1f", d), unit: "%", color: .orange)
+                            ErgMetricTile(label: "解耦", value: String(format: "%.1f", d), unit: "%",
+                                          color: DSColor.onSurface)
                         }
                     }
                 }
 
                 Text("計槳來源：\(summary.strokeSource.displayName)")
-                    .font(.caption).foregroundStyle(.gray)
+                    .font(DSFont.caption).foregroundStyle(DSColor.secondaryText)
                 if summary.isEstimatedDistance {
                     Text(String(format: "距離為估算值（每槳 %.1f m），紀錄會標註「室內測功儀」並不計入水上龍舟統計。",
                                 summary.metersPerStroke))
-                        .font(.caption2).foregroundStyle(.gray)
+                        .font(DSFont.caption).foregroundStyle(DSColor.secondaryText)
                         .fixedSize(horizontal: false, vertical: true)
                 }
 
@@ -1028,26 +1049,21 @@ struct ErgFinishSheet: View {
                     if !onSave() { saveFailed = true }
                 }) {
                     Label("儲存紀錄", systemImage: "square.and.arrow.down")
-                        .font(.headline)
-                        .foregroundStyle(.black)
-                        .frame(maxWidth: .infinity)
-                        .padding(.vertical, 14)
-                        .background(RoundedRectangle(cornerRadius: 14).fill(Color.orange))
                 }
-                .buttonStyle(.plain)
+                .buttonStyle(PrimaryPillButtonStyle(mode: .dragonBoat))
 
                 Button(action: { confirmDontSave = true }) {
                     Text("不儲存")
-                        .font(.subheadline)
-                        .foregroundStyle(.red)
-                        .frame(maxWidth: .infinity)
-                        .padding(.vertical, 10)
+                        .font(DSFont.bodySmall)
+                        .foregroundStyle(DSColor.danger)
+                        .frame(maxWidth: .infinity, minHeight: DSSize.minTouchTarget)
+                        .contentShape(Rectangle())
                 }
                 .buttonStyle(.plain)
             }
-            .padding(20)
+            .padding(DSSpacing.lg)
         }
-        .background(Color.black.ignoresSafeArea())
+        .background(DSColor.background.ignoresSafeArea())
         .preferredColorScheme(.dark)
         .alert("儲存失敗", isPresented: $saveFailed) {
             Button("好", role: .cancel) {}

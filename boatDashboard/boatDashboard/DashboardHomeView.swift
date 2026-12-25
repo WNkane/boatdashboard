@@ -88,9 +88,9 @@ struct DashboardHomeView: View {
 
     var body: some View {
         ScrollView {
-            VStack(spacing: 20) {
+            VStack(spacing: DSSpacing.md) {
                 WeatherStatusRow(weather: locationManager.stationWeather)
-                    .padding(.horizontal, 4)
+                    .padding(.horizontal, DSSpacing.xxs)
 
                 if weatherCardVisible {
                     WeatherAnnouncementCard(controller: weatherAnnouncement,
@@ -118,11 +118,12 @@ struct DashboardHomeView: View {
                     NoRideCard(mode: sportSettings.sportMode)
                 }
                 WeeklyMileageChart(data: weeklyData, totalKm: weekTotalKm)
-                Spacer(minLength: 40)
+                Spacer(minLength: DSSpacing.xl)
             }
-            .padding()
+            .padding(DSSpacing.md)
         }
-        .background(Color.black.ignoresSafeArea())
+        .background(DSColor.background.ignoresSafeArea())
+        .dsAccent(sportSettings.sportMode)
         .onAppear { refreshWeatherAnnouncement() }
         .onChange(of: weatherReady) { _, ready in
             if ready { loadWeatherAnnouncement(force: false) }
@@ -144,62 +145,65 @@ struct DashboardHomeView: View {
 struct LastPerformanceCard: View {
     let activity: DragonBoatActivity
 
+    /// 卡片 accent = 該紀錄的運動模式色
+    private var accent: Color { activity.sportMode.accentColor }
+
     var body: some View {
-        VStack(alignment: .leading, spacing: 12) {
+        VStack(alignment: .leading, spacing: DSSpacing.sm) {
             HStack {
                 Label("最近一次表現", systemImage: "flame.fill")
-                    .font(.caption.bold())
-                    .foregroundStyle(.orange)
+                    .font(DSFont.label)
+                    .foregroundStyle(accent)
                 Spacer()
                 Text(activity.dateFormatted)
-                    .font(.caption2)
-                    .foregroundStyle(.gray)
+                    .font(DSFont.caption)
+                    .foregroundStyle(DSColor.tertiaryText)
             }
 
-            Divider().background(Color.gray.opacity(0.3))
+            DSDivider()
 
             LazyVGrid(
                 columns: [GridItem(.flexible()), GridItem(.flexible()), GridItem(.flexible())],
-                spacing: 14
+                spacing: DSSpacing.sm
             ) {
-                SummaryMetric(label: "距離",    value: String(format: "%.2f", activity.distanceKm),       unit: "km",   color: .cyan)
+                SummaryMetric(label: "距離",    value: String(format: "%.2f", activity.distanceKm),       unit: "km",   color: accent)
                 if activity.sportMode == .running {
-                    SummaryMetric(label: "配速", value: RunFormat.pace(activity.averagePaceSecPerKm), unit: "/km", color: .orange)
+                    SummaryMetric(label: "配速", value: RunFormat.pace(activity.averagePaceSecPerKm), unit: "/km", color: DSColor.onSurface)
                 } else {
-                    SummaryMetric(label: "均速", value: String(format: "%.1f", activity.averageSpeedKmh), unit: "km/h", color: .orange)
+                    SummaryMetric(label: "均速", value: String(format: "%.1f", activity.averageSpeedKmh), unit: "km/h", color: DSColor.onSurface)
                 }
-                SummaryMetric(label: "時間",    value: activity.durationFormatted,                        unit: "",     color: .white)
+                SummaryMetric(label: "時間",    value: activity.durationFormatted,                        unit: "",     color: DSColor.onSurface)
                 SummaryMetric(label: "平均心率", value: activity.averageHeartRate > 0 ? "\(activity.averageHeartRate)" : "--",
-                              unit: "bpm", color: HRZone.zone(for: activity.averageHeartRate).color)
+                              unit: "bpm", color: DSColor.heartRateZone(HRZone.zone(for: activity.averageHeartRate)))
                 SummaryMetric(label: "最高心率", value: activity.maxHeartRate > 0 ? "\(activity.maxHeartRate)" : "--",
-                              unit: "bpm", color: HRZone.zone(for: activity.maxHeartRate).color)
+                              unit: "bpm", color: DSColor.heartRateZone(HRZone.zone(for: activity.maxHeartRate)))
                 if activity.sportMode == .roadCycling {
                     SummaryMetric(label: "踏頻", value: String(format: "%.0f", activity.averageCadence),
-                                  unit: "rpm", color: .purple)
+                                  unit: "rpm", color: DSColor.onSurface)
                     SummaryMetric(label: "NP", value: CyclingFormat.watts(activity.normalizedPowerWatts),
-                                  unit: "W", color: .green)
+                                  unit: "W", color: DSColor.onSurface)
                     SummaryMetric(label: "平均功率", value: CyclingFormat.watts(activity.averagePowerWatts),
-                                  unit: "W", color: .green)
+                                  unit: "W", color: DSColor.onSurface)
                     SummaryMetric(label: "TSS", value: CyclingFormat.tss(activity.trainingStressScore),
-                                  unit: "", color: .white)
+                                  unit: "", color: DSColor.onSurface)
                 } else {
                     SummaryMetric(label: activity.sportMode == .running ? "步頻" : "槳頻",
-                                  value: String(format: "%.0f", activity.averageCadence), unit: "spm", color: .purple)
+                                  value: String(format: "%.0f", activity.averageCadence), unit: "spm", color: DSColor.onSurface)
                 }
             }
 
             if let name = activity.workoutName {
                 Label(name, systemImage: "list.bullet.clipboard")
-                    .font(.caption)
-                    .foregroundStyle(.gray)
-                    .padding(.top, 2)
+                    .font(DSFont.caption)
+                    .foregroundStyle(DSColor.secondaryText)
+                    .padding(.top, DSSpacing.xxs / 2)
             }
         }
-        .padding()
-        .background(RoundedRectangle(cornerRadius: 16).fill(Color(white: 0.1)))
+        .bonkCard(radius: DSRadius.lg)
     }
 }
 
+/// 摘要數據格（標籤在上、等寬大字 + 單位）；改用 `MetricTile` compact 樣式，嵌在卡片內不另加背景
 struct SummaryMetric: View {
     let label: String
     let value: String
@@ -207,20 +211,13 @@ struct SummaryMetric: View {
     let color: Color
 
     var body: some View {
-        VStack(spacing: 2) {
-            Text(label)
-                .font(.caption2)
-                .foregroundStyle(.gray)
-            HStack(alignment: .lastTextBaseline, spacing: 2) {
-                Text(value)
-                    .font(.system(size: 20, weight: .bold, design: .rounded))
-                    .foregroundStyle(color)
-                    .monospacedDigit()
-                if !unit.isEmpty {
-                    Text(unit).font(.system(size: 9)).foregroundStyle(.gray)
-                }
-            }
-        }
+        MetricTile(label: label,
+                   value: value,
+                   unit: unit.isEmpty ? nil : unit,
+                   accent: color,
+                   size: .compact,
+                   showsBackground: false,
+                   alignment: .center)
     }
 }
 
@@ -248,36 +245,38 @@ struct NoRideCard: View {
     var mode: SportMode = .dragonBoat
 
     var body: some View {
-        VStack(spacing: 12) {
+        VStack(spacing: DSSpacing.sm) {
             if mode == .running {
                 Image(systemName: "figure.run")
-                    .font(.system(size: 56)).foregroundStyle(.orange)
+                    .font(.system(size: emptyIconSize)).foregroundStyle(mode.accentColor)
                 Text("尚無跑步紀錄")
-                    .font(.headline).foregroundStyle(.white)
+                    .font(DSFont.headline).foregroundStyle(DSColor.onSurface)
                 Text("點擊選單的「開始跑步」開始你的第一趟訓練")
-                    .font(.caption).foregroundStyle(.gray)
+                    .font(DSFont.caption).foregroundStyle(DSColor.secondaryText)
                     .multilineTextAlignment(.center)
             } else if mode == .roadCycling {
                 Image(systemName: "bicycle")
-                    .font(.system(size: 56)).foregroundStyle(.green)
+                    .font(.system(size: emptyIconSize)).foregroundStyle(mode.accentColor)
                 Text("尚無騎乘紀錄")
-                    .font(.headline).foregroundStyle(.white)
+                    .font(DSFont.headline).foregroundStyle(DSColor.onSurface)
                 Text("點擊選單的「開始騎乘」開始你的第一趟訓練")
-                    .font(.caption).foregroundStyle(.gray)
+                    .font(DSFont.caption).foregroundStyle(DSColor.secondaryText)
                     .multilineTextAlignment(.center)
             } else {
                 DragonBoatIcon(size: 72, showLabel: false)
                 Text("尚無划槳紀錄")
-                    .font(.headline).foregroundStyle(.white)
+                    .font(DSFont.headline).foregroundStyle(DSColor.onSurface)
                 Text("點擊選單的「開始划槳」開始你的第一趟訓練")
-                    .font(.caption).foregroundStyle(.gray)
+                    .font(DSFont.caption).foregroundStyle(DSColor.secondaryText)
                     .multilineTextAlignment(.center)
             }
         }
         .frame(maxWidth: .infinity)
-        .padding(32)
-        .background(RoundedRectangle(cornerRadius: 16).fill(Color(white: 0.1)))
+        .bonkCard(padding: DSSpacing.xl, radius: DSRadius.lg)
     }
+
+    /// 空狀態插圖圖示尺寸（裝飾性 SF Symbol，非文字）
+    private var emptyIconSize: CGFloat { 56 }
 }
 
 // MARK: - Weekly Mileage Chart
@@ -285,17 +284,20 @@ struct NoRideCard: View {
 struct WeeklyMileageChart: View {
     let data: [(day: String, km: Double)]
     let totalKm: Double
+    /// 圖表 accent = 當前畫面模式色（由首頁根節點 `.dsAccent` 注入）
+    @Environment(\.dsAccent) private var accent
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 12) {
+        VStack(alignment: .leading, spacing: DSSpacing.sm) {
             HStack {
                 Label("本週里程", systemImage: "road.lanes")
-                    .font(.caption.bold())
-                    .foregroundStyle(.orange)
+                    .font(DSFont.label)
+                    .foregroundStyle(accent.color)
                 Spacer()
                 Text(String(format: "%.1f km", totalKm))
-                    .font(.caption.bold())
-                    .foregroundStyle(.white)
+                    .font(DSFont.label)
+                    .monospacedDigit()
+                    .foregroundStyle(DSColor.onSurface)
             }
 
             Chart(data, id: \.day) { item in
@@ -303,31 +305,23 @@ struct WeeklyMileageChart: View {
                     x: .value("日期", item.day),
                     y: .value("里程", item.km)
                 )
-                .foregroundStyle(
-                    item.km > 0
-                        ? LinearGradient(colors: [.orange, .yellow], startPoint: .bottom, endPoint: .top)
-                        : LinearGradient(colors: [Color(white: 0.2)], startPoint: .top, endPoint: .bottom)
-                )
+                .foregroundStyle(item.km > 0 ? accent.color : DSColor.surfaceMuted)
                 .cornerRadius(4)
             }
             .chartXAxis {
                 AxisMarks { _ in
-                    AxisValueLabel().foregroundStyle(Color.gray)
+                    AxisValueLabel().foregroundStyle(DSColor.secondaryText)
                 }
             }
             .chartYAxis {
                 AxisMarks { _ in
                     AxisGridLine(stroke: StrokeStyle(dash: [4]))
-                        .foregroundStyle(Color.gray.opacity(0.3))
-                    AxisValueLabel().foregroundStyle(Color.gray)
+                        .foregroundStyle(DSColor.hairline)
+                    AxisValueLabel().foregroundStyle(DSColor.secondaryText)
                 }
-            }
-            .chartPlotStyle { plot in
-                plot.background(Color(white: 0.05))
             }
             .frame(height: 160)
         }
-        .padding()
-        .background(RoundedRectangle(cornerRadius: 16).fill(Color(white: 0.1)))
+        .bonkCard(radius: DSRadius.lg)
     }
 }

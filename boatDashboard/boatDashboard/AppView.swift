@@ -62,12 +62,17 @@ struct AppView: View {
 
     var body: some View {
         ZStack {
+            // 全域畫面底色（最底層 surface）
+            DSColor.background
+                .ignoresSafeArea()
+
             mainContent
                 .disabled(menuOpen)
                 .blur(radius: menuOpen ? 1.5 : 0)
                 .animation(.easeInOut(duration: 0.2), value: menuOpen)
 
             if menuOpen {
+                // 側選單遮罩：保留半透明黑（scrim 在深淺色皆為壓暗語意）
                 Color.black.opacity(0.45)
                     .ignoresSafeArea()
                     .onTapGesture { withAnimation { menuOpen = false } }
@@ -86,6 +91,8 @@ struct AppView: View {
         .environmentObject(dataStore.locationManager.cyclingSession)
         .environmentObject(sportSettings)
         .environmentObject(fuelingStore)
+        // 每畫面一個 accent：根層注入當前運動模式色組，子畫面由 \.dsAccent 取得
+        .dsAccent(sportSettings.sportMode)
         .preferredColorScheme(.dark)
         .onChange(of: sportSettings.sportMode) { _, newMode in
             // 切到不支援的模式（龍舟）時，若停在隊友追蹤 / 補給 / 公路車設定頁則導回首頁（規則見 AppRoute）。
@@ -148,8 +155,10 @@ struct AppView: View {
                                 }
                             }) {
                                 Image(systemName: menuOpen ? "xmark" : "line.3.horizontal")
-                                    .foregroundStyle(.orange)
+                                    .foregroundStyle(sportSettings.sportMode.accentColor)
                                     .font(.title3)
+                                    .frame(minWidth: DSSize.minTouchTarget, minHeight: DSSize.minTouchTarget)
+                                    .contentShape(Rectangle())
                                     .animation(.easeInOut(duration: 0.2), value: menuOpen)
                             }
                         }
@@ -266,26 +275,27 @@ struct SideMenuView: View {
             VStack(alignment: .leading, spacing: 0) {
 
                 // App header with DragonBoatIcon
-                VStack(alignment: .leading, spacing: 6) {
+                VStack(alignment: .leading, spacing: DSSpacing.xs) {
                     DragonBoatIcon(size: 64, showLabel: false)
                     Text("零撞牆")
-                        .font(.title3.bold())
-                        .foregroundStyle(.white)
+                        .font(DSFont.titleSmall)
+                        .foregroundStyle(DSColor.onSurface)
                     Text("BonkFree")
-                        .font(.caption)
-                        .foregroundStyle(.gray)
+                        .font(DSFont.caption)
+                        .foregroundStyle(DSColor.secondaryText)
                 }
                 .padding(.top, 64)
-                .padding(.horizontal, 24)
-                .padding(.bottom, 16)
+                .padding(.horizontal, DSSpacing.lg)
+                .padding(.bottom, DSSpacing.md)
 
                 // 運動模式切換膠囊（運動進行中鎖定）
                 SportModePicker()
-                    .padding(.horizontal, 16)
-                    .padding(.bottom, 16)
+                    .padding(.horizontal, DSSpacing.md)
+                    .padding(.bottom, DSSpacing.md)
 
-                Divider().background(Color.gray.opacity(0.2)).padding(.horizontal, 24)
-                    .padding(.bottom, 8)
+                DSDivider()
+                    .padding(.horizontal, DSSpacing.lg)
+                    .padding(.bottom, DSSpacing.xs)
 
                 // Menu items
                 ForEach(items) { item in
@@ -295,44 +305,53 @@ struct SideMenuView: View {
                             currentRoute = item.route
                         }
                     }) {
-                        HStack(spacing: 14) {
+                        HStack(spacing: DSSpacing.sm) {
                             Image(systemName: item.icon)
-                                .font(.body)
+                                .font(DSFont.body)
                                 .frame(width: 24)
-                                .foregroundStyle(isActive(item.route) ? .orange : .gray)
+                                .foregroundStyle(isActive(item.route) ? accentColor : DSColor.secondaryText)
 
                             Text(item.title)
-                                .font(.body.weight(isActive(item.route) ? .semibold : .regular))
-                                .foregroundStyle(isActive(item.route) ? .white : .gray)
+                                .font(isActive(item.route) ? DSFont.headline : DSFont.body)
+                                .foregroundStyle(isActive(item.route) ? DSColor.onSurface : DSColor.secondaryText)
 
                             Spacer()
 
                             if isActive(item.route) {
                                 Capsule()
-                                    .fill(Color.orange)
+                                    .fill(accentColor)
                                     .frame(width: 4, height: 20)
                             }
                         }
-                        .padding(.horizontal, 24)
-                        .padding(.vertical, 14)
+                        .padding(.horizontal, DSSpacing.lg)
+                        .padding(.vertical, DSSpacing.sm)
+                        .frame(minHeight: DSSize.minTouchTarget)
                         .background(
                             isActive(item.route)
-                                ? Color.orange.opacity(0.1)
+                                ? sportSettings.sportMode.accentContainerColor
                                 : Color.clear
                         )
+                        .contentShape(Rectangle())
                     }
                 }
 
                 Spacer()
 
                 Text("v1.0  ·  BonkFree")
-                    .font(.caption2)
-                    .foregroundStyle(.gray.opacity(0.5))
-                    .padding(.horizontal, 24)
-                    .padding(.bottom, 32)
+                    .font(DSFont.caption)
+                    .foregroundStyle(DSColor.tertiaryText)
+                    .padding(.horizontal, DSSpacing.lg)
+                    .padding(.bottom, DSSpacing.xl)
             }
             .frame(width: 270)
-            .background(Color(white: 0.07))
+            .background(DSColor.surface)
+            .overlay(alignment: .trailing) {
+                // 右緣 1px hairline：以明度與線條區分層級，不用陰影
+                Rectangle()
+                    .fill(DSColor.hairline)
+                    .frame(width: 1)
+                    .accessibilityHidden(true)
+            }
             .offset(x: menuOpen ? 0 : -270)
             .animation(.spring(response: 0.3, dampingFraction: 0.85), value: menuOpen)
 
@@ -340,6 +359,9 @@ struct SideMenuView: View {
         }
         .ignoresSafeArea()
     }
+
+    /// 側選單 accent = 當前運動模式色
+    private var accentColor: Color { sportSettings.sportMode.accentColor }
 
     private func isActive(_ route: AppRoute) -> Bool {
         switch (currentRoute, route) {

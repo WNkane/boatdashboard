@@ -17,28 +17,30 @@ struct WeatherAnnouncementCard: View {
     @State private var dontShowToday: Bool = false
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 12) {
+        VStack(alignment: .leading, spacing: DSSpacing.sm) {
             header
-            Divider().background(Color.gray.opacity(0.3))
+            DSDivider()
             content
-            Divider().background(Color.gray.opacity(0.3))
+            DSDivider()
             footer
         }
-        .padding()
-        .background(RoundedRectangle(cornerRadius: 16).fill(Color(white: 0.1)))
+        .bonkCard(radius: DSRadius.lg)
     }
+
+    /// 卡片 accent = 當前畫面模式色（由首頁根節點 `.dsAccent` 注入）
+    @Environment(\.dsAccent) private var accent
 
     // MARK: Header
 
     private var header: some View {
-        HStack(spacing: 8) {
+        HStack(spacing: DSSpacing.xs) {
             Label("今日天氣", systemImage: "cloud.sun.fill")
-                .font(.caption.bold())
-                .foregroundStyle(.cyan)
+                .font(DSFont.label)
+                .foregroundStyle(accent.color)
             // controller.dayKey 跨日改變時觸發重繪，此處取當下日期
             Text(WeatherAnnouncementLogic.dateText(Date(), calendar: Calendar.current))
-                .font(.caption2)
-                .foregroundStyle(.gray)
+                .font(DSFont.caption)
+                .foregroundStyle(DSColor.tertiaryText)
             Spacer()
             refreshButton
         }
@@ -48,14 +50,15 @@ struct WeatherAnnouncementCard: View {
         Group {
             if controller.isLoading {
                 ProgressView()
-                    .tint(.white)
-                    .frame(width: 28, height: 28)
+                    .tint(DSColor.onSurface)
+                    .frame(width: DSSize.minTouchTarget, height: DSSize.minTouchTarget)
             } else {
                 Button(action: onRefresh) {
                     Image(systemName: "arrow.clockwise")
-                        .font(.system(size: 14, weight: .semibold))
-                        .foregroundStyle(.white)
-                        .frame(width: 28, height: 28)
+                        .font(DSFont.label)
+                        .foregroundStyle(DSColor.onSurface)
+                        .frame(width: DSSize.minTouchTarget, height: DSSize.minTouchTarget)
+                        .contentShape(Rectangle())
                 }
                 .buttonStyle(.plain)
                 .disabled(!canRefresh)
@@ -81,39 +84,37 @@ struct WeatherAnnouncementCard: View {
             WeatherAnnouncementDetail(weather: weather, isStale: controller.isStale,
                                       dayKey: controller.dayKey)
         } else if controller.isFailed {
-            VStack(alignment: .leading, spacing: 8) {
+            VStack(alignment: .leading, spacing: DSSpacing.xs) {
                 messageView(icon: "wifi.exclamationmark",
                             title: "無法取得天氣",
                             detail: "請檢查網路連線後重新整理。")
                 Button(action: onRefresh) {
                     Label("重新整理", systemImage: "arrow.clockwise")
-                        .font(.caption.bold())
                 }
-                .buttonStyle(.bordered)
-                .tint(.cyan)
+                .buttonStyle(SecondaryPillButtonStyle(fullWidth: false, height: DSSize.pillButtonHeightCompact))
             }
         } else {
-            HStack(spacing: 8) {
-                ProgressView().tint(.white)
+            HStack(spacing: DSSpacing.xs) {
+                ProgressView().tint(DSColor.onSurface)
                 Text("載入天氣中…")
-                    .font(.caption)
-                    .foregroundStyle(.gray)
+                    .font(DSFont.caption)
+                    .foregroundStyle(DSColor.secondaryText)
             }
         }
     }
 
     private func messageView(icon: String, title: String, detail: String) -> some View {
-        HStack(alignment: .top, spacing: 10) {
+        HStack(alignment: .top, spacing: DSSpacing.sm) {
             Image(systemName: icon)
-                .font(.system(size: 20))
-                .foregroundStyle(.gray)
-            VStack(alignment: .leading, spacing: 4) {
+                .font(.title3)
+                .foregroundStyle(DSColor.secondaryText)
+            VStack(alignment: .leading, spacing: DSSpacing.xxs) {
                 Text(title)
-                    .font(.subheadline.bold())
-                    .foregroundStyle(.white)
+                    .font(DSFont.headline)
+                    .foregroundStyle(DSColor.onSurface)
                 Text(detail)
-                    .font(.caption)
-                    .foregroundStyle(.gray)
+                    .font(DSFont.caption)
+                    .foregroundStyle(DSColor.secondaryText)
             }
         }
     }
@@ -123,14 +124,14 @@ struct WeatherAnnouncementCard: View {
     private var footer: some View {
         HStack {
             Button(action: { dontShowToday.toggle() }) {
-                HStack(spacing: 6) {
+                HStack(spacing: DSSpacing.xs) {
                     Image(systemName: dontShowToday ? "checkmark.square.fill" : "square")
-                        .foregroundStyle(dontShowToday ? Color.cyan : Color.gray)
+                        .foregroundStyle(dontShowToday ? accent.color : DSColor.secondaryText)
                     Text("今天不顯示")
-                        .font(.caption)
-                        .foregroundStyle(.white)
+                        .font(DSFont.caption)
+                        .foregroundStyle(DSColor.onSurface)
                 }
-                .padding(.vertical, 6)
+                .frame(minHeight: DSSize.minTouchTarget)
                 .contentShape(Rectangle())
             }
             .buttonStyle(.plain)
@@ -140,10 +141,10 @@ struct WeatherAnnouncementCard: View {
 
             Button(action: close) {
                 Text("知道了")
-                    .font(.caption.bold())
             }
-            .buttonStyle(.bordered)
-            .tint(.gray)
+            .buttonStyle(SecondaryPillButtonStyle(tint: DSColor.secondaryText,
+                                                  fullWidth: false,
+                                                  height: DSSize.pillButtonHeightCompact))
         }
     }
 
@@ -166,44 +167,50 @@ struct WeatherAnnouncementDetail: View {
 
     private var advice: WeatherAdvice { WeatherAdviceRules.advice(for: weather) }
 
+    /// 訓練建議色：一律使用固定語意功能色
     private var adviceColor: Color {
         switch advice.kind {
-        case .rain:        return .cyan
-        case .extremeHeat: return .red
-        case .hot:         return .orange
-        case .cold:        return .blue
-        case .windy:       return .yellow
-        case .good:        return .green
+        case .rain:        return DSColor.info
+        case .extremeHeat: return DSColor.danger
+        case .hot:         return DSColor.warning
+        case .cold:        return DSColor.info
+        case .windy:       return DSColor.warning
+        case .good:        return DSColor.success
         }
     }
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 10) {
-            HStack(alignment: .center, spacing: 12) {
+        VStack(alignment: .leading, spacing: DSSpacing.sm) {
+            HStack(alignment: .center, spacing: DSSpacing.sm) {
                 Image(systemName: WeatherAnnouncementLogic.conditionSymbol(code: weather.weatherCode))
-                    .font(.system(size: 34))
-                    .foregroundStyle(.yellow)
+                    .font(.largeTitle)
+                    // 天氣圖示使用系統多色渲染（太陽黃、雲白灰等），深淺色皆自動適配
+                    .symbolRenderingMode(.multicolor)
+                    .accessibilityHidden(true)
                 Text(String(format: "%.0f°", weather.temperatureC))
-                    .font(.system(size: 44, weight: .bold, design: .rounded))
-                    .foregroundStyle(.white)
-                    .monospacedDigit()
-                VStack(alignment: .leading, spacing: 2) {
+                    .font(DSFont.display)
+                    .foregroundStyle(DSColor.onSurface)
+                    .lineLimit(1)
+                    .minimumScaleFactor(0.5)
+                VStack(alignment: .leading, spacing: DSSpacing.xxs / 2) {
                     if let condition = WeatherAnnouncementLogic.conditionText(code: weather.weatherCode) {
                         Text(condition)
-                            .font(.subheadline.bold())
-                            .foregroundStyle(.white)
+                            .font(DSFont.headline)
+                            .foregroundStyle(DSColor.onSurface)
                     }
                     Text(String(format: "體感 %.0f°C", weather.apparentTemperatureC))
-                        .font(.caption)
-                        .foregroundStyle(.gray)
+                        .font(DSFont.caption)
+                        .monospacedDigit()
+                        .foregroundStyle(DSColor.secondaryText)
                     Text(String(format: "高 %.0f° / 低 %.0f°", weather.highC, weather.lowC))
-                        .font(.caption)
-                        .foregroundStyle(.gray)
+                        .font(DSFont.caption)
+                        .monospacedDigit()
+                        .foregroundStyle(DSColor.secondaryText)
                 }
                 Spacer()
             }
 
-            HStack(spacing: 16) {
+            HStack(alignment: .top, spacing: DSSpacing.md) {
                 metric(label: "降雨（目前）",
                        value: WeatherAnnouncementLogic.percentText(weather.precipitationProbabilityNow))
                 metric(label: "降雨（今日最高）",
@@ -213,46 +220,50 @@ struct WeatherAnnouncementDetail: View {
             }
 
             Text(advice.message)
-                .font(.subheadline.bold())
+                .font(DSFont.headline)
                 .foregroundStyle(adviceColor)
                 .fixedSize(horizontal: false, vertical: true)
 
             // 離線警示獨立一行，避免小螢幕與資料時間擠在同列
             if isStale {
-                HStack(spacing: 6) {
+                HStack(spacing: DSSpacing.xxs) {
                     Image(systemName: "exclamationmark.triangle.fill")
-                        .font(.caption2)
-                        .foregroundStyle(.orange)
+                        .font(DSFont.caption)
+                        .foregroundStyle(DSColor.warning)
                     Text("更新失敗，顯示離線資料")
-                        .font(.caption2)
-                        .foregroundStyle(.orange)
+                        .font(DSFont.caption)
+                        .foregroundStyle(DSColor.warning)
                 }
             }
 
-            HStack(spacing: 6) {
+            HStack(spacing: DSSpacing.xxs) {
                 Text("資料時間 " + WeatherAnnouncementLogic.fetchedAtText(weather.fetchedAt,
                                                                        now: Date(),
                                                                        calendar: Calendar.current))
-                    .font(.caption2)
-                    .foregroundStyle(.gray)
+                    .font(DSFont.caption)
+                    .foregroundStyle(DSColor.tertiaryText)
                 Spacer()
                 Text("Open-Meteo")
-                    .font(.caption2)
-                    .foregroundStyle(.gray)
+                    .font(DSFont.caption)
+                    .foregroundStyle(DSColor.tertiaryText)
             }
         }
     }
 
     private func metric(label: String, value: String) -> some View {
-        VStack(alignment: .leading, spacing: 2) {
+        VStack(alignment: .leading, spacing: DSSpacing.xxs / 2) {
             Text(label)
-                .font(.caption2)
-                .foregroundStyle(.gray)
+                .font(DSFont.caption)
+                .foregroundStyle(DSColor.secondaryText)
+                .lineLimit(1)
+                .minimumScaleFactor(0.7)
             Text(value)
-                .font(.system(size: 15, weight: .semibold, design: .rounded))
-                .foregroundStyle(.white)
-                .monospacedDigit()
+                .font(DSFont.numeric)
+                .foregroundStyle(DSColor.onSurface)
+                .lineLimit(1)
+                .minimumScaleFactor(0.7)
         }
+        .frame(maxWidth: .infinity, alignment: .leading)
     }
 }
 

@@ -46,9 +46,13 @@ struct RunningDashboardView: View {
         sportSettings.running.selectedFuelingPlanID.flatMap { fuelingStore.plan(id: $0) }
     }
 
+    /// 本畫面 accent = 跑步模式色
+    private let accent = SportMode.running.accent
+    @Environment(\.colorScheme) private var colorScheme
+
     var body: some View {
         ZStack(alignment: .bottom) {
-            Color.black.ignoresSafeArea()
+            DSColor.background.ignoresSafeArea()
 
             VStack(spacing: 0) {
                 topBar
@@ -61,7 +65,7 @@ struct RunningDashboardView: View {
 
             if session.isActive, session.undoExpiresAt != nil {
                 CalibrationUndoBar(session: session)
-                    .padding(.horizontal, 16)
+                    .padding(.horizontal, DSSpacing.md)
                     .padding(.bottom, 110)
                     .transition(.move(edge: .bottom).combined(with: .opacity))
             }
@@ -108,48 +112,94 @@ struct RunningDashboardView: View {
             Text("本次紀錄已保留，下次啟動 App 時可選擇補存或放棄。")
         }
         .checkpointRecoveryPrompt($recoveryDecision)
+        // 置於所有 sheet / alert 之後：sheet 內容（如 RideSavedSheet）才會繼承模式色
+        .dsAccent(.running)
     }
 
     // MARK: - Top bar
 
     private var topBar: some View {
-        HStack {
+        HStack(spacing: DSSpacing.xs) {
             if !session.isActive {
                 Button {
                     currentRoute = .dashboard
                 } label: {
-                    Image(systemName: "chevron.left")
-                        .font(.title3.bold()).foregroundStyle(.white)
-                        .padding(10).background(Color.white.opacity(0.1)).clipShape(Circle())
+                    topBarIcon("chevron.left", color: DSColor.onSurface)
                 }
             }
             Text(session.isPaused ? "跑步（已暫停）" : "跑步")
-                .font(.headline)
-                .foregroundStyle(session.isPaused ? .yellow : .white)
+                .font(DSFont.headline)
+                .foregroundStyle(session.isPaused ? DSColor.warning : DSColor.onSurface)
             Spacer()
             Button { showHRPicker = true } label: {
-                Image(systemName: "heart.fill")
-                    .font(.title3.bold())
-                    .foregroundStyle(locationManager.heartRateSource == .none ? .gray : .red)
-                    .padding(10).background(Color.white.opacity(0.1)).clipShape(Circle())
+                // 心率圖示：已連線用 danger 紅（心率語意色相），未連線為次要色
+                topBarIcon("heart.fill",
+                           color: locationManager.heartRateSource == .none ? DSColor.secondaryText : DSColor.danger)
             }
             Button { session.isMuted.toggle() } label: {
-                Image(systemName: session.isMuted ? "speaker.slash.fill" : "speaker.wave.2.fill")
-                    .font(.title3.bold())
-                    .foregroundStyle(session.isMuted ? .gray : .white)
-                    .padding(10).background(Color.white.opacity(0.1)).clipShape(Circle())
+                topBarIcon(session.isMuted ? "speaker.slash.fill" : "speaker.wave.2.fill",
+                           color: session.isMuted ? DSColor.secondaryText : DSColor.onSurface)
             }
         }
-        .padding(.horizontal, 16)
-        .padding(.top, 8)
-        .padding(.bottom, 4)
+        .padding(.horizontal, DSSpacing.md)
+        .padding(.top, DSSpacing.xs)
+        .padding(.bottom, DSSpacing.xxs)
+    }
+
+    /// 頂列圓形圖示按鈕（44pt 觸控目標、surfaceMuted 底）
+    private func topBarIcon(_ systemName: String, color: Color) -> some View {
+        Image(systemName: systemName)
+            .font(.title3.bold())
+            .foregroundStyle(color)
+            .frame(width: DSSize.minTouchTarget, height: DSSize.minTouchTarget)
+            .background(Circle().fill(DSColor.surfaceMuted))
+            .contentShape(Circle())
+    }
+
+    /// 狀態橫幅底色：比照 DSTag 疊色透明度（淺色 7% / 深色 15%），確保文字對比
+    private func statusFill(_ color: Color) -> Color {
+        color.opacity(colorScheme == .dark ? DSTag.darkFillOpacity : DSTag.lightFillOpacity)
+    }
+
+    /// 狀態底：先填 surface 再疊 statusFill（疊色對比僅在 surface 上驗證，不可直接疊 background）
+    private func statusBackground(_ color: Color, radius: CGFloat = DSRadius.sm) -> some View {
+        let shape = RoundedRectangle(cornerRadius: radius, style: .continuous)
+        return ZStack {
+            shape.fill(DSColor.surface)
+            shape.fill(statusFill(color))
+        }
+    }
+
+    /// 卡片內「標籤 — 值」列
+    private func infoRow(_ title: String, value: String, valueColor: Color = DSColor.onSurface) -> some View {
+        HStack {
+            Text(title).foregroundStyle(DSColor.secondaryText)
+            Spacer()
+            Text(value).foregroundStyle(valueColor).monospacedDigit()
+        }
+    }
+
+    /// 卡片標題（模式色小標）
+    private func cardTitle(_ title: String, systemImage: String) -> some View {
+        Label(title, systemImage: systemImage)
+            .font(DSFont.label).foregroundStyle(accent.color)
+    }
+
+    /// 卡片內文字連結按鈕（模式色、44pt 觸控高度）
+    private func linkButton(_ title: String, action: @escaping () -> Void) -> some View {
+        Button(action: action) {
+            Text(title)
+                .font(DSFont.label).foregroundStyle(accent.color)
+                .frame(minHeight: DSSize.minTouchTarget)
+                .contentShape(Rectangle())
+        }
     }
 
     // MARK: - Standby
 
     private var standbyContent: some View {
         ScrollView {
-            VStack(spacing: 16) {
+            VStack(spacing: DSSpacing.md) {
                 if let plan = workoutPlan {
                     WorkoutPlanStandbyCard(plan: plan, dashboardMode: .running) {
                         // 只在待機（無進行中場次）可移除
@@ -157,9 +207,8 @@ struct RunningDashboardView: View {
                     }
                 }
 
-                VStack(alignment: .leading, spacing: 10) {
-                    Label("補給計畫", systemImage: "drop.fill")
-                        .font(.caption.bold()).foregroundStyle(.orange)
+                VStack(alignment: .leading, spacing: DSSpacing.sm) {
+                    cardTitle("補給計畫", systemImage: "drop.fill")
                     Picker("補給計畫", selection: $sportSettings.running.selectedFuelingPlanID) {
                         Text("不使用補給計畫").tag(UUID?.none)
                         ForEach(fuelingStore.plans) { plan in
@@ -167,78 +216,56 @@ struct RunningDashboardView: View {
                         }
                     }
                     .pickerStyle(.menu)
-                    .tint(.white)
+                    .tint(DSColor.onSurface)
 
                     if let plan = selectedPlan {
                         ForEach(plan.sortedStations) { station in
                             AidStationRow(station: station)
                         }
                         if plan.stations.isEmpty {
-                            Text("此計畫尚未設定水站").font(.caption).foregroundStyle(.gray)
+                            Text("此計畫尚未設定水站").font(DSFont.caption).foregroundStyle(DSColor.secondaryText)
                         }
                         Text("預告距離 \(plan.preAlertMeters) m · 水站公里數請依大會公告核對")
-                            .font(.caption2).foregroundStyle(.gray)
+                            .font(DSFont.caption).foregroundStyle(DSColor.tertiaryText)
                     } else if fuelingStore.plans.isEmpty {
-                        Button("前往建立補給計畫") { currentRoute = .fuelingPlans }
-                            .font(.caption.bold()).foregroundStyle(.orange)
+                        linkButton("前往建立補給計畫") { currentRoute = .fuelingPlans }
                     }
                 }
-                .padding()
                 .frame(maxWidth: .infinity, alignment: .leading)
-                .background(RoundedRectangle(cornerRadius: 16).fill(Color(white: 0.1)))
+                .bonkCard()
 
                 standbyFinishTargetCard
 
-                VStack(alignment: .leading, spacing: 8) {
-                    Label("感測器與警報", systemImage: "sensor.fill")
-                        .font(.caption.bold()).foregroundStyle(.orange)
-                    HStack {
-                        Text("心率來源").foregroundStyle(.gray)
-                        Spacer()
-                        Text(heartRateSourceLabel).foregroundStyle(.white)
-                    }
-                    HStack {
-                        Text("高心率門檻").foregroundStyle(.gray)
-                        Spacer()
-                        Text("\(sportSettings.running.highHRThresholdBpm) bpm").foregroundStyle(.red)
-                    }
-                    HStack {
-                        Text("每公里報時").foregroundStyle(.gray)
-                        Spacer()
-                        Text(sportSettings.running.kmSplitAnnouncementEnabled ? "開" : "關").foregroundStyle(.white)
-                    }
+                VStack(alignment: .leading, spacing: DSSpacing.xs) {
+                    cardTitle("感測器與警報", systemImage: "sensor.fill")
+                    infoRow("心率來源", value: heartRateSourceLabel)
+                    infoRow("高心率門檻", value: "\(sportSettings.running.highHRThresholdBpm) bpm",
+                            valueColor: DSColor.danger)
+                    infoRow("每公里報時", value: sportSettings.running.kmSplitAnnouncementEnabled ? "開" : "關")
                     if sportSettings.running.routeCorrectionEnabled {
                         // 與 startRun() 傳給控制器的同一份計畫判斷：無路線時本場主距離走 GPS
                         let hasRoute = selectedPlan?.hasUsableGPXRoute ?? false
-                        HStack {
-                            Text("路線校正").foregroundStyle(.gray)
-                            Spacer()
-                            Text(hasRoute ? "開（計畫含 GPX 路線）" : "開，但計畫無 GPX 路線")
-                                .foregroundStyle(hasRoute ? Color.green : Color.yellow)
-                        }
+                        infoRow("路線校正",
+                                value: hasRoute ? "開（計畫含 GPX 路線）" : "開，但計畫無 GPX 路線",
+                                valueColor: hasRoute ? DSColor.success : DSColor.warning)
                         if !hasRoute {
                             Text("本場將以 GPS 計算距離；請選用已匯入 GPX 路線的補給計畫")
-                                .font(.caption2).foregroundStyle(.yellow)
+                                .font(DSFont.caption).foregroundStyle(DSColor.warning)
                         }
                     }
-                    Button("調整跑步設定") { currentRoute = .settings }
-                        .font(.caption.bold()).foregroundStyle(.orange)
+                    linkButton("調整跑步設定") { currentRoute = .settings }
                 }
-                .font(.subheadline)
-                .padding()
+                .font(DSFont.bodySmall)
                 .frame(maxWidth: .infinity, alignment: .leading)
-                .background(RoundedRectangle(cornerRadius: 16).fill(Color(white: 0.1)))
+                .bonkCard()
 
                 Button(action: startRun) {
                     Label("開始跑步", systemImage: "play.fill")
-                        .font(.title3.bold()).foregroundStyle(.black)
-                        .frame(maxWidth: .infinity)
-                        .padding(.vertical, 16)
-                        .background(Capsule().fill(Color.orange))
                 }
-                .padding(.top, 8)
+                .buttonStyle(PrimaryPillButtonStyle(mode: .running))
+                .padding(.top, DSSpacing.xs)
             }
-            .padding()
+            .padding(DSSpacing.md)
         }
     }
 
@@ -246,28 +273,18 @@ struct RunningDashboardView: View {
     private var standbyFinishTargetCard: some View {
         let target = FinishTimeTarget.resolve(planOfficialDistanceMeters: selectedPlan?.officialDistanceMeters,
                                               preferences: sportSettings.running)
-        return VStack(alignment: .leading, spacing: 8) {
-            Label("完賽目標", systemImage: "flag.checkered")
-                .font(.caption.bold()).foregroundStyle(.orange)
-            HStack {
-                Text("目標時間").foregroundStyle(.gray)
-                Spacer()
-                Text(RunFormat.hms(target.timeSec)).foregroundStyle(.white).monospacedDigit()
-            }
-            HStack {
-                Text("目標距離").foregroundStyle(.gray)
-                Spacer()
-                Text("\(RunFormat.km(target.distanceMeters)) km").foregroundStyle(.cyan).monospacedDigit()
-            }
+        return VStack(alignment: .leading, spacing: DSSpacing.xs) {
+            cardTitle("完賽目標", systemImage: "flag.checkered")
+            infoRow("目標時間", value: RunFormat.hms(target.timeSec))
+            infoRow("目標距離", value: "\(RunFormat.km(target.distanceMeters)) km")
             Text(target.distanceSource == .fuelingPlan
                  ? "距離來自補給計畫公告距離（覆蓋設定值）"
                  : "距離來自跑步設定（選用有公告距離的補給計畫時以計畫為準）")
-                .font(.caption2).foregroundStyle(.gray)
+                .font(DSFont.caption).foregroundStyle(DSColor.tertiaryText)
         }
-        .font(.subheadline)
-        .padding()
+        .font(DSFont.bodySmall)
         .frame(maxWidth: .infinity, alignment: .leading)
-        .background(RoundedRectangle(cornerRadius: 16).fill(Color(white: 0.1)))
+        .bonkCard()
     }
 
     private var heartRateSourceLabel: String {
@@ -282,18 +299,24 @@ struct RunningDashboardView: View {
 
     private var activeContent: some View {
         ScrollView {
-            VStack(spacing: 12) {
+            VStack(spacing: DSSpacing.sm) {
                 if session.gpsGapNoticePending {
                     HStack {
                         Label(DistancePipeline.gpsGapNoticeText, systemImage: "location.slash.fill")
-                            .font(.caption.bold()).foregroundStyle(.black)
+                            .font(DSFont.label).foregroundStyle(DSColor.warning)
+                            .padding(.vertical, DSSpacing.xs)
                         Spacer()
                         Button { session.acknowledgeGpsGapNotice() } label: {
-                            Image(systemName: "xmark").foregroundStyle(.black)
+                            Image(systemName: "xmark")
+                                .foregroundStyle(DSColor.warning)
+                                .frame(width: DSSize.minTouchTarget, height: DSSize.minTouchTarget)
+                                .contentShape(Rectangle())
                         }
                     }
-                    .padding(10)
-                    .background(RoundedRectangle(cornerRadius: 10).fill(Color.yellow))
+                    .padding(.leading, DSSpacing.sm)
+                    .background(statusBackground(DSColor.warning))
+                    .overlay(RoundedRectangle(cornerRadius: DSRadius.sm, style: .continuous)
+                        .strokeBorder(DSColor.warning, lineWidth: 1))
                 }
 
                 routeCorrectionBanner
@@ -306,62 +329,51 @@ struct RunningDashboardView: View {
                 }
 
                 // 計時
-                HStack {
-                    VStack(alignment: .leading, spacing: 2) {
-                        Text("移動時間").font(.caption2).foregroundStyle(.gray)
-                        Text(RunFormat.duration(session.movingDurationSec))
-                            .font(.system(size: 34, weight: .bold, design: .rounded))
-                            .foregroundStyle(.white).monospacedDigit()
-                    }
-                    Spacer()
-                    VStack(alignment: .trailing, spacing: 2) {
-                        Text("總經過").font(.caption2).foregroundStyle(.gray)
-                        Text(RunFormat.duration(session.elapsedDurationSec))
-                            .font(.system(size: 18, weight: .semibold, design: .rounded))
-                            .foregroundStyle(.gray).monospacedDigit()
-                    }
+                HStack(alignment: .top, spacing: DSSpacing.sm) {
+                    MetricTile(label: "移動時間",
+                               value: RunFormat.duration(session.movingDurationSec),
+                               size: .compact,
+                               showsBackground: false)
+                    MetricTile(label: "總經過",
+                               value: RunFormat.duration(session.elapsedDurationSec),
+                               accent: DSColor.secondaryText,
+                               size: .compact,
+                               showsBackground: false,
+                               alignment: .trailing)
                 }
+                .bonkCard()
 
-                // 配速
-                HStack(alignment: .bottom) {
-                    VStack(alignment: .leading, spacing: 0) {
-                        Text("即時配速").font(.caption).foregroundStyle(.gray)
-                        HStack(alignment: .lastTextBaseline, spacing: 4) {
-                            Text(RunFormat.pace(session.currentPaceSecPerKm))
-                                .font(.system(size: 72, weight: .bold, design: .rounded))
-                                .foregroundStyle(.orange).monospacedDigit()
-                                .minimumScaleFactor(0.6).lineLimit(1)
-                            Text("/km").font(.title3).foregroundStyle(.gray)
-                        }
-                    }
-                    Spacer()
-                    VStack(alignment: .trailing, spacing: 0) {
-                        Text("平均配速").font(.caption).foregroundStyle(.gray)
-                        Text(RunFormat.pace(session.averagePaceSecPerKm))
-                            .font(.system(size: 34, weight: .semibold, design: .rounded))
-                            .foregroundStyle(.white).monospacedDigit()
-                    }
+                // 配速（hero：模式色，滿寬；平均配速置於下方）
+                VStack(alignment: .leading, spacing: DSSpacing.sm) {
+                    MetricTile(label: "即時配速",
+                               value: RunFormat.pace(session.currentPaceSecPerKm),
+                               unit: "/km",
+                               accent: accent.color,
+                               size: .hero,
+                               showsBackground: false)
+                    DSDivider()
+                    MetricTile(label: "平均配速",
+                               value: RunFormat.pace(session.averagePaceSecPerKm),
+                               size: .compact,
+                               showsBackground: false)
                 }
+                .bonkCard(radius: DSRadius.lg)
 
                 // 距離 + 心率
-                HStack(spacing: 12) {
-                    VStack(alignment: .leading, spacing: 2) {
-                        Text(session.routeCorrectionStatus == .locked ? "距離（路線校正）" : "距離（校正後）")
-                            .font(.caption2).foregroundStyle(.gray)
-                        HStack(alignment: .lastTextBaseline, spacing: 4) {
-                            Text(RunFormat.km(session.effectiveDistanceMeters))
-                                .font(.system(size: 44, weight: .bold, design: .rounded))
-                                .foregroundStyle(.cyan).monospacedDigit()
-                                .minimumScaleFactor(0.6).lineLimit(1)
-                            Text("km").foregroundStyle(.gray)
-                        }
-                    }
-                    .frame(maxWidth: .infinity, alignment: .leading)
+                HStack(spacing: DSSpacing.sm) {
+                    MetricTile(label: session.routeCorrectionStatus == .locked ? "距離（路線校正）" : "距離（校正後）",
+                               value: RunFormat.km(session.effectiveDistanceMeters),
+                               unit: "km",
+                               size: .large,
+                               showsBackground: false)
+                        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+                        .bonkCard()
 
                     heartRateCell
-                        .frame(maxWidth: .infinity)
+                        .frame(maxWidth: .infinity, maxHeight: .infinity)
                         .onTapGesture { showHRPicker = true }
                 }
+                .fixedSize(horizontal: false, vertical: true)
 
                 finishEstimateCard
 
@@ -370,11 +382,11 @@ struct RunningDashboardView: View {
                 calibrationButtons
 
                 controlButtons
-                    .padding(.top, 4)
+                    .padding(.top, DSSpacing.xxs)
 
                 Spacer(minLength: 120)
             }
-            .padding(.horizontal, 16)
+            .padding(.horizontal, DSSpacing.md)
         }
     }
 
@@ -382,27 +394,27 @@ struct RunningDashboardView: View {
     @ViewBuilder
     private var routeCorrectionBanner: some View {
         if let info = routeCorrectionBannerInfo {
-            HStack(spacing: 6) {
+            HStack(spacing: DSSpacing.xxs) {
                 Image(systemName: info.icon)
                 Text(info.text).lineLimit(2)
                 Spacer(minLength: 0)
             }
-            .font(.caption.bold())
+            .font(DSFont.label)
             .foregroundStyle(info.color)
-            .padding(.horizontal, 10)
-            .padding(.vertical, 6)
-            .background(RoundedRectangle(cornerRadius: 10).fill(info.color.opacity(0.15)))
+            .padding(.horizontal, DSSpacing.sm)
+            .padding(.vertical, DSSpacing.xs)
+            .background(statusBackground(info.color))
         }
     }
 
     private var routeCorrectionBannerInfo: (text: String, icon: String, color: Color)? {
         switch session.routeCorrectionStatus {
         case .off:                return nil
-        case .locked:             return ("路線校正中", "map.fill", Color.green)
-        case .searching:          return ("搜尋路線中，目前以 GPS 計算", "location.magnifyingglass", Color.gray)
-        case .fallback:           return ("已偏離路線，距離改用 GPS", "exclamationmark.triangle.fill", Color.yellow)
+        case .locked:             return ("路線校正中", "map.fill", DSColor.success)
+        case .searching:          return ("搜尋路線中，目前以 GPS 計算", "location.magnifyingglass", DSColor.secondaryText)
+        case .fallback:           return ("已偏離路線，距離改用 GPS", "exclamationmark.triangle.fill", DSColor.warning)
         case .unavailableNoRoute: return ("路線校正已開啟但計畫無 GPX 路線，本場以 GPS 計算",
-                                          "exclamationmark.triangle.fill", Color.yellow)
+                                          "exclamationmark.triangle.fill", DSColor.warning)
         }
     }
 
@@ -410,137 +422,166 @@ struct RunningDashboardView: View {
         // 與警報同一判斷：斷線後殘留的舊值顯示為 "--"（控制器每秒 Published 更新會帶動重算）
         let bpm = locationManager.validHeartRate() ?? 0
         let over = bpm > session.highHRThresholdBpm
-        return VStack(spacing: 2) {
-            HStack(spacing: 4) {
-                Text("心率").font(.caption2).foregroundStyle(.gray)
+        let valueColor: Color = bpm > 0
+            ? (over ? DSColor.danger : DSColor.heartRateZone(HRZone.zone(for: bpm)))
+            : DSColor.tertiaryText
+        let shape = RoundedRectangle(cornerRadius: DSRadius.md, style: .continuous)
+        return VStack(spacing: DSSpacing.xxs) {
+            HStack(spacing: DSSpacing.xxs) {
+                Text("心率").font(DSFont.label).foregroundStyle(DSColor.secondaryText)
                 if session.cadenceLockSuspected {
                     Image(systemName: "exclamationmark.triangle.fill")
-                        .font(.caption2).foregroundStyle(.yellow)
+                        .font(DSFont.caption).foregroundStyle(DSColor.warning)
                 }
             }
-            HStack(alignment: .lastTextBaseline, spacing: 3) {
+            HStack(alignment: .firstTextBaseline, spacing: DSSpacing.xxs) {
                 Text(bpm > 0 ? "\(bpm)" : "--")
-                    .font(.system(size: 44, weight: .bold, design: .rounded))
-                    .foregroundStyle(bpm > 0 ? (over ? .red : HRZone.zone(for: bpm).color) : .gray)
-                    .monospacedDigit()
-                Text("bpm").font(.caption2).foregroundStyle(.gray)
+                    .font(DSFont.display)
+                    .foregroundStyle(valueColor)
+                    .lineLimit(1)
+                    .minimumScaleFactor(0.5)
+                Text("bpm").font(DSFont.unit).foregroundStyle(DSColor.secondaryText).fixedSize()
             }
-            if session.cadenceLockSuspected {
-                Text("疑似步頻鎖定，請檢查心率帶配戴")
-                    .font(.system(size: 9)).foregroundStyle(.yellow)
-            } else {
-                Text("門檻 \(session.highHRThresholdBpm)")
-                    .font(.system(size: 9)).foregroundStyle(.gray)
+            Group {
+                if session.cadenceLockSuspected {
+                    Text("疑似步頻鎖定，請檢查心率帶配戴")
+                        .foregroundStyle(DSColor.warning)
+                } else {
+                    Text("門檻 \(session.highHRThresholdBpm)")
+                        .foregroundStyle(DSColor.secondaryText)
+                }
+            }
+            .font(DSFont.caption)
+            .multilineTextAlignment(.center)
+            .lineLimit(2)
+            .minimumScaleFactor(0.8)
+        }
+        .padding(DSSpacing.sm)
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+        // 持續高心率：surface 底疊危險色淡底 + 危險色外框；平時為一般卡片
+        .background {
+            ZStack {
+                shape.fill(DSColor.surface)
+                if session.isHighHeartRateSustained {
+                    shape.fill(statusFill(DSColor.danger))
+                }
             }
         }
-        .padding(.vertical, 6)
-        .frame(maxWidth: .infinity)
-        .background(RoundedRectangle(cornerRadius: 12)
-            .fill(session.isHighHeartRateSustained ? Color.red.opacity(0.25) : Color(white: 0.1)))
+        .overlay(shape.strokeBorder(session.isHighHeartRateSustained ? DSColor.danger : DSColor.hairline,
+                                    lineWidth: session.isHighHeartRateSustained ? 2 : 1))
     }
 
     /// 預估完賽卡：不可用（含暫停）時顯示「計算中」，不顯示任何推估數字
     private var finishEstimateCard: some View {
         let prediction = session.finishEstimate.prediction
         let deltaColor: Color = {
-            guard let d = prediction?.deltaSec, d.isFinite, abs(d) >= 0.5 else { return .white }
-            return d > 0 ? .red : .green
+            guard let d = prediction?.deltaSec, d.isFinite, abs(d) >= 0.5 else { return DSColor.onSurface }
+            return d > 0 ? DSColor.danger : DSColor.success
         }()
-        return HStack(alignment: .center, spacing: 12) {
-            VStack(alignment: .leading, spacing: 2) {
+        return HStack(alignment: .center, spacing: DSSpacing.sm) {
+            VStack(alignment: .leading, spacing: DSSpacing.xxs) {
                 Text(prediction?.hasReachedTarget == true ? "完賽時間" : "預估完賽")
-                    .font(.caption2).foregroundStyle(.gray)
+                    .font(DSFont.label).foregroundStyle(DSColor.secondaryText)
                 Text(prediction.map { RunFormat.hms($0.predictedFinishSec) } ?? "計算中")
-                    .font(.system(size: prediction == nil ? 24 : 34, weight: .bold, design: .rounded))
-                    .foregroundStyle(prediction == nil ? .gray : .white)
+                    .font(prediction == nil ? DSFont.titleSmall : DSFont.displayScaled)
+                    .foregroundStyle(prediction == nil ? DSColor.tertiaryText : DSColor.onSurface)
                     .monospacedDigit()
                     .minimumScaleFactor(0.6).lineLimit(1)
             }
             Spacer()
-            VStack(alignment: .trailing, spacing: 4) {
+            VStack(alignment: .trailing, spacing: DSSpacing.xxs) {
                 Text(prediction.map { FinishTimeEstimator.deltaDescription($0.deltaSec) } ?? "--")
-                    .font(.subheadline.bold())
-                    .foregroundStyle(prediction == nil ? .gray : deltaColor)
+                    .font(DSFont.headline)
+                    .foregroundStyle(prediction == nil ? DSColor.tertiaryText : deltaColor)
                     .monospacedDigit()
                 if let target = session.finishTarget {
                     Text("目標 \(RunFormat.hms(target.timeSec)) · \(RunFormat.km(target.distanceMeters)) km")
-                        .font(.caption2).foregroundStyle(.gray)
+                        .font(DSFont.caption).foregroundStyle(DSColor.secondaryText)
                         .monospacedDigit()
                 }
             }
         }
-        .padding(12)
         .frame(maxWidth: .infinity)
-        .background(RoundedRectangle(cornerRadius: 12).fill(Color(white: 0.1)))
+        .bonkCard()
     }
 
     @ViewBuilder
     private var nextStationBar: some View {
         if let next = session.nextStation {
+            // 進站 = success；預告 = 模式色；其餘 = 一般邊框
             let highlight: Color = {
                 switch next.status {
-                case .arriving:   return .green
-                case .preAlerted: return .orange
-                default:          return Color(white: 0.3)
+                case .arriving:   return DSColor.success
+                case .preAlerted: return accent.color
+                default:          return DSColor.border
                 }
             }()
-            HStack(spacing: 12) {
-                VStack(alignment: .leading, spacing: 4) {
+            let shape = RoundedRectangle(cornerRadius: DSRadius.md, style: .continuous)
+            HStack(spacing: DSSpacing.sm) {
+                VStack(alignment: .leading, spacing: DSSpacing.xxs) {
                     Text(next.status == .arriving ? "即將進站" : "下一水站")
-                        .font(.caption2.bold()).foregroundStyle(highlight)
-                    Text(next.station.name).font(.subheadline.bold()).foregroundStyle(.white)
+                        .font(DSFont.label)
+                        .foregroundStyle(next.status == .pending ? DSColor.secondaryText : highlight)
+                    Text(next.station.name).font(DSFont.headline).foregroundStyle(DSColor.onSurface)
                     FuelingActionIcons(actions: next.station.actions, size: 18)
                 }
                 Spacer()
-                VStack(alignment: .trailing, spacing: 2) {
-                    HStack(alignment: .lastTextBaseline, spacing: 2) {
+                VStack(alignment: .trailing, spacing: DSSpacing.xxs) {
+                    HStack(alignment: .firstTextBaseline, spacing: DSSpacing.xxs) {
                         Text("\(Int(max(0, next.remainMeters).rounded()))")
-                            .font(.system(size: 36, weight: .bold, design: .rounded))
-                            .foregroundStyle(next.status == .pending ? .white : highlight)
-                            .monospacedDigit()
-                        Text("m").foregroundStyle(.gray)
+                            .font(DSFont.display)
+                            .foregroundStyle(next.status == .pending ? DSColor.onSurface : highlight)
+                            .lineLimit(1)
+                            .minimumScaleFactor(0.5)
+                        Text("m").font(DSFont.unit).foregroundStyle(DSColor.secondaryText)
                     }
                     Text(next.etaSec.map { "約 \(RunFormat.duration($0)) 後抵達" } ?? "預估時間 --")
-                        .font(.caption2).foregroundStyle(.gray)
+                        .font(DSFont.caption).foregroundStyle(DSColor.secondaryText)
                 }
             }
-            .padding(12)
-            .background(RoundedRectangle(cornerRadius: 12).fill(Color(white: 0.1)))
-            .overlay(RoundedRectangle(cornerRadius: 12).stroke(highlight, lineWidth: 2))
+            .padding(DSSpacing.md)
+            .background(shape.fill(DSColor.surface))
+            .overlay(shape.strokeBorder(highlight, lineWidth: 2))
         } else if session.fuelingPlan != nil {
             Text("所有水站已通過")
-                .font(.caption).foregroundStyle(.gray)
+                .font(DSFont.caption).foregroundStyle(DSColor.secondaryText)
                 .frame(maxWidth: .infinity)
-                .padding(12)
-                .background(RoundedRectangle(cornerRadius: 12).fill(Color(white: 0.1)))
+                .bonkCard(padding: DSSpacing.sm)
         } else {
             Text("未使用補給計畫")
-                .font(.caption).foregroundStyle(.gray)
+                .font(DSFont.caption).foregroundStyle(DSColor.secondaryText)
                 .frame(maxWidth: .infinity)
-                .padding(12)
-                .background(RoundedRectangle(cornerRadius: 12).fill(Color(white: 0.1)))
+                .bonkCard(padding: DSSpacing.sm)
         }
     }
+
+    /// 里程牌校正按鈕最小高度（原固定 58pt，改為下限）
+    private static let calibrationButtonMinHeight: CGFloat = 58
 
     @ViewBuilder
     private var calibrationButtons: some View {
         if let t = session.calibrationTargets {
-            VStack(alignment: .leading, spacing: 6) {
-                Text("經過里程牌時對齊").font(.caption2).foregroundStyle(.gray)
-                HStack(spacing: 8) {
+            VStack(alignment: .leading, spacing: DSSpacing.xs) {
+                Text("經過里程牌時對齊").font(DSFont.label).foregroundStyle(DSColor.secondaryText)
+                HStack(spacing: DSSpacing.xs) {
                     calibrationButton(km: t.nearestKm, delta: t.nearestDeltaMeters, primary: true)
                     if let otherKm = t.otherKm, let otherDelta = t.otherDeltaMeters {
                         calibrationButton(km: otherKm, delta: otherDelta, primary: false)
                     }
                     Button { showCustomKm = true } label: {
                         Text("自訂 km")
-                            .font(.subheadline.bold()).foregroundStyle(.white)
-                            .frame(maxHeight: .infinity)
-                            .padding(.horizontal, 12)
-                            .background(RoundedRectangle(cornerRadius: 12).fill(Color(white: 0.18)))
+                            .font(DSFont.headline).foregroundStyle(DSColor.onSurface)
+                            .lineLimit(1)
+                            .minimumScaleFactor(0.7)
+                            .padding(.vertical, DSSpacing.xs)
+                            .frame(minHeight: Self.calibrationButtonMinHeight, maxHeight: .infinity)
+                            .padding(.horizontal, DSSpacing.sm)
+                            .background(RoundedRectangle(cornerRadius: DSRadius.sm, style: .continuous)
+                                .fill(DSColor.surfaceMuted))
                     }
                 }
-                .frame(height: 58)
+                // 各按鈕最小 58pt；大字級時依內容撐高（fixedSize 讓同列按鈕等高），避免固定高度裁切
+                .fixedSize(horizontal: false, vertical: true)
             }
         }
     }
@@ -553,33 +594,37 @@ struct RunningDashboardView: View {
                                       reference: reference)
             handleCalibrationResult(r, entry: .quickButton, targetKm: km, reference: reference)
         } label: {
-            VStack(spacing: 2) {
-                Text("對齊 \(km) km").font(primary ? .headline : .subheadline.bold())
-                Text(RunFormat.signedMeters(delta)).font(.caption.monospacedDigit())
+            VStack(spacing: DSSpacing.xxs / 2) {
+                Text("對齊 \(km) km").font(primary ? DSFont.headline : DSFont.bodySmall.weight(.semibold))
+                    .lineLimit(1)
+                    .minimumScaleFactor(0.7)
+                Text(RunFormat.signedMeters(delta)).font(DSFont.caption.monospacedDigit())
+                    .lineLimit(1)
+                    .minimumScaleFactor(0.7)
             }
-            .foregroundStyle(primary ? Color.black : Color.white)
-            .frame(maxWidth: .infinity, maxHeight: .infinity)
-            .background(RoundedRectangle(cornerRadius: 12).fill(primary ? Color.cyan : Color(white: 0.18)))
+            .foregroundStyle(primary ? accent.onColor : DSColor.onSurface)
+            .padding(.vertical, DSSpacing.xs)
+            .padding(.horizontal, DSSpacing.xxs)
+            .frame(maxWidth: .infinity, minHeight: Self.calibrationButtonMinHeight, maxHeight: .infinity)
+            .background(RoundedRectangle(cornerRadius: DSRadius.sm, style: .continuous)
+                .fill(primary ? accent.color : DSColor.surfaceMuted))
         }
     }
 
+    /// 暫停 / 繼續為本畫面唯一主按鈕（模式色）；結束為危險色外框次按鈕（另有確認對話框）
     private var controlButtons: some View {
-        HStack(spacing: 12) {
+        HStack(spacing: DSSpacing.sm) {
             Button {
                 session.isPaused ? locationManager.resumeRunAfterPause() : locationManager.pauseRun()
             } label: {
                 Label(session.isPaused ? "繼續" : "暫停",
                       systemImage: session.isPaused ? "play.fill" : "pause.fill")
-                    .font(.headline).foregroundStyle(.black)
-                    .frame(maxWidth: .infinity).padding(.vertical, 14)
-                    .background(Capsule().fill(session.isPaused ? Color.green : Color.yellow))
             }
+            .buttonStyle(PrimaryPillButtonStyle(mode: .running))
             Button { showEndDialog = true } label: {
                 Label("結束", systemImage: "stop.fill")
-                    .font(.headline).foregroundStyle(.white)
-                    .frame(maxWidth: .infinity).padding(.vertical, 14)
-                    .background(Capsule().fill(Color.red))
             }
+            .buttonStyle(SecondaryPillButtonStyle(tint: DSColor.danger))
         }
     }
 
@@ -651,25 +696,28 @@ struct CalibrationUndoBar: View {
     var body: some View {
         TimelineView(.periodic(from: .now, by: 0.5)) { context in
             let remain = session.undoRemainingSec(now: context.date)
-            HStack {
-                Image(systemName: "arrow.uturn.backward.circle.fill").foregroundStyle(.cyan)
-                Text("已校正距離").font(.subheadline).foregroundStyle(.white)
+            HStack(spacing: DSSpacing.xs) {
+                Image(systemName: "arrow.uturn.backward.circle.fill").foregroundStyle(accent.color)
+                Text("已校正距離").font(DSFont.bodySmall).foregroundStyle(DSColor.onSurface)
                 Spacer()
                 Button {
                     session.undoCalibration(now: Date())
                 } label: {
                     Text("復原校正（\(Int(ceil(remain)))）")
-                        .font(.subheadline.bold()).foregroundStyle(.black)
-                        .padding(.horizontal, 14).padding(.vertical, 8)
-                        .background(Capsule().fill(Color.cyan))
+                        .monospacedDigit()
                 }
+                .buttonStyle(PrimaryPillButtonStyle(mode: .running,
+                                                    fullWidth: false,
+                                                    height: DSSize.pillButtonHeightCompact))
                 .disabled(remain <= 0)
             }
-            .padding(12)
-            .background(RoundedRectangle(cornerRadius: 14).fill(Color(white: 0.15)))
-            .shadow(color: .black.opacity(0.5), radius: 8, y: 4)
+            // 浮動控制層：以 surfaceElevated + hairline 區分層級，不用重陰影
+            .bonkCard(padding: DSSpacing.sm, radius: DSRadius.lg, level: .elevated)
         }
     }
+
+    /// 校正復原列只出現在跑步畫面，accent 固定為跑步模式色
+    private var accent: DSAccent { SportMode.running.accent }
 }
 
 // MARK: - Custom Km Sheet
@@ -704,13 +752,14 @@ struct CustomKmCalibrationSheet: View {
                     HStack {
                         Text("目前距離")
                         Spacer()
-                        Text("\(RunFormat.km(session.effectiveDistanceMeters)) km").foregroundStyle(.cyan)
+                        Text("\(RunFormat.km(session.effectiveDistanceMeters)) km")
+                            .foregroundStyle(DSColor.onSurface).monospacedDigit()
                     }
                     Stepper(value: $targetKm, in: 1...DistanceCalibrator.maxTargetKm) {
                         HStack {
                             Text("對齊里程牌")
                             Spacer()
-                            Text("\(targetKm) km").foregroundStyle(.orange).monospacedDigit()
+                            Text("\(targetKm) km").foregroundStyle(SportMode.running.accentColor).monospacedDigit()
                         }
                     }
                     if let p = preview {
@@ -718,7 +767,7 @@ struct CustomKmCalibrationSheet: View {
                             Text("修正量")
                             Spacer()
                             Text(RunFormat.signedMeters(p.delta))
-                                .foregroundStyle(p.risk == .normal ? .white : .red)
+                                .foregroundStyle(p.risk == .normal ? DSColor.onSurface : DSColor.danger)
                                 .monospacedDigit()
                         }
                     }
@@ -757,6 +806,7 @@ struct CustomKmCalibrationSheet: View {
                     .disabled(!canApply)
                 }
             }
+            .tint(SportMode.running.accentColor)
             .onAppear {
                 let now = Date()
                 reference = session.calibrationReference(now: now)
