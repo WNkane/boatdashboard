@@ -527,13 +527,18 @@ final class GroupRideTests: XCTestCase {
         XCTAssertTrue(obj["checked_in_by_device_id"] is NSNull)
     }
 
-    func test_signupCancelPayload_json_cancelledAndCheckedInNulls() throws {
-        let obj = try jsonObject(try JSONEncoder().encode(RideSignupCancelPayload(updatedAt: now)))
+    func test_signupCancelPayload_json_upsertCancelledAndCheckedInNulls() throws {
+        let p = RideSignupCancelPayload(rideId: "R1", deviceId: "DEV-ME", nickname: "阿明", updatedAt: now)
+        let obj = try jsonObject(try JSONEncoder().encode(p))
+        XCTAssertEqual(obj["ride_id"] as? String, "R1")
+        XCTAssertEqual(obj["device_id"] as? String, "DEV-ME")
+        XCTAssertEqual(obj["nickname"] as? String, "阿明", "upsert insert 路徑（無既有列）需要 nickname")
         XCTAssertEqual(obj["status"] as? String, "cancelled")
         XCTAssertTrue(obj["checked_in_at"] is NSNull)
         XCTAssertTrue(obj["checked_in_by_device_id"] is NSNull)
         XCTAssertEqual(obj["updated_at"] as? String, TeamDateCoding.format(now))
-        XCTAssertEqual(Set(obj.keys), ["status", "checked_in_at", "checked_in_by_device_id", "updated_at"])
+        XCTAssertEqual(Set(obj.keys), ["ride_id", "device_id", "nickname", "status",
+                                       "checked_in_at", "checked_in_by_device_id", "updated_at"])
     }
 
     // MARK: - JSON fixture 解碼
@@ -1038,21 +1043,101 @@ final class GroupRideClientTests: XCTestCase {
         XCTAssertTrue(b["checked_in_by_device_id"] is NSNull)
     }
 
-    func test_cancelSignup_patchStatusCancelledAndClearsCheckIn() async throws {
-        TeamStubURLProtocol.reset([.init(status: 200, body: "[\(Self.signupJSON(ride: "R1", device: "DEV-ME", status: "cancelled"))]")])
-        let row = try await makeClient().cancelSignup(rideId: "R1", deviceId: "DEV-ME")
+    func test_cancelSignup_upsertOnConflictCancelledAndClearsCheckIn() async throws {
+        TeamStubURLProtocol.reset([.init(status: 201, body: "[\(Self.signupJSON(ride: "R1", device: "DEV-ME", status: "cancelled"))]")])
+        let row = try await makeClient().cancelSignup(rideId: "R1", deviceId: "DEV-ME", nickname: "阿明")
         XCTAssertEqual(row?.status, .cancelled)
 
+        let r = try XCTUnwrap(TeamStubURLProtocol.requests.first)
+        XCTAssertEqual(r.request.httpMethod, "POST", "與 Android 對齊：取消走 upsert，無既有列也成立")
+        XCTAssertEqual(r.request.url?.path, "/rest/v1/ride_signups")
+        let q = query(r.request)
+        XCTAssertEqual(q["on_conflict"], "ride_id,device_id")
+        XCTAssertNil(q["ride_id"], "upsert 不帶 eq 篩選")
+        let prefer = r.request.value(forHTTPHeaderField: "Prefer") ?? ""
+        XCTAssertTrue(prefer.contains("resolution=merge-duplicates"))
+        XCTAssertTrue(prefer.contains("return=representation"))
+        let b = body(r.body)
+        XCTAssertEqual(b["ride_id"] as? String, "R1")
+        XCTAssertEqual(b["device_id"] as? String, "DEV-ME")
+        XCTAssertEqual(b["status"] as? String, "cancelled")
+        XCTAssertTrue(b["checked_in_at"] is NSNull)
+        XCTAssertTrue(b["checked_in_by_device_id"] is NSNull)
+    }
+
+    // MARK: 點名 / 出發 PATCH
+
+    func test_setCheckin_patchOnlyCheckinFields_withIsNullGuard() async throws {
+        TeamStubURLProtocol.reset([.init(status: 200, body: "[\(Self.signupJSON(ride: "R1", device: "DEV-A"))]")])
+        let now = Date(timeIntervalSince1970: 1_800_000_000)
+        _ = try await makeClient().setCheckin(rideId: "R1", deviceId: "DEV-A",
+                                              payload: .checkIn(by: "DEV-LEADER", now: now))
         let r = try XCTUnwrap(TeamStubURLProtocol.requests.first)
         XCTAssertEqual(r.request.httpMethod, "PATCH")
         XCTAssertEqual(r.request.url?.path, "/rest/v1/ride_signups")
         let q = query(r.request)
         XCTAssertEqual(q["ride_id"], "eq.R1")
-        XCTAssertEqual(q["device_id"], "eq.DEV-ME")
+        XCTAssertEqual(q["device_id"], "eq.DEV-A")
+        XCTAssertEqual(q["status"], "eq.registered")
+        XCTAssertEqual(q["checked_in_at"], "is.null", "已點名者不覆寫（防競態）")
+        XCTAssertTrue((r.request.value(forHTTPHeaderField: "Prefer") ?? "").contains("return=representation"))
         let b = body(r.body)
-        XCTAssertEqual(b["status"] as? String, "cancelled")
+        XCTAssertEqual(Set(b.keys), ["checked_in_at", "checked_in_by_device_id", "updated_at"], "欄位限定，不送 status / nickname")
+        XCTAssertEqual(b["checked_in_at"] as? String, TeamDateCoding.format(now))
+        XCTAssertEqual(b["checked_in_by_device_id"] as? String, "DEV-LEADER")
+    }
+
+    func test_setCheckin_undoSendsNulls_andEmptyResultIsNil() async throws {
+        TeamStubURLProtocol.reset([.init(status: 200, body: "[]")])
+        let row = try await makeClient().setCheckin(rideId: "R1", deviceId: "DEV-A", payload: .undo(now: Date()))
+        XCTAssertNil(row, "條件不成立回傳空列 → nil（呼叫端視為冪等成功）")
+        let r = try XCTUnwrap(TeamStubURLProtocol.requests.first)
+        XCTAssertEqual(query(r.request)["checked_in_at"], "not.is.null")
+        let b = body(r.body)
         XCTAssertTrue(b["checked_in_at"] is NSNull)
         XCTAssertTrue(b["checked_in_by_device_id"] is NSNull)
+    }
+
+    func test_updateRide_departPatchIsFieldLimitedAndGuardedByOpen() async throws {
+        TeamStubURLProtocol.reset([.init(status: 200, body: "[\(Self.rideJSON(id: "R1", code: "ABC234", start: nil))]")])
+        _ = try await makeClient().updateRide(rideId: "R1", patch: .depart(teamCode: "0420"), expectedStatus: .open)
+        let r = try XCTUnwrap(TeamStubURLProtocol.requests.first)
+        XCTAssertEqual(r.request.httpMethod, "PATCH")
+        XCTAssertEqual(r.request.url?.path, "/rest/v1/group_rides")
+        let q = query(r.request)
+        XCTAssertEqual(q["id"], "eq.R1")
+        XCTAssertEqual(q["status"], "eq.open", "已出發不會被重複出發")
+        XCTAssertFalse(q["select"]?.contains("gpx_text") ?? true, "回傳不含 gpx_text")
+        let b = body(r.body)
+        XCTAssertEqual(Set(b.keys), ["status", "tracking_team_code"], "不整列覆寫（gpx_text 等不在 body）")
+        XCTAssertEqual(b["status"] as? String, "departed")
+        XCTAssertEqual(b["tracking_team_code"] as? String, "0420")
+    }
+
+    func test_updateRide_invalidTrackingCodeThrowsWithoutRequest() async {
+        for bad in ["123", "12345", "12a4", "１２３４"] {
+            do {
+                _ = try await makeClient().updateRide(rideId: "R1", patch: .depart(teamCode: bad), expectedStatus: .open)
+                XCTFail("應拋錯：\(bad)")
+            } catch {
+                XCTAssertEqual(error as? TeamSupabaseError, .invalidInput("追蹤車隊碼須為 4 位數字"))
+            }
+        }
+        XCTAssertTrue(TeamStubURLProtocol.requests.isEmpty)
+    }
+
+    func test_createTrackingTeam_postsTeamsWithRidePurposeAndExpiry() async throws {
+        TeamStubURLProtocol.reset([.init(status: 201, body: #"[{"id":"T1","code":"0420"}]"#)])
+        let expires = Date(timeIntervalSince1970: 1_800_043_200)
+        let team = try await makeClient().createTrackingTeam(code: "0420", expiresAt: expires)
+        XCTAssertEqual(team.code, "0420")
+        let r = try XCTUnwrap(TeamStubURLProtocol.requests.first)
+        XCTAssertEqual(r.request.url?.host, "stub.supabase.co", "建在約騎 client 的同一伺服器")
+        XCTAssertEqual(r.request.url?.path, "/rest/v1/teams")
+        let b = body(r.body)
+        XCTAssertEqual(b["code"] as? String, "0420")
+        XCTAssertEqual(b["purpose"] as? String, TeamPurpose.ride)
+        XCTAssertEqual(b["expires_at"] as? String, TeamDateCoding.format(expires))
     }
 
     func test_fetchSignups_registeredOrderedByCreatedAt() async throws {
@@ -1432,15 +1517,56 @@ final class GroupRideControllerTests: XCTestCase {
     @MainActor
     func test_poll_stopsWhenDetailNotShownOrCancelled() async {
         let c = makeController()
-        await c.pollSignups(rideId: "A")
+        await c.pollDetail(rideId: "A")
         XCTAssertTrue(TeamStubURLProtocol.requests.isEmpty, "未顯示詳情頁不輪詢")
 
         c.openDetail(ride(id: "A", leader: "X"))
-        let task = Task { await c.pollSignups(rideId: "A", startImmediately: false) }
+        let task = Task { await c.pollDetail(rideId: "A", startImmediately: false) }
         task.cancel()
         await task.value
         XCTAssertTrue(TeamStubURLProtocol.requests.isEmpty, "task 取消（離開頁面）即停止")
         XCTAssertEqual(GroupRideController.pollInterval, 10)
+    }
+
+    /// 隊友停在詳情頁：輪詢每輪同時重讀團狀態，團長出發後下一輪（≤10 秒）即看到已出發 + 追蹤車隊碼
+    @MainActor
+    func test_poll_refetchesRideStatus_memberSeesDeparted() async throws {
+        let departedJSON = GroupRideClientTests.rideJSON(id: "R1", code: "ABC234", start: "2026-12-27T00:00:00Z", leader: "OTHER")
+            .replacingOccurrences(of: #""status":"open""#, with: #""tracking_team_code":"0420","status":"departed""#)
+        XCTAssertTrue(departedJSON.contains(#""status":"departed""#), "fixture 置換成功")
+        TeamStubURLProtocol.reset([
+            .init(status: 200, body: "[\(departedJSON)]"),
+            .init(status: 200, body: "[\(GroupRideClientTests.signupJSON(ride: "R1", device: "DEV-ME"))]"),
+        ])
+        let c = makeController()
+        let r = ride(id: "R1", leader: "OTHER")
+        c.openDetail(r)
+        XCTAssertEqual(c.detailRide?.status, .open)
+        let poll = Task { await c.pollDetail(rideId: "R1", startImmediately: true) }
+        try await waitUntil { c.hasLoadedSignups }
+        poll.cancel()
+        await poll.value
+        let paths = TeamStubURLProtocol.requests.map { $0.request.url?.path ?? "" }
+        XCTAssertEqual(paths, ["/rest/v1/group_rides", "/rest/v1/ride_signups"], "輪詢一輪 = 團資訊 + 名單")
+        XCTAssertEqual(c.detailRide?.status, .departed)
+        XCTAssertEqual(c.detailRide?.trackingTeamCode, "0420")
+        XCTAssertTrue(c.canJoinTracking(c.detailRide ?? r), "已報名隊友可加入追蹤")
+    }
+
+    /// 團資訊重讀失敗：保留既有 detailRide / 名單，錯誤顯示在 signupsError（不被名單成功洗掉）
+    @MainActor
+    func test_refreshDetail_rideFetchFailureKeepsRideAndRoster() async {
+        TeamStubURLProtocol.reset([
+            .init(status: 500, body: "boom"),
+            .init(status: 200, body: "[\(GroupRideClientTests.signupJSON(ride: "R1", device: "A"))]"),
+        ])
+        let c = makeController()
+        let r = ride(id: "R1", leader: "A")
+        c.openDetail(r)
+        await c.refreshDetail(rideId: "R1")
+        XCTAssertEqual(c.detailRide, r, "失敗不洗掉現有團資訊")
+        XCTAssertEqual(c.signups.count, 1)
+        XCTAssertTrue(c.signupsError?.contains("更新團資訊失敗") == true, c.signupsError ?? "nil")
     }
 
     @MainActor
@@ -1460,7 +1586,7 @@ final class GroupRideControllerTests: XCTestCase {
         XCTAssertNil(c.mySignup, "重載名單只含 registered，自己已不在名單")
         XCTAssertEqual(c.signupAction(for: r), .signUp, "已取消可重新報名")
         XCTAssertTrue(c.rosterRows(for: r).isEmpty)
-        XCTAssertEqual(TeamStubURLProtocol.requests[1].request.httpMethod, "PATCH")
+        XCTAssertEqual(TeamStubURLProtocol.requests[1].request.httpMethod, "POST", "取消走 upsert")
     }
 
     // MARK: 名單世代（晚到輪詢不蓋本機結果）
@@ -2092,24 +2218,16 @@ final class GroupRideInviteTests: XCTestCase {
         XCTAssertEqual(box.pendingLink, .ride(code: "XYZ789"), "清除後新連結照常保存")
     }
 
-    // MARK: 點名提示（不假裝已點名）
+    // MARK: 個人點名 QR
 
-    func test_checkinNotice_neverClaimsCompleted() {
-        let scanned = GroupRidePendingCheckin(code: "ABC234", deviceId: "DEV-OTHER")
-        let leader = GroupRideCheckinNotice.banner(scanned: scanned, isLeader: true, myDeviceId: "DEV-ME")
-        let member = GroupRideCheckinNotice.banner(scanned: scanned, isLeader: false, myDeviceId: "DEV-ME")
-        let selfScan = GroupRideCheckinNotice.banner(scanned: GroupRidePendingCheckin(code: "ABC234", deviceId: "dev-me"),
-                                                     isLeader: true, myDeviceId: "DEV-ME")
-        XCTAssertEqual(leader.tone, .info)
-        XCTAssertEqual(member.tone, .warning)
-        XCTAssertEqual(selfScan.tone, .info)
-        XCTAssertTrue(selfScan.text.contains("自己"))
-        XCTAssertTrue(member.text.contains("團長"))
-        for b in [leader, member, selfScan] {
-            XCTAssertTrue(b.text.contains("尚未"), b.text)
-            XCTAssertFalse(b.text.contains("點名成功"), b.text)
-            XCTAssertFalse(b.text.contains("已點名"), b.text)
-        }
+    func test_personalQR_payloadIsCheckinURLAndRoundTrips() throws {
+        let r = GroupRide(id: "R1", code: "abc234", title: "團", leaderDeviceId: "DEV-L")
+        let payload = try XCTUnwrap(GroupRidePersonalQR.payload(ride: r, deviceId: "DEV-ME"))
+        XCTAssertEqual(payload, "bonkfree://checkin/ABC234/DEV-ME", "團碼轉大寫")
+        XCTAssertEqual(GroupRideLink.parse(payload), .checkin(code: "ABC234", deviceId: "DEV-ME"))
+        XCTAssertNil(GroupRidePersonalQR.payload(ride: r, deviceId: "bad id"), "非法 device_id 不產生")
+        XCTAssertNil(GroupRidePersonalQR.payload(ride: GroupRide(id: "R1", code: "ABC123", title: "", leaderDeviceId: ""),
+                                                 deviceId: "DEV-ME"))
     }
 
     // MARK: 控制器（pending 消費 / 詳情頁提示）
@@ -2138,45 +2256,23 @@ final class GroupRideInviteTests: XCTestCase {
     }
 
     @MainActor
-    func test_controller_checkinNotice_onlyForOpenDetailOfSameRide() {
+    func test_controller_pendingCheckin_notConsumedWithoutLookup() async {
+        // 詳情頁不再自行消費：只有 processPendingCheckin（openPendingDeepLink 查團成功後）會取出
         let c = makeController()
         let r = GroupRide(id: "R1", code: "ABC234", title: "團", leaderDeviceId: "DEV-ME")
         c.receiveDeepLink(.checkin(code: "ABC234", deviceId: "DEV-OTHER"))
-
-        // 詳情尚未開啟：不顯示、不消費
-        c.showPendingCheckinNotice(for: r)
-        XCTAssertNil(c.detailMessage)
-        XCTAssertNotNil(c.pendingCheckin)
-
-        // 開啟別團詳情：團碼不符，不消費
-        let other = GroupRide(id: "R9", code: "XYZ789", title: "別團", leaderDeviceId: "DEV-ME")
-        c.openDetail(other)
-        c.showPendingCheckinNotice(for: other)
-        XCTAssertNil(c.detailMessage)
-        XCTAssertNotNil(c.pendingCheckin)
-
-        // 開啟此團詳情（本機為團長）：顯示提示並消費一次
         c.openDetail(r)
-        c.showPendingCheckinNotice(for: r)
-        XCTAssertEqual(c.detailMessage,
-                       GroupRideCheckinNotice.banner(scanned: GroupRidePendingCheckin(code: "ABC234", deviceId: "DEV-OTHER"),
-                                                     isLeader: true, myDeviceId: "DEV-ME"))
+        XCTAssertNotNil(c.pendingCheckin, "開詳情不消費")
+        XCTAssertNil(c.detailMessage)
+        // client == nil：取出後無法查名單，不寫入、不假裝完成
+        await c.processPendingCheckin(for: r)
         XCTAssertNil(c.pendingCheckin)
-        c.detailMessage = nil
-        c.showPendingCheckinNotice(for: r)
-        XCTAssertNil(c.detailMessage, "不重複提示")
+        XCTAssertNil(c.checkinConfirmation)
     }
 
     @MainActor
-    func test_controller_checkinNotice_nonLeaderWarnsAndStage3EntryWorks() {
+    func test_controller_takePendingCheckin_matchesRideCodeOnly() {
         let c = makeController()
-        let r = GroupRide(id: "R1", code: "ABC234", title: "團", leaderDeviceId: "DEV-LEADER")
-        c.receiveDeepLink(.checkin(code: "ABC234", deviceId: "DEV-OTHER"))
-        c.openDetail(r)
-        c.showPendingCheckinNotice(for: r)
-        XCTAssertEqual(c.detailMessage?.tone, .warning)
-
-        // 階段 3 入口：takePendingCheckin 取出 (code, deviceId)
         c.receiveDeepLink(.checkin(code: "ABC234", deviceId: "DEV-2"))
         XCTAssertNil(c.takePendingCheckin(rideCode: "XYZ789"))
         XCTAssertEqual(c.takePendingCheckin(rideCode: "ABC234"), GroupRidePendingCheckin(code: "ABC234", deviceId: "DEV-2"))
@@ -2185,5 +2281,966 @@ final class GroupRideInviteTests: XCTestCase {
         c.receiveDeepLink(.checkin(code: "ABC234", deviceId: "DEV-3"))
         c.discardPendingCheckin(code: "ABC234")
         XCTAssertNil(c.pendingCheckin)
+    }
+}
+
+// MARK: - 約騎階段 3：點名 / 掃碼分流 / 出發 / 加入隊友追蹤
+
+final class GroupRideCheckinTests: XCTestCase {
+
+    private let now = Date(timeIntervalSince1970: 1_800_000_000)
+    private let config = TeamSupabaseConfig.make(url: "https://stub.supabase.co",
+                                                 anonKey: "sb_publishable_unit_test_key_000000")!
+
+    override func setUp() {
+        super.setUp()
+        TeamStubURLProtocol.reset()
+    }
+
+    override func tearDown() {
+        TeamStubURLProtocol.reset()
+        super.tearDown()
+    }
+
+    // MARK: Fixtures
+
+    private func ride(status: GroupRideStatus = .open, leader: String = "DEV-L", code: String = "ABC234",
+                      tracking: String? = nil) -> GroupRide {
+        GroupRide(id: "R1", code: code, title: "團", leaderDeviceId: leader, trackingTeamCode: tracking, status: status)
+    }
+
+    private func signup(_ device: String, status: RideSignupStatus = .registered, checkedInAt: Date? = nil,
+                        by: String? = nil) -> RideSignup {
+        RideSignup(rideId: "R1", deviceId: device, nickname: "N\(device)", status: status,
+                   checkedInAt: checkedInAt, checkedInByDeviceId: by)
+    }
+
+    private static func signupJSON(_ device: String, checkedIn: String? = nil, by: String? = nil,
+                                   status: String = "registered") -> String {
+        let at = checkedIn.map { "\"\($0)\"" } ?? "null"
+        let b = by.map { "\"\($0)\"" } ?? "null"
+        return #"{"id":"S-\#(device)","ride_id":"R1","device_id":"\#(device)","nickname":"N\#(device)","status":"\#(status)","checked_in_at":\#(at),"checked_in_by_device_id":\#(b),"created_at":"2026-12-25T10:00:00+00:00"}"#
+    }
+
+    private static func rideJSON(status: String = "open", leader: String = "DEV-ME", tracking: String? = nil) -> String {
+        let t = tracking.map { "\"\($0)\"" } ?? "null"
+        return #"{"id":"R1","code":"ABC234","title":"團","start_at":"2026-12-27T00:00:00Z","intensity":"steady","leader_device_id":"\#(leader)","leader_nickname":"阿明","tracking_team_code":\#(t),"status":"\#(status)","expires_at":"2027-06-01T00:00:00+00:00"}"#
+    }
+
+    private func body(_ data: Data) -> [String: Any] {
+        ((try? JSONSerialization.jsonObject(with: data)) as? [String: Any]) ?? [:]
+    }
+
+    private func query(_ r: URLRequest) -> [String: String] {
+        let items = URLComponents(url: r.url!, resolvingAgainstBaseURL: false)?.queryItems ?? []
+        return Dictionary(items.map { ($0.name, $0.value ?? "") }, uniquingKeysWith: { a, _ in a })
+    }
+
+    private func makeDefaults(deviceId: String) -> UserDefaults {
+        let name = "GroupRideCheckinTests-\(UUID().uuidString)"
+        let d = UserDefaults(suiteName: name)!
+        d.removePersistentDomain(forName: name)
+        d.set(deviceId, forKey: TeamTrackingController.deviceIdKey)
+        d.set("阿明", forKey: TeamTrackingController.nicknameKey)
+        return d
+    }
+
+    @MainActor
+    private func makeController(deviceId: String = "DEV-ME", defaults: UserDefaults? = nil) -> GroupRideController {
+        GroupRideController(defaults: defaults ?? makeDefaults(deviceId: deviceId),
+                            client: GroupRideSupabaseClient(config: config, session: TeamStubURLProtocol.makeSession()))
+    }
+
+    /// 開詳情並載入名單（消耗 1 個 GET stub）
+    @MainActor
+    private func openWithRoster(_ c: GroupRideController, ride r: GroupRide, roster: [String]) async {
+        TeamStubURLProtocol.reset([.init(status: 200, body: "[\(roster.joined(separator: ","))]")])
+        c.openDetail(r)
+        await c.loadSignups(rideId: r.id)
+        XCTAssertTrue(c.hasLoadedSignups)
+        TeamStubURLProtocol.reset()
+    }
+
+    @MainActor
+    private func waitUntil(timeout: TimeInterval = 3, _ condition: () -> Bool) async throws {
+        let deadline = Date().addingTimeInterval(timeout)
+        while !condition() {
+            if Date() > deadline { XCTFail("等待逾時"); return }
+            try await Task.sleep(nanoseconds: 10_000_000)
+        }
+    }
+
+    // MARK: - 點名摘要
+
+    func test_summary_countsRegisteredOnly_cancelledExcluded_deduped() {
+        let rows = [
+            signup("A", checkedInAt: now),
+            signup("B"),
+            signup("C", status: .cancelled),                 // 取消報名不計
+            signup("D", status: .cancelled, checkedInAt: now), // 取消者即使殘留點名也不計
+            signup("a", checkedInAt: now),                   // 同一裝置（不分大小寫）只計一次
+            signup("E", status: .unknown("paused")),
+        ]
+        let s = GroupRideCheckinSummary.make(signups: rows)
+        XCTAssertEqual(s, GroupRideCheckinSummary(arrived: 1, absent: 1))
+        XCTAssertEqual(s.total, 2)
+        XCTAssertEqual(s.text, "已到 1・未到 1")
+        XCTAssertEqual(GroupRideCheckinSummary.make(signups: []).text, "已到 0・未到 0")
+    }
+
+    func test_checkinTime_HHmm_fixedTimeZone() {
+        let taipei = TimeZone(identifier: "Asia/Taipei")!
+        // 2027-01-15 08:00:00 UTC = 16:00 台北
+        let d = Date(timeIntervalSince1970: 1_800_000_000)
+        XCTAssertEqual(GroupRideCheckinFormat.timeText(d, timeZone: TimeZone(identifier: "UTC")!), "08:00")
+        XCTAssertEqual(GroupRideCheckinFormat.timeText(d, timeZone: taipei), "16:00")
+        XCTAssertEqual(GroupRideCheckinFormat.timeText(d.addingTimeInterval(5 * 60), timeZone: taipei), "16:05", "補零")
+        XCTAssertNil(GroupRideCheckinFormat.timeText(nil))
+    }
+
+    // MARK: - 掃碼分流
+
+    private func decide(_ payload: String, mode: GroupRideScanMode, ride r: GroupRide? = nil,
+                        isLeader: Bool, me: String = "DEV-ME", roster: [RideSignup]) -> GroupRideScanOutcome {
+        GroupRideScanDecision.decide(payload: payload, mode: mode, ride: r ?? ride(), isLeader: isLeader,
+                                     myDeviceId: me, signups: roster)
+    }
+
+    func test_scan_leader_checkinRouting() {
+        let roster = [signup("DEV-L"), signup("dev-a"), signup("DEV-B", checkedInAt: now, by: "DEV-L"),
+                      signup("DEV-C", status: .cancelled)]
+        // 本團、已報名、未點名 → 點名（以名單上的列為準，device_id 大小寫不敏感）
+        XCTAssertEqual(decide("bonkfree://checkin/ABC234/DEV-A", mode: .leaderCheckin, isLeader: true, me: "DEV-L",
+                              roster: roster), .checkIn(roster[1]))
+        // 團碼小寫也可（link 端轉大寫）
+        XCTAssertEqual(decide("bonkfree://checkin/abc234/DEV-A", mode: .leaderCheckin, isLeader: true, me: "DEV-L",
+                              roster: roster), .checkIn(roster[1]))
+        // 已點名 → 冪等回饋
+        XCTAssertEqual(decide("bonkfree://checkin/ABC234/DEV-B", mode: .leaderCheckin, isLeader: true, me: "DEV-L",
+                              roster: roster), .alreadyCheckedIn(nickname: "NDEV-B"))
+        // 已取消 / 不在名單 → 未報名
+        XCTAssertEqual(decide("bonkfree://checkin/ABC234/DEV-C", mode: .leaderCheckin, isLeader: true, me: "DEV-L",
+                              roster: roster), .notRegistered)
+        XCTAssertEqual(decide("bonkfree://checkin/ABC234/DEV-Z", mode: .leaderCheckin, isLeader: true, me: "DEV-L",
+                              roster: roster), .notRegistered)
+        // 別團
+        XCTAssertEqual(decide("bonkfree://checkin/XYZ789/DEV-A", mode: .leaderCheckin, isLeader: true, me: "DEV-L",
+                              roster: roster), .otherRide(code: "XYZ789"))
+        // 非法 / 非約騎
+        XCTAssertEqual(decide("https://example.com/x", mode: .leaderCheckin, isLeader: true, roster: roster), .invalid)
+        XCTAssertEqual(decide("", mode: .leaderCheckin, isLeader: true, roster: roster), .invalid)
+        XCTAssertEqual(decide("bonkfree://checkin/ABC234", mode: .leaderCheckin, isLeader: true, roster: roster), .invalid)
+        // 團長掃到邀請 QR
+        XCTAssertEqual(decide("bonkfree://ride/ABC234", mode: .leaderCheckin, isLeader: true, me: "DEV-L",
+                              roster: roster), .leaderScannedInviteQR)
+    }
+
+    func test_scan_closedRideCannotCheckIn_departedCan() {
+        let roster = [signup("DEV-A")]
+        for status in [GroupRideStatus.finished, .cancelled, .unknown("paused")] {
+            XCTAssertEqual(decide("bonkfree://checkin/ABC234/DEV-A", mode: .leaderCheckin, ride: ride(status: status),
+                                  isLeader: true, roster: roster), .rideClosed(status))
+            XCTAssertEqual(decide("bonkfree://ride/ABC234", mode: .selfCheckin, ride: ride(status: status),
+                                  isLeader: false, me: "DEV-A", roster: roster), .rideClosed(status))
+        }
+        // 出發後可補點名
+        XCTAssertEqual(decide("bonkfree://checkin/ABC234/DEV-A", mode: .leaderCheckin, ride: ride(status: .departed),
+                              isLeader: true, roster: roster), .checkIn(roster[0]))
+        XCTAssertEqual(decide("bonkfree://ride/ABC234", mode: .selfCheckin, ride: ride(status: .departed),
+                              isLeader: false, me: "DEV-A", roster: roster), .selfCheckIn)
+    }
+
+    func test_scan_member_selfCheckinRouting() throws {
+        let landing = try XCTUnwrap(GroupRideLink.landingURL(code: "ABC234")).absoluteString
+        let roster = [signup("DEV-ME"), signup("DEV-B", checkedInAt: now)]
+        // 本團邀請 QR（https 落地頁 / app link）→ 自我點名
+        XCTAssertEqual(decide(landing, mode: .selfCheckin, isLeader: false, roster: roster), .selfCheckIn)
+        XCTAssertEqual(decide("bonkfree://ride/ABC234", mode: .selfCheckin, isLeader: false, roster: roster), .selfCheckIn)
+        // 未報名 → 引導報名（不自動報名 + 點名）
+        XCTAssertEqual(decide(landing, mode: .selfCheckin, isLeader: false, me: "DEV-NEW", roster: roster), .needSignUp)
+        XCTAssertEqual(decide(landing, mode: .selfCheckin, isLeader: false,
+                              roster: [signup("DEV-ME", status: .cancelled)]), .needSignUp)
+        // 已點名 → 冪等
+        XCTAssertEqual(decide(landing, mode: .selfCheckin, isLeader: false, me: "DEV-B", roster: roster),
+                       .alreadyCheckedIn(nickname: "NDEV-B"))
+        // 別團邀請 QR
+        XCTAssertEqual(decide("bonkfree://ride/XYZ789", mode: .selfCheckin, isLeader: false, roster: roster),
+                       .otherRide(code: "XYZ789"))
+        // 掃到自己的個人 QR / 他人的個人 QR
+        XCTAssertEqual(decide("bonkfree://checkin/ABC234/dev-me", mode: .selfCheckin, isLeader: false, roster: roster),
+                       .ownPersonalQR)
+        XCTAssertEqual(decide("bonkfree://checkin/ABC234/DEV-B", mode: .selfCheckin, isLeader: false, roster: roster),
+                       .cannotCheckInOthers)
+    }
+
+    func test_scan_nonLeaderInLeaderMode_cannotCheckInOthers() {
+        let roster = [signup("DEV-A"), signup("DEV-ME")]
+        XCTAssertEqual(decide("bonkfree://checkin/ABC234/DEV-A", mode: .leaderCheckin, isLeader: false, roster: roster),
+                       .cannotCheckInOthers)
+        XCTAssertEqual(decide("bonkfree://checkin/ABC234/DEV-ME", mode: .leaderCheckin, isLeader: false, roster: roster),
+                       .ownPersonalQR)
+    }
+
+    func test_scan_banners_chineseAndOnlyInProgressForWrites() {
+        let all: [GroupRideScanOutcome] = [
+            .checkIn(signup("A")), .selfCheckIn, .alreadyCheckedIn(nickname: ""), .notRegistered, .needSignUp,
+            .otherRide(code: "XYZ789"), .cannotCheckInOthers, .ownPersonalQR, .leaderScannedInviteQR,
+            .rideClosed(.finished), .invalid,
+        ]
+        for o in all {
+            XCTAssertFalse(o.banner.text.isEmpty)
+            XCTAssertFalse(o.banner.text.contains("完成"), "分流階段不宣稱完成：\(o.banner.text)")
+        }
+        XCTAssertTrue(GroupRideScanOutcome.alreadyCheckedIn(nickname: "").banner.text.contains("未命名"))
+        XCTAssertTrue(GroupRideScanOutcome.needSignUp.banner.text.contains("報名"))
+        XCTAssertTrue(GroupRideScanOutcome.cannotCheckInOthers.banner.text.contains("團長"))
+        XCTAssertTrue(GroupRideScanOutcome.otherRide(code: "XYZ789").banner.text.contains("XYZ789"))
+    }
+
+    func test_deepLinkCheckinPlan_leaderConfirms_othersOnlyNotice() {
+        let roster = [signup("DEV-L"), signup("DEV-A"), signup("DEV-B", checkedInAt: now)]
+        let scannedA = GroupRidePendingCheckin(code: "ABC234", deviceId: "DEV-A")
+        XCTAssertEqual(GroupRideDeepLinkCheckinPlan.decide(scanned: scannedA, ride: ride(), isLeader: true,
+                                                           myDeviceId: "DEV-L", signups: roster),
+                       .confirm(roster[1]), "團長：確認後才寫入")
+        XCTAssertEqual(GroupRideDeepLinkCheckinPlan.decide(scanned: scannedA, ride: ride(), isLeader: false,
+                                                           myDeviceId: "DEV-X", signups: roster),
+                       .notice(GroupRideScanOutcome.cannotCheckInOthers.banner), "非團長不可代他人點名")
+        if case .notice(let b) = GroupRideDeepLinkCheckinPlan.decide(scanned: scannedA, ride: ride(), isLeader: false,
+                                                                     myDeviceId: "dev-a", signups: roster) {
+            XCTAssertTrue(b.text.contains("自己"))
+        } else { XCTFail("自己的點名連結應只提示") }
+        let scannedB = GroupRidePendingCheckin(code: "ABC234", deviceId: "DEV-B")
+        XCTAssertEqual(GroupRideDeepLinkCheckinPlan.decide(scanned: scannedB, ride: ride(), isLeader: true,
+                                                           myDeviceId: "DEV-L", signups: roster),
+                       .notice(GroupRideScanOutcome.alreadyCheckedIn(nickname: "NDEV-B").banner))
+        XCTAssertEqual(GroupRideDeepLinkCheckinPlan.decide(scanned: scannedA, ride: ride(status: .finished), isLeader: true,
+                                                           myDeviceId: "DEV-L", signups: roster),
+                       .notice(GroupRideScanOutcome.rideClosed(.finished).banner))
+    }
+
+    // MARK: - Policy（出發後語意）
+
+    func test_policy_departedBlocksSignupAndCancel_butAllowsCheckin() {
+        let me = signup("DEV-ME")
+        XCTAssertFalse(GroupRidePolicy.canSignUp(status: .departed, mySignup: nil))
+        XCTAssertFalse(GroupRidePolicy.canSignUp(status: .departed, mySignup: signup("DEV-ME", status: .cancelled)))
+        XCTAssertFalse(GroupRidePolicy.canCancelSignup(status: .departed, mySignup: me, isLeader: false))
+        XCTAssertTrue(GroupRidePolicy.canCheckIn(status: .departed, isLeader: true))
+        XCTAssertTrue(GroupRidePolicy.canSelfCheckIn(status: .departed, mySignup: me))
+        XCTAssertTrue(GroupRidePolicy.canSelfCheckIn(status: .open, mySignup: me))
+        XCTAssertFalse(GroupRidePolicy.canSelfCheckIn(status: .open, mySignup: nil))
+        XCTAssertFalse(GroupRidePolicy.canSelfCheckIn(status: .open, mySignup: signup("DEV-ME", status: .cancelled)))
+        for s in [GroupRideStatus.finished, .cancelled, .unknown("x")] {
+            XCTAssertFalse(GroupRidePolicy.canCheckIn(status: s, isLeader: true))
+            XCTAssertFalse(GroupRidePolicy.canSelfCheckIn(status: s, mySignup: me))
+        }
+    }
+
+    func test_policy_joinTracking_registeredOnly_regardlessOfCheckin() {
+        let departed = ride(status: .departed, tracking: "0420")
+        XCTAssertTrue(GroupRidePolicy.canJoinTracking(ride: departed, mySignup: signup("DEV-ME")), "未點名也可")
+        XCTAssertTrue(GroupRidePolicy.canJoinTracking(ride: departed, mySignup: signup("DEV-ME", checkedInAt: now)))
+        XCTAssertFalse(GroupRidePolicy.canJoinTracking(ride: departed, mySignup: nil), "未報名不可")
+        XCTAssertFalse(GroupRidePolicy.canJoinTracking(ride: departed, mySignup: signup("DEV-ME", status: .cancelled)))
+        XCTAssertFalse(GroupRidePolicy.canJoinTracking(ride: ride(status: .open, tracking: "0420"), mySignup: signup("DEV-ME")))
+        XCTAssertFalse(GroupRidePolicy.canJoinTracking(ride: ride(status: .departed), mySignup: signup("DEV-ME")))
+        XCTAssertFalse(GroupRidePolicy.canJoinTracking(ride: ride(status: .departed, tracking: "42"), mySignup: signup("DEV-ME")))
+    }
+
+    // MARK: - 出發決策
+
+    func test_departPlan_decisions() {
+        let pending = GroupRidePendingDepart(rideId: "R1", teamCode: "0420", teamExpiresAt: now.addingTimeInterval(12 * 3600))
+        XCTAssertEqual(GroupRideDepartPlan.decide(ride: ride(), isLeader: false, pending: nil, now: now),
+                       .notAllowed("只有團長可以按出發"))
+        XCTAssertEqual(GroupRideDepartPlan.decide(ride: ride(), isLeader: true, pending: nil, now: now), .createTeamThenPatch)
+        XCTAssertEqual(GroupRideDepartPlan.decide(ride: ride(), isLeader: true, pending: pending, now: now),
+                       .patchOnly(teamCode: "0420"), "部分失敗後沿用車隊碼，不重複建隊")
+        // 保存的車隊快過期（剩不到 30 分鐘）→ 改建新隊
+        XCTAssertEqual(GroupRideDepartPlan.decide(ride: ride(), isLeader: true, pending: pending,
+                                                  now: now.addingTimeInterval(12 * 3600 - 10 * 60)), .createTeamThenPatch)
+        // 別團的保存值不沿用
+        var other = pending; other.rideId = "R9"
+        XCTAssertEqual(GroupRideDepartPlan.decide(ride: ride(), isLeader: true, pending: other, now: now), .createTeamThenPatch)
+        // 已出發不可重複出發
+        XCTAssertEqual(GroupRideDepartPlan.decide(ride: ride(status: .departed, tracking: "0420"), isLeader: true,
+                                                  pending: pending, now: now), .alreadyDeparted(teamCode: "0420"))
+        XCTAssertEqual(GroupRideDepartPlan.decide(ride: ride(status: .departed, tracking: "bad"), isLeader: true,
+                                                  pending: nil, now: now), .alreadyDeparted(teamCode: nil))
+        XCTAssertEqual(GroupRideDepartPlan.decide(ride: ride(status: .finished), isLeader: true, pending: nil, now: now),
+                       .notAllowed("此團已結束，無法出發"))
+        XCTAssertEqual(GroupRideDepartRules.teamExpiresAt(now: now), now.addingTimeInterval(12 * 3600))
+    }
+
+    func test_trackingTeamCode_fourDigitValidation() {
+        for ok in ["0000", "0420", "9999"] { XCTAssertTrue(GroupRideDepartRules.isValidTrackingCode(ok), ok) }
+        for bad in [nil, "", "042", "04200", "04a0", " 0420", "０４２０", "-420"] {
+            XCTAssertFalse(GroupRideDepartRules.isValidTrackingCode(bad), bad ?? "nil")
+        }
+        // 解碼後的 trackingTeamCode 若不合法，不提供加入
+        XCTAssertFalse(GroupRidePolicy.canJoinTracking(ride: ride(status: .departed, tracking: "04200"),
+                                                       mySignup: signup("DEV-ME")))
+    }
+
+    // MARK: - Payload JSON
+
+    func test_checkinPayload_json_checkInAndUndoWithNulls() throws {
+        let inObj = body(try JSONEncoder().encode(RideCheckinPayload.checkIn(by: "DEV-L", now: now)))
+        XCTAssertEqual(Set(inObj.keys), ["checked_in_at", "checked_in_by_device_id", "updated_at"])
+        XCTAssertEqual(inObj["checked_in_at"] as? String, TeamDateCoding.format(now))
+        XCTAssertEqual(inObj["checked_in_by_device_id"] as? String, "DEV-L")
+        XCTAssertEqual(inObj["updated_at"] as? String, TeamDateCoding.format(now))
+
+        let outObj = body(try JSONEncoder().encode(RideCheckinPayload.undo(now: now)))
+        XCTAssertEqual(Set(outObj.keys), ["checked_in_at", "checked_in_by_device_id", "updated_at"], "null 也要明確送出 key")
+        XCTAssertTrue(outObj["checked_in_at"] is NSNull)
+        XCTAssertTrue(outObj["checked_in_by_device_id"] is NSNull)
+    }
+
+    func test_statusPatch_json_onlyPresentFields() throws {
+        let depart = body(try JSONEncoder().encode(GroupRideStatusPatch.depart(teamCode: "0420")))
+        XCTAssertEqual(depart["status"] as? String, "departed")
+        XCTAssertEqual(depart["tracking_team_code"] as? String, "0420")
+        XCTAssertEqual(Set(depart.keys), ["status", "tracking_team_code"])
+        let onlyStatus = body(try JSONEncoder().encode(GroupRideStatusPatch(status: .finished, trackingTeamCode: nil)))
+        XCTAssertEqual(Set(onlyStatus.keys), ["status"], "未給的欄位不送（不會把 tracking_team_code 洗成 null）")
+        XCTAssertFalse(depart.keys.contains("gpx_text"))
+    }
+
+    // MARK: - 樂觀覆蓋 / 防重複 / 加入追蹤決策
+
+    func test_overlay_inFlightOverridesStalePollRows() {
+        let stale = [signup("DEV-A"), signup("DEV-B")]
+        var optimistic = signup("dev-a"); optimistic.checkedInAt = now; optimistic.checkedInByDeviceId = "DEV-L"
+        let key = GroupRideCheckinOverlay.key(rideId: "R1", deviceId: "DEV-A")
+        let merged = GroupRideCheckinOverlay.apply(stale, inFlight: [key: optimistic], rideId: "R1")
+        XCTAssertEqual(merged.first { $0.deviceId == "DEV-A" }?.checkedInAt, now, "輪詢舊資料不蓋回樂觀打勾")
+        XCTAssertEqual(merged.first { $0.deviceId == "DEV-A" }?.checkedInByDeviceId, "DEV-L")
+        XCTAssertNil(merged.first { $0.deviceId == "DEV-B" }?.checkedInAt)
+        XCTAssertEqual(GroupRideCheckinOverlay.apply(stale, inFlight: [:], rideId: "R1"), stale)
+        // 伺服器名單已無該列：不補回
+        XCTAssertEqual(GroupRideCheckinOverlay.apply([signup("DEV-B")], inFlight: [key: optimistic], rideId: "R1").count, 1)
+    }
+
+    func test_debouncer_sameCodeWithinWindowIgnored() {
+        var d = GroupRideScanDebouncer(window: 3)
+        XCTAssertTrue(d.shouldAccept("A", now: now))
+        XCTAssertFalse(d.shouldAccept("A", now: now.addingTimeInterval(1)))
+        XCTAssertTrue(d.shouldAccept("B", now: now.addingTimeInterval(1.5)), "不同內容立即處理")
+        XCTAssertTrue(d.shouldAccept("A", now: now.addingTimeInterval(2)))
+        XCTAssertFalse(d.shouldAccept("A", now: now.addingTimeInterval(4.9)))
+        XCTAssertTrue(d.shouldAccept("A", now: now.addingTimeInterval(5.1)), "超過視窗可再處理")
+        d.reset()
+        XCTAssertTrue(d.shouldAccept("A", now: now.addingTimeInterval(5.2)))
+    }
+
+    func test_trackingJoinPlan() {
+        let builtIn = URL(string: TeamSupabaseConfig.builtInURL)
+        XCTAssertEqual(GroupRideTrackingJoinPlan.decide(targetCode: "0420", currentTeamCode: nil,
+                                                        trackingServer: builtIn, builtInServer: builtIn), .join(code: "0420"))
+        XCTAssertEqual(GroupRideTrackingJoinPlan.decide(targetCode: "0420", currentTeamCode: "0420",
+                                                        trackingServer: builtIn, builtInServer: builtIn), .alreadyInTeam)
+        XCTAssertEqual(GroupRideTrackingJoinPlan.decide(targetCode: "0420", currentTeamCode: "1111",
+                                                        trackingServer: builtIn, builtInServer: builtIn),
+                       .inOtherTeam(current: "1111"), "不自動離開現有車隊")
+        XCTAssertEqual(GroupRideTrackingJoinPlan.decide(targetCode: "0420", currentTeamCode: nil,
+                                                        trackingServer: URL(string: "https://custom.supabase.co"),
+                                                        builtInServer: builtIn), .serverMismatch)
+        XCTAssertEqual(GroupRideTrackingJoinPlan.decide(targetCode: "0420", currentTeamCode: nil,
+                                                        trackingServer: nil, builtInServer: builtIn), .serverMismatch)
+        // 先核伺服器：非內建伺服器上的同號車隊不是約騎那一隊，不可判為「已在車隊」；在別隊亦同
+        XCTAssertEqual(GroupRideTrackingJoinPlan.decide(targetCode: "0420", currentTeamCode: "0420",
+                                                        trackingServer: URL(string: "https://custom.supabase.co"),
+                                                        builtInServer: builtIn), .serverMismatch)
+        XCTAssertEqual(GroupRideTrackingJoinPlan.decide(targetCode: "0420", currentTeamCode: "1111",
+                                                        trackingServer: URL(string: "https://custom.supabase.co"),
+                                                        builtInServer: builtIn), .serverMismatch)
+        XCTAssertEqual(GroupRideTrackingJoinPlan.decide(targetCode: "0420", currentTeamCode: "0420",
+                                                        trackingServer: nil, builtInServer: builtIn), .serverMismatch)
+        XCTAssertEqual(GroupRideTrackingJoinPlan.decide(targetCode: "42", currentTeamCode: nil,
+                                                        trackingServer: builtIn, builtInServer: builtIn), .invalidCode)
+    }
+
+    // MARK: - 控制器：手動打勾（樂觀更新）
+
+    @MainActor
+    func test_toggle_leaderChecksIn_optimisticThenServerRow() async throws {
+        let c = makeController(deviceId: "DEV-ME")
+        let r = ride(leader: "DEV-ME")
+        await openWithRoster(c, ride: r, roster: [Self.signupJSON("DEV-ME"), Self.signupJSON("DEV-A")])
+        XCTAssertEqual(c.checkinSummary.text, "已到 0・未到 2")
+
+        let gate = DispatchSemaphore(value: 0)
+        TeamStubURLProtocol.reset([
+            .init(status: 200, body: "[\(Self.signupJSON("DEV-A", checkedIn: "2026-12-27T00:05:00Z", by: "DEV-ME"))]"),
+        ], onRequest: { i in if i == 0 { _ = gate.wait(timeout: .now() + 5) } })
+        var released = false
+        defer { if !released { gate.signal() } }
+        let genBefore = c.signupsGeneration
+        let t = Task { await c.toggleCheckin(r, deviceId: "DEV-A") }
+        try await waitUntil { TeamStubURLProtocol.requests.count == 1 }
+        XCTAssertNotNil(c.signups.first { $0.deviceId == "DEV-A" }?.checkedInAt, "按下即樂觀打勾")
+        XCTAssertTrue(c.isCheckinInFlight(rideId: "R1", deviceId: "DEV-A"))
+        XCTAssertGreaterThan(c.signupsGeneration, genBefore, "寫入前已發出的輪詢回應作廢")
+        // 寫入中的輪詢回應以樂觀值覆蓋：見 test_overlay_inFlightOverridesStalePollRows
+
+        gate.signal(); released = true
+        await t.value
+        let a = try XCTUnwrap(c.signups.first { $0.deviceId == "DEV-A" })
+        XCTAssertEqual(a.checkedInByDeviceId, "DEV-ME")
+        XCTAssertFalse(c.isCheckinInFlight(rideId: "R1", deviceId: "DEV-A"))
+        XCTAssertEqual(c.detailMessage?.tone, .success)
+        XCTAssertEqual(c.checkinSummary.text, "已到 1・未到 1")
+        let patch = TeamStubURLProtocol.requests[0]
+        XCTAssertEqual(patch.request.httpMethod, "PATCH")
+        XCTAssertEqual(body(patch.body)["checked_in_by_device_id"] as? String, "DEV-ME")
+    }
+
+    @MainActor
+    func test_toggle_failureRevertsAndShowsError_noFakeCheck() async {
+        let c = makeController(deviceId: "DEV-ME")
+        let r = ride(leader: "DEV-ME")
+        await openWithRoster(c, ride: r, roster: [Self.signupJSON("DEV-A")])
+        TeamStubURLProtocol.reset([.init(status: 500, body: "boom")])
+        await c.toggleCheckin(r, deviceId: "DEV-A")
+        XCTAssertNil(c.signups.first { $0.deviceId == "DEV-A" }?.checkedInAt, "失敗回復，不假打勾")
+        XCTAssertEqual(c.detailMessage?.tone, .error)
+        XCTAssertTrue(c.detailMessage?.text.hasPrefix("點名失敗") == true)
+        XCTAssertFalse(c.isCheckinInFlight(rideId: "R1", deviceId: "DEV-A"))
+    }
+
+    @MainActor
+    func test_toggle_undoCheckin_sendsNulls() async {
+        let c = makeController(deviceId: "DEV-ME")
+        let r = ride(status: .departed, leader: "DEV-ME", tracking: "0420")
+        await openWithRoster(c, ride: r, roster: [Self.signupJSON("DEV-A", checkedIn: "2026-12-27T00:05:00Z", by: "DEV-ME")])
+        TeamStubURLProtocol.reset([.init(status: 200, body: "[\(Self.signupJSON("DEV-A"))]")])
+        await c.toggleCheckin(r, deviceId: "DEV-A")
+        XCTAssertNil(c.signups.first?.checkedInAt)
+        let req = TeamStubURLProtocol.requests[0]
+        XCTAssertEqual(query(req.request)["checked_in_at"], "not.is.null")
+        XCTAssertTrue(body(req.body)["checked_in_at"] is NSNull)
+        XCTAssertTrue(body(req.body)["checked_in_by_device_id"] is NSNull)
+    }
+
+    @MainActor
+    func test_toggle_nonLeaderCannotCheckOthers_noRequest() async {
+        let c = makeController(deviceId: "DEV-ME")
+        let r = ride(leader: "DEV-L")
+        await openWithRoster(c, ride: r, roster: [Self.signupJSON("DEV-ME"), Self.signupJSON("DEV-A")])
+        await c.toggleCheckin(r, deviceId: "DEV-A")
+        await c.toggleCheckin(r, deviceId: "DEV-ME")
+        XCTAssertTrue(TeamStubURLProtocol.requests.isEmpty)
+        XCTAssertEqual(c.detailMessage, .warning("只有團長可以為隊員點名"))
+    }
+
+    @MainActor
+    func test_checkin_emptyResultIsIdempotent_keepsOriginalTime() async {
+        let c = makeController(deviceId: "DEV-ME")
+        let r = ride(leader: "DEV-ME")
+        await openWithRoster(c, ride: r, roster: [Self.signupJSON("DEV-A")])
+        TeamStubURLProtocol.reset([
+            .init(status: 200, body: "[]"),   // checked_in_at=is.null 不成立：別台已點名
+            .init(status: 200, body: "[\(Self.signupJSON("DEV-A", checkedIn: "2026-12-27T00:01:00Z", by: "DEV-OTHER"))]"),
+        ])
+        await c.toggleCheckin(r, deviceId: "DEV-A")
+        XCTAssertEqual(c.detailMessage?.tone, .info, "冪等成功，不是錯誤")
+        XCTAssertTrue(c.detailMessage?.text.contains("已由他人點名") == true)
+        let a = c.signups.first { $0.deviceId == "DEV-A" }
+        XCTAssertEqual(a?.checkedInByDeviceId, "DEV-OTHER", "不覆寫原點名人 / 時間")
+        XCTAssertEqual(TeamStubURLProtocol.requests.count, 2)
+    }
+
+    // MARK: - 控制器：掃碼
+
+    @MainActor
+    func test_scan_leader_alreadyCheckedIn_noRequest() async {
+        let c = makeController(deviceId: "DEV-ME")
+        let r = ride(leader: "DEV-ME")
+        await openWithRoster(c, ride: r, roster: [Self.signupJSON("DEV-A", checkedIn: "2026-12-27T00:01:00Z", by: "DEV-ME")])
+        let fb = await c.handleScan(payload: "bonkfree://checkin/ABC234/DEV-A", ride: r, mode: .leaderCheckin)
+        XCTAssertEqual(fb.banner, GroupRideScanOutcome.alreadyCheckedIn(nickname: "NDEV-A").banner)
+        XCTAssertTrue(TeamStubURLProtocol.requests.isEmpty, "已點名不重送")
+    }
+
+    @MainActor
+    func test_scan_member_selfCheckin_checkedInBySelf() async throws {
+        let c = makeController(deviceId: "DEV-ME")
+        let r = ride(leader: "DEV-L")
+        await openWithRoster(c, ride: r, roster: [Self.signupJSON("DEV-ME")])
+        TeamStubURLProtocol.reset([.init(status: 200, body: "[\(Self.signupJSON("DEV-ME", checkedIn: "2026-12-27T00:02:00Z", by: "DEV-ME"))]")])
+        let landing = try XCTUnwrap(GroupRideLink.landingURL(code: "ABC234")).absoluteString
+        let fb = await c.handleScan(payload: landing, ride: r, mode: .selfCheckin)
+        XCTAssertTrue(fb.finished)
+        XCTAssertEqual(fb.banner.tone, .success)
+        let req = try XCTUnwrap(TeamStubURLProtocol.requests.first)
+        XCTAssertEqual(query(req.request)["device_id"], "eq.DEV-ME")
+        XCTAssertEqual(body(req.body)["checked_in_by_device_id"] as? String, "DEV-ME", "自我點名：點名人為自己")
+    }
+
+    @MainActor
+    func test_scan_member_notRegistered_reloadsOnceThenGuidesSignup() async {
+        let c = makeController(deviceId: "DEV-ME")
+        let r = ride(leader: "DEV-L")
+        await openWithRoster(c, ride: r, roster: [Self.signupJSON("DEV-A")])
+        TeamStubURLProtocol.reset([.init(status: 200, body: "[\(Self.signupJSON("DEV-A"))]")])
+        let fb = await c.handleScan(payload: "bonkfree://ride/ABC234", ride: r, mode: .selfCheckin)
+        XCTAssertEqual(fb.banner, GroupRideScanOutcome.needSignUp.banner)
+        XCTAssertFalse(fb.finished)
+        XCTAssertEqual(TeamStubURLProtocol.requests.count, 1, "只重讀名單一次，不自動報名 / 點名")
+        XCTAssertEqual(TeamStubURLProtocol.requests[0].request.httpMethod, "GET")
+    }
+
+    @MainActor
+    func test_scan_otherRide_offersJumpViaDeepLink() async {
+        let c = makeController(deviceId: "DEV-ME")
+        let r = ride(leader: "DEV-L")
+        await openWithRoster(c, ride: r, roster: [Self.signupJSON("DEV-ME")])
+        let fb = await c.handleScan(payload: "bonkfree://ride/XYZ789", ride: r, mode: .selfCheckin)
+        XCTAssertEqual(fb.otherRideCode, "XYZ789")
+        XCTAssertTrue(TeamStubURLProtocol.requests.isEmpty)
+        let token = c.deepLinkToken
+        c.openOtherRide(code: "XYZ789")
+        XCTAssertEqual(c.pendingDeepLink, .ride(code: "XYZ789"))
+        XCTAssertEqual(c.deepLinkToken, token + 1)
+    }
+
+    // MARK: - 控制器：deep link 點名
+
+    @MainActor
+    func test_deepLink_leaderCheckinLink_confirmsBeforeWriting() async throws {
+        let c = makeController(deviceId: "DEV-ME")
+        c.deepLinkTransitionDelayNanos = 1_000_000
+        c.deepLinkPollNanos = 5_000_000
+        TeamStubURLProtocol.reset([
+            .init(status: 200, body: "[\(Self.rideJSON(leader: "DEV-ME"))]"),
+            .init(status: 200, body: "[\(Self.signupJSON("DEV-ME")),\(Self.signupJSON("DEV-A"))]"),
+            .init(status: 200, body: "[\(Self.signupJSON("DEV-A", checkedIn: "2026-12-27T00:03:00Z", by: "DEV-ME"))]"),
+        ])
+        c.receiveDeepLink(.checkin(code: "ABC234", deviceId: "DEV-A"))
+        await c.openPendingDeepLink()
+        XCTAssertEqual(c.selectedRide?.id, "R1")
+        let confirmation = try XCTUnwrap(c.checkinConfirmation, "團長：先確認（連結可能被轉傳）")
+        XCTAssertEqual(confirmation.signup.deviceId, "DEV-A")
+        XCTAssertNil(c.pendingCheckin)
+        XCTAssertFalse(TeamStubURLProtocol.requests.contains { $0.request.httpMethod == "PATCH" }, "確認前不寫入")
+
+        await c.confirmCheckin(confirmation)
+        XCTAssertNil(c.checkinConfirmation)
+        XCTAssertEqual(c.detailMessage?.tone, .success)
+        XCTAssertEqual(TeamStubURLProtocol.requests.last?.request.httpMethod, "PATCH")
+    }
+
+    @MainActor
+    func test_deepLink_nonLeaderOthersLink_cannotCheckIn() async {
+        let c = makeController(deviceId: "DEV-ME")
+        c.deepLinkTransitionDelayNanos = 1_000_000
+        TeamStubURLProtocol.reset([
+            .init(status: 200, body: "[\(Self.rideJSON(leader: "DEV-L"))]"),
+            .init(status: 200, body: "[\(Self.signupJSON("DEV-A"))]"),
+        ])
+        c.receiveDeepLink(.checkin(code: "ABC234", deviceId: "DEV-A"))
+        await c.openPendingDeepLink()
+        XCTAssertNil(c.checkinConfirmation)
+        XCTAssertEqual(c.detailMessage, GroupRideScanOutcome.cannotCheckInOthers.banner)
+        XCTAssertEqual(TeamStubURLProtocol.requests.count, 2, "不寫入")
+    }
+
+    // MARK: - 控制器：報名 / 取消在出發後被擋
+
+    @MainActor
+    func test_departed_signUpAndCancelBlocked_noRequests() async {
+        let c = makeController(deviceId: "DEV-ME")
+        let r = ride(status: .departed, leader: "DEV-L", tracking: "0420")
+        await openWithRoster(c, ride: r, roster: [Self.signupJSON("DEV-ME")])
+        await c.cancelSignup(r)
+        XCTAssertEqual(c.detailMessage, .warning("目前無法取消報名"))
+        let c2 = makeController(deviceId: "DEV-NEW")
+        await openWithRoster(c2, ride: r, roster: [])
+        await c2.signUp(r)
+        XCTAssertEqual(c2.detailMessage, .warning("此團目前無法報名（已出發）"))
+        XCTAssertTrue(TeamStubURLProtocol.requests.isEmpty)
+        XCTAssertTrue(c.canJoinTracking(r), "已報名可加入追蹤")
+        XCTAssertFalse(c2.canJoinTracking(r), "未報名不可加入追蹤")
+    }
+
+    // MARK: - 控制器：出發
+
+    @MainActor
+    func test_depart_createsTeamOnSameServerThenPatches() async throws {
+        let c = makeController(deviceId: "DEV-ME")
+        let r = ride(leader: "DEV-ME")
+        await openWithRoster(c, ride: r, roster: [Self.signupJSON("DEV-ME")])
+        TeamStubURLProtocol.reset([
+            .init(status: 200, body: ""),                                  // rpc cleanup（best-effort）
+            .init(status: 409, body: #"{"code":"23505"}"#),               // 撞號 → 換碼
+            .init(status: 201, body: #"[{"id":"T1","code":"0420"}]"#),
+            .init(status: 200, body: "[\(Self.rideJSON(status: "departed", tracking: "0420"))]"),
+        ])
+        let code = await c.depart(r, now: now)
+        XCTAssertEqual(code, "0420")
+        XCTAssertEqual(c.detailRide?.status, .departed)
+        XCTAssertEqual(c.detailRide?.trackingTeamCode, "0420")
+        XCTAssertEqual(c.departState, .idle)
+        XCTAssertNil(c.pendingDepart(rideId: "R1"))
+
+        let reqs = TeamStubURLProtocol.requests
+        XCTAssertEqual(reqs.map { $0.request.url?.path ?? "" },
+                       ["/rest/v1/rpc/cleanup_expired_teams", "/rest/v1/teams", "/rest/v1/teams", "/rest/v1/group_rides"])
+        XCTAssertTrue(reqs.allSatisfy { $0.request.url?.host == "stub.supabase.co" }, "與約騎同一伺服器")
+        let codes = [body(reqs[1].body)["code"] as? String, body(reqs[2].body)["code"] as? String]
+        XCTAssertTrue(codes.allSatisfy { TeamCode.isValid($0 ?? "") })
+        XCTAssertEqual(body(reqs[2].body)["expires_at"] as? String,
+                       TeamDateCoding.format(now.addingTimeInterval(12 * 3600)), "12 小時有效")
+        XCTAssertEqual(body(reqs[2].body)["purpose"] as? String, TeamPurpose.ride)
+        XCTAssertEqual(reqs[3].request.httpMethod, "PATCH")
+        XCTAssertEqual(query(reqs[3].request)["status"], "eq.open")
+    }
+
+    @MainActor
+    func test_depart_patchFails_keepsTeamCode_retryOnlyPatches() async {
+        let d = makeDefaults(deviceId: "DEV-ME")
+        let c = makeController(defaults: d)
+        let r = ride(leader: "DEV-ME")
+        await openWithRoster(c, ride: r, roster: [Self.signupJSON("DEV-ME")])
+        TeamStubURLProtocol.reset([
+            .init(status: 200, body: ""),
+            .init(status: 201, body: #"[{"id":"T1","code":"0420"}]"#),
+            .init(status: 500, body: "boom"),
+        ])
+        let first = await c.depart(r, now: now)
+        XCTAssertNil(first)
+        guard case .partialFailure(let code, let msg) = c.departState else {
+            return XCTFail("應為部分失敗：\(c.departState)")
+        }
+        XCTAssertEqual(code, "0420")
+        XCTAssertTrue(msg.contains("0420") && msg.contains("重試出發"), msg)
+        XCTAssertEqual(c.pendingDepart(rideId: "R1")?.teamCode, "0420", "車隊碼已保存（App 重開仍可重試）")
+        XCTAssertEqual(c.departPlan(for: r, now: now), .patchOnly(teamCode: "0420"))
+
+        // 重開控制器（模擬 App 重啟）：openDetail 直接呈現部分失敗狀態
+        let reopened = makeController(defaults: d)
+        reopened.openDetail(r, now: now)   // 固定 now：車隊有效期以 now 起算，不隨真實時間過期
+        if case .partialFailure(let again, _) = reopened.departState { XCTAssertEqual(again, "0420") }
+        else { XCTFail("重開後應保留部分失敗狀態") }
+
+        TeamStubURLProtocol.reset([.init(status: 200, body: "[\(Self.rideJSON(status: "departed", tracking: "0420"))]")])
+        let second = await c.depart(r, now: now)
+        XCTAssertEqual(second, "0420")
+        XCTAssertEqual(TeamStubURLProtocol.requests.count, 1, "重試只做 PATCH，不重複建隊")
+        XCTAssertEqual(TeamStubURLProtocol.requests[0].request.url?.path, "/rest/v1/group_rides")
+        XCTAssertEqual(body(TeamStubURLProtocol.requests[0].body)["tracking_team_code"] as? String, "0420")
+        XCTAssertNil(c.pendingDepart(rideId: "R1"))
+        XCTAssertEqual(c.departState, .idle)
+    }
+
+    @MainActor
+    func test_depart_patchEmpty_refetchConfirmsDeparted() async {
+        let c = makeController(deviceId: "DEV-ME")
+        let r = ride(leader: "DEV-ME")
+        await openWithRoster(c, ride: r, roster: [Self.signupJSON("DEV-ME")])
+        TeamStubURLProtocol.reset([
+            .init(status: 200, body: ""),
+            .init(status: 201, body: #"[{"id":"T1","code":"0420"}]"#),
+            .init(status: 200, body: "[]"),   // status=eq.open 不成立
+            .init(status: 200, body: "[\(Self.rideJSON(status: "departed", tracking: "0420"))]"),
+        ])
+        let code = await c.depart(r, now: now)
+        XCTAssertEqual(code, "0420", "上次寫回其實已成功：視為完成")
+        XCTAssertEqual(c.detailRide?.status, .departed)
+    }
+
+    @MainActor
+    func test_depart_alreadyDepartedOrNotLeader_sendsNothing() async {
+        let c = makeController(deviceId: "DEV-ME")
+        let departed = ride(status: .departed, leader: "DEV-ME", tracking: "0420")
+        c.openDetail(departed)
+        let a = await c.depart(departed, now: now)
+        XCTAssertNil(a)
+        XCTAssertEqual(c.detailMessage, .info("此團已出發，不可重複出發"))
+
+        let member = makeController(deviceId: "DEV-X")
+        let open = ride(leader: "DEV-ME")
+        member.openDetail(open)
+        let b = await member.depart(open, now: now)
+        XCTAssertNil(b)
+        XCTAssertEqual(member.detailMessage, .warning("只有團長可以按出發"))
+        XCTAssertTrue(TeamStubURLProtocol.requests.isEmpty)
+    }
+
+    @MainActor
+    func test_depart_teamCreationFails_nothingSavedAndNotDeparted() async {
+        let c = makeController(deviceId: "DEV-ME")
+        let r = ride(leader: "DEV-ME")
+        await openWithRoster(c, ride: r, roster: [Self.signupJSON("DEV-ME")])
+        TeamStubURLProtocol.reset([.init(status: 200, body: ""), .init(status: 400, body: "bad")])
+        let code = await c.depart(r, now: now)
+        XCTAssertNil(code)
+        guard case .failed(let msg) = c.departState else { return XCTFail("應為失敗") }
+        XCTAssertTrue(msg.contains("尚未出發"), msg)
+        XCTAssertNil(c.pendingDepart(rideId: "R1"))
+        XCTAssertEqual(TeamStubURLProtocol.requests.count, 2, "建隊失敗不寫回團狀態")
+    }
+
+    // MARK: - 審查修正：詳情狀態不回滾
+
+    /// 出發後畫面以 push 當下的舊快照（open）再呼叫 openDetail（回前景重啟 task）：不得把 departed / 車隊碼蓋回
+    @MainActor
+    func test_openDetail_sameRideAfterDepart_doesNotRollBackStatus() async {
+        let c = makeController(deviceId: "DEV-ME")
+        let stale = ride(leader: "DEV-ME")   // status open、無車隊碼
+        await openWithRoster(c, ride: stale, roster: [Self.signupJSON("DEV-ME")])
+        TeamStubURLProtocol.reset([
+            .init(status: 200, body: ""),
+            .init(status: 201, body: #"[{"id":"T1","code":"0420"}]"#),
+            .init(status: 200, body: "[\(Self.rideJSON(status: "departed", tracking: "0420"))]"),
+        ])
+        let code = await c.depart(stale, now: now)
+        XCTAssertEqual(code, "0420")
+        let genAfterDepart = c.rideGeneration
+
+        c.openDetail(stale, now: now)
+        XCTAssertEqual(c.detailRide?.status, .departed, "同團重進不回滾狀態")
+        XCTAssertEqual(c.detailRide?.trackingTeamCode, "0420", "同團重進不清掉追蹤車隊碼")
+        XCTAssertEqual(c.departState, .idle)
+        XCTAssertEqual(c.signups.count, 1, "同團重進保留名單")
+        XCTAssertEqual(c.rideGeneration, genAfterDepart, "同團重進不作廢進行中的團資訊請求")
+        XCTAssertTrue(c.canJoinTracking(c.detailRide ?? stale))
+    }
+
+    @MainActor
+    func test_depart_bumpsRideGeneration_soStalePollIsDiscarded() async {
+        let c = makeController(deviceId: "DEV-ME")
+        let r = ride(leader: "DEV-ME")
+        await openWithRoster(c, ride: r, roster: [Self.signupJSON("DEV-ME")])
+        let before = c.rideGeneration
+        TeamStubURLProtocol.reset([
+            .init(status: 200, body: ""),
+            .init(status: 201, body: #"[{"id":"T1","code":"0420"}]"#),
+            .init(status: 200, body: "[\(Self.rideJSON(status: "departed", tracking: "0420"))]"),
+        ])
+        _ = await c.depart(r, now: now)
+        XCTAssertGreaterThan(c.rideGeneration, before, "出發寫入後，出發前發出的團資訊輪詢回應世代不符即丟棄")
+    }
+
+    /// 完整時序：refreshDetail 的 fetchRide（回 open）卡住 → 出發完成（departed）→ 放行；晚到的 open 不得蓋回
+    @MainActor
+    func test_refreshDetail_lateOpenResponseAfterDepart_isDiscarded() async throws {
+        let c = makeController(deviceId: "DEV-ME")
+        let r = ride(leader: "DEV-ME")
+        await openWithRoster(c, ride: r, roster: [Self.signupJSON("DEV-ME")])
+        let gate = DispatchSemaphore(value: 0)
+        var released = false
+        defer { if !released { gate.signal() } }
+        TeamStubURLProtocol.reset([
+            .init(status: 200, body: "[\(Self.rideJSON(status: "open"))]", hold: gate),               // #0 refreshDetail 團資訊（卡住）
+            .init(status: 200, body: ""),                                                            // #1 cleanup
+            .init(status: 201, body: #"[{"id":"T1","code":"0420"}]"#),                              // #2 建隊
+            .init(status: 200, body: "[\(Self.rideJSON(status: "departed", tracking: "0420"))]"),   // #3 PATCH
+        ])
+        let refresh = Task { await c.refreshDetail(rideId: "R1") }
+        try await waitUntil { TeamStubURLProtocol.requests.count == 1 }
+
+        let code = await c.depart(r, now: now)
+        XCTAssertEqual(code, "0420")
+        XCTAssertEqual(c.detailRide?.status, .departed)
+
+        gate.signal(); released = true
+        await refresh.value
+        XCTAssertEqual(c.detailRide?.status, .departed, "晚到的 open 回應不得把已出發蓋回")
+        XCTAssertEqual(c.detailRide?.trackingTeamCode, "0420")
+        XCTAssertEqual(c.departState, .idle)
+        XCTAssertEqual(TeamStubURLProtocol.requests.count, 4, "回應作廢：不再接著讀名單")
+        XCTAssertEqual(c.signups.count, 1, "名單維持出發前載入的結果")
+    }
+
+    /// 晚到的團資訊失敗：離開再進同團（世代已變）後才回 500，不得寫入 signupsError、不得接著讀名單
+    @MainActor
+    func test_refreshDetail_lateFailureAfterReopen_doesNotOverwriteSignupsError() async throws {
+        let c = makeController(deviceId: "DEV-ME")
+        let r = ride(leader: "DEV-ME")
+        await openWithRoster(c, ride: r, roster: [Self.signupJSON("DEV-ME")])
+        let gate = DispatchSemaphore(value: 0)
+        var released = false
+        defer { if !released { gate.signal() } }
+        TeamStubURLProtocol.reset([.init(status: 500, body: "boom", hold: gate)])
+        let refresh = Task { await c.refreshDetail(rideId: "R1") }
+        try await waitUntil { TeamStubURLProtocol.requests.count == 1 }
+
+        let before = c.rideGeneration
+        c.closeDetail("R1")
+        c.openDetail(r, now: now)   // 同一團重進：detailRide.id 相同，但世代已變
+        XCTAssertGreaterThan(c.rideGeneration, before)
+        XCTAssertNil(c.signupsError)
+
+        gate.signal(); released = true
+        await refresh.value
+        XCTAssertNil(c.signupsError, "晚到的失敗不得寫到重進後的畫面")
+        XCTAssertEqual(TeamStubURLProtocol.requests.count, 1, "作廢後不再讀名單")
+    }
+
+    /// 同團 deep link：查團得到最新狀態（departed）後先套用，再處理後續；不以舊 detailRide（open）判斷。
+    /// refreshDetail 的團資訊刻意回 500（不會覆寫 detailRide）：detailRide 仍為 departed + 0420，
+    /// 證明最新狀態來自 applyFreshRide，而非 refreshDetail。
+    @MainActor
+    func test_deepLink_sameRide_appliesFreshRideBeforeRefresh() async {
+        let c = makeController(deviceId: "DEV-ME")
+        let stale = ride(leader: "DEV-L")   // open
+        c.selectedRide = stale
+        c.openDetail(stale, now: now)
+        let departedJSON = Self.rideJSON(status: "departed", leader: "DEV-L", tracking: "0420")
+        TeamStubURLProtocol.reset([
+            .init(status: 200, body: "[\(departedJSON)]"),   // findRide
+            .init(status: 500, body: "boom"),                // refreshDetail 團資訊（失敗）
+            .init(status: 200, body: "[]"),                  // refreshDetail 名單
+        ])
+        let genBefore = c.rideGeneration
+        c.receiveDeepLink(.ride(code: "ABC234"))
+        await c.openPendingDeepLink()
+        XCTAssertEqual(c.selectedRide?.id, "R1", "同團不重 push")
+        XCTAssertEqual(TeamStubURLProtocol.requests.count, 3, "findRide + refreshDetail 團資訊 + 名單")
+        XCTAssertNotNil(c.signupsError, "refreshDetail 團資訊確實走失敗路徑")
+        XCTAssertEqual(c.detailRide?.status, .departed, "refresh 失敗下仍為 applyFreshRide 套用的 departed")
+        XCTAssertEqual(c.detailRide?.trackingTeamCode, "0420")
+        XCTAssertGreaterThan(c.rideGeneration, genBefore, "套用最新團資訊即作廢較舊的團資訊輪詢")
+        XCTAssertNil(c.pendingDeepLink)
+    }
+
+    /// 保存的車隊碼在過期前 30 分鐘內：不再沿用，openDetail 呈現 idle（改建新隊）；固定 now，不受真實時間影響
+    @MainActor
+    func test_openDetail_pendingDepartWithinReuseMargin_isIdle() throws {
+        func controller(expiresIn seconds: TimeInterval) throws -> GroupRideController {
+            let d = makeDefaults(deviceId: "DEV-ME")
+            let p = GroupRidePendingDepart(rideId: "R1", teamCode: "0420", teamExpiresAt: now.addingTimeInterval(seconds))
+            d.set(try JSONEncoder().encode(p), forKey: GroupRidePendingDepart.defaultsKey(rideId: "R1"))
+            return makeController(defaults: d)
+        }
+        let r = ride(leader: "DEV-ME")
+
+        let near = try controller(expiresIn: 29 * 60)
+        near.openDetail(r, now: now)
+        XCTAssertEqual(near.departState, .idle, "過期前 30 分內不沿用")
+        XCTAssertEqual(near.departPlan(for: r, now: now), .createTeamThenPatch)
+
+        let exact = try controller(expiresIn: 30 * 60)
+        exact.openDetail(r, now: now)
+        XCTAssertEqual(exact.departState, .idle, "恰好 30 分（邊界）不沿用")
+
+        let usable = try controller(expiresIn: 31 * 60)
+        usable.openDetail(r, now: now)
+        if case .partialFailure(let code, _) = usable.departState { XCTAssertEqual(code, "0420") }
+        else { XCTFail("仍可沿用時應呈現重試出發：\(usable.departState)") }
+    }
+
+    // MARK: - 審查修正：點名空列 / 取消 / in-flight
+
+    @MainActor
+    func test_checkin_emptyResult_targetCancelledSignup_reportsNotRegistered() async {
+        let c = makeController(deviceId: "DEV-ME")
+        let r = ride(leader: "DEV-ME")
+        await openWithRoster(c, ride: r, roster: [Self.signupJSON("DEV-ME"), Self.signupJSON("DEV-A")])
+        TeamStubURLProtocol.reset([
+            .init(status: 200, body: "[]"),                           // 該列已非 registered：PATCH 空列
+            .init(status: 200, body: "[\(Self.signupJSON("DEV-ME"))]"),  // 重讀：DEV-A 已取消報名
+        ])
+        await c.toggleCheckin(r, deviceId: "DEV-A")
+        XCTAssertEqual(c.detailMessage?.tone, .warning, "不可誤判為「已由他人點名」")
+        XCTAssertTrue(c.detailMessage?.text.contains("不在報名名單") == true, c.detailMessage?.text ?? "nil")
+        XCTAssertNil(c.signups.first { $0.deviceId == "DEV-A" }, "以重讀名單為準")
+        XCTAssertEqual(c.checkinSummary.text, "已到 0・未到 1")
+        XCTAssertEqual(TeamStubURLProtocol.requests.map { $0.request.httpMethod ?? "" }, ["PATCH", "GET"])
+    }
+
+    @MainActor
+    func test_checkin_emptyResult_rereadFails_reportsFailureAndReverts() async {
+        let c = makeController(deviceId: "DEV-ME")
+        let r = ride(leader: "DEV-ME")
+        await openWithRoster(c, ride: r, roster: [Self.signupJSON("DEV-A")])
+        TeamStubURLProtocol.reset([
+            .init(status: 200, body: "[]"),
+            .init(status: 500, body: "boom"),
+        ])
+        await c.toggleCheckin(r, deviceId: "DEV-A")
+        XCTAssertEqual(c.detailMessage?.tone, .error, "無法確認時不可回報冪等成功")
+        XCTAssertTrue(c.detailMessage?.text.hasPrefix("確認點名結果失敗") == true, c.detailMessage?.text ?? "nil")
+        XCTAssertNil(c.signups.first { $0.deviceId == "DEV-A" }?.checkedInAt, "回復樂觀打勾")
+        XCTAssertFalse(c.isCheckinInFlight(rideId: "R1", deviceId: "DEV-A"))
+    }
+
+    @MainActor
+    func test_checkin_emptyResult_stillUnchanged_reportsFailure() async {
+        let c = makeController(deviceId: "DEV-ME")
+        let r = ride(leader: "DEV-ME")
+        await openWithRoster(c, ride: r, roster: [Self.signupJSON("DEV-A")])
+        TeamStubURLProtocol.reset([
+            .init(status: 200, body: "[]"),
+            .init(status: 200, body: "[\(Self.signupJSON("DEV-A"))]"),   // 仍在名單、仍未點名
+        ])
+        await c.toggleCheckin(r, deviceId: "DEV-A")
+        XCTAssertEqual(c.detailMessage?.tone, .error)
+        XCTAssertNil(c.signups.first { $0.deviceId == "DEV-A" }?.checkedInAt)
+    }
+
+    @MainActor
+    func test_checkin_cancelled_revertsWithoutErrorBanner() async {
+        let c = makeController(deviceId: "DEV-ME")
+        let r = ride(leader: "DEV-ME")
+        await openWithRoster(c, ride: r, roster: [Self.signupJSON("DEV-A")])
+        XCTAssertNil(c.detailMessage)
+        TeamStubURLProtocol.reset([.init(networkError: .cancelled)])
+        await c.toggleCheckin(r, deviceId: "DEV-A")
+        XCTAssertNil(c.detailMessage, "取消不寫錯誤 banner")
+        XCTAssertNil(c.signups.first { $0.deviceId == "DEV-A" }?.checkedInAt, "回復樂觀值")
+        XCTAssertFalse(c.isCheckinInFlight(rideId: "R1", deviceId: "DEV-A"))
+        XCTAssertEqual(TeamStubURLProtocol.requests.count, 1)
+    }
+
+    /// 寫入進行中離開再進入同團：in-flight 追蹤不被 closeDetail / openDetail 清掉，寫入結束才移除
+    @MainActor
+    func test_inFlight_survivesCloseAndReopen_removedOnlyWhenWriteEnds() async throws {
+        let c = makeController(deviceId: "DEV-ME")
+        let r = ride(leader: "DEV-ME")
+        await openWithRoster(c, ride: r, roster: [Self.signupJSON("DEV-A")])
+        let gate = DispatchSemaphore(value: 0)
+        TeamStubURLProtocol.reset([
+            .init(status: 200, body: "[\(Self.signupJSON("DEV-A", checkedIn: "2026-12-27T00:05:00Z", by: "DEV-ME"))]"),
+        ], onRequest: { i in if i == 0 { _ = gate.wait(timeout: .now() + 5) } })
+        var released = false
+        defer { if !released { gate.signal() } }
+        let t = Task { await c.toggleCheckin(r, deviceId: "DEV-A") }
+        try await waitUntil { TeamStubURLProtocol.requests.count == 1 }
+        XCTAssertTrue(c.isCheckinInFlight(rideId: "R1", deviceId: "DEV-A"))
+
+        c.closeDetail("R1")
+        XCTAssertTrue(c.isCheckinInFlight(rideId: "R1", deviceId: "DEV-A"), "離開詳情頁不清掉進行中寫入")
+        c.openDetail(r, now: now)
+        XCTAssertTrue(c.isCheckinInFlight(rideId: "R1", deviceId: "DEV-A"), "重進不清掉進行中寫入")
+
+        gate.signal(); released = true
+        await t.value
+        XCTAssertFalse(c.isCheckinInFlight(rideId: "R1", deviceId: "DEV-A"), "寫入結束才移除")
+        XCTAssertTrue(c.inFlightCheckins.isEmpty)
+    }
+
+    // MARK: - 審查修正：自我點名完成狀態
+
+    /// 隊友已點名後再掃團 QR：回 finished（掃描畫面保留完成卡，後續掃描不再處理）
+    @MainActor
+    func test_scan_member_alreadyCheckedIn_isFinished_noRequest() async throws {
+        let c = makeController(deviceId: "DEV-ME")
+        let r = ride(leader: "DEV-L")
+        await openWithRoster(c, ride: r, roster: [Self.signupJSON("DEV-ME", checkedIn: "2026-12-27T00:02:00Z", by: "DEV-ME")])
+        let landing = try XCTUnwrap(GroupRideLink.landingURL(code: "ABC234")).absoluteString
+        let fb = await c.handleScan(payload: landing, ride: r, mode: .selfCheckin, now: now)
+        XCTAssertTrue(fb.finished)
+        XCTAssertEqual(fb.banner, GroupRideScanOutcome.alreadyCheckedIn(nickname: "NDEV-ME").banner)
+        XCTAssertTrue(TeamStubURLProtocol.requests.isEmpty, "已點名不重送")
+
+        // 團長模式掃到已點名者：仍不是「完成」（團長要繼續掃下一位）
+        let leader = makeController(deviceId: "DEV-L")
+        await openWithRoster(leader, ride: r, roster: [Self.signupJSON("DEV-A", checkedIn: "2026-12-27T00:02:00Z", by: "DEV-L")])
+        let lfb = await leader.handleScan(payload: "bonkfree://checkin/ABC234/DEV-A", ride: r, mode: .leaderCheckin, now: now)
+        XCTAssertFalse(lfb.finished)
     }
 }

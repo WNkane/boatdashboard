@@ -973,7 +973,16 @@ final class TeamStubURLProtocol: URLProtocol {
         var status: Int = 201
         var body: String = ""
         var networkError: URLError.Code? = nil
+        /// 非阻塞延遲回應：此請求的回應等 hold 被 signal（上限 5 秒）才送出。
+        /// 與 onRequest 內 wait 不同，不卡住 URLProtocol 執行緒，其他請求可在等待期間照常完成（測晚到回應用）。
+        var hold: DispatchSemaphore? = nil
     }
+
+    /// held 請求的實例狀態：startLoading / stopLoading / deliverHeldStub 可能在不同執行緒，以 stateLock 保護
+    private let stateLock = NSLock()
+    private var heldStub: Stub?
+    private var heldSemaphore: DispatchSemaphore?
+    private var isStopped = false
 
     private static let lock = NSLock()
     private static var queue: [Stub] = []
@@ -1016,6 +1025,43 @@ final class TeamStubURLProtocol: URLProtocol {
             client?.urlProtocol(self, didFailWithError: URLError(.cannotConnectToHost))
             return
         }
+        if let hold = stub.hold {
+            // 已被 stopLoading（取消）：不掛起、不回呼 client
+            stateLock.lock()
+            if isStopped { stateLock.unlock(); return }
+            heldStub = stub
+            heldSemaphore = hold
+            stateLock.unlock()
+            // client 回呼須在 startLoading 的執行緒 / run loop mode 上送出；
+            // 一律含 .default，目前 mode 不同時再加上（避免目前 mode 不再執行時回呼永不送達）
+            let thread = Thread.current
+            var modes = [RunLoop.Mode.default.rawValue]
+            if let current = RunLoop.current.currentMode?.rawValue, current != RunLoop.Mode.default.rawValue {
+                modes.append(current)
+            }
+            DispatchQueue.global().async { [self] in
+                _ = hold.wait(timeout: .now() + 5)
+                stateLock.lock()
+                let stopped = isStopped
+                stateLock.unlock()
+                guard !stopped else { return }   // 已取消：不排程回呼
+                perform(#selector(deliverHeldStub), on: thread, with: nil, waitUntilDone: false, modes: modes)
+            }
+            return
+        }
+        deliver(stub)
+    }
+
+    @objc private func deliverHeldStub() {
+        stateLock.lock()
+        guard !isStopped, let stub = heldStub else { stateLock.unlock(); return }
+        heldStub = nil
+        heldSemaphore = nil
+        stateLock.unlock()
+        deliver(stub)
+    }
+
+    private func deliver(_ stub: Stub) {
         if let code = stub.networkError {
             client?.urlProtocol(self, didFailWithError: URLError(code))
             return
@@ -1027,7 +1073,20 @@ final class TeamStubURLProtocol: URLProtocol {
         client?.urlProtocolDidFinishLoading(self)
     }
 
-    override func stopLoading() {}
+    /// 取消：清掉 held 回應並標記停止（之後不再回呼 client），並 signal 解除等待中的背景執行緒，
+    /// 不讓它與 self 滯留到 5 秒逾時。
+    /// signal 只在仍有 held 時送一次（送後即清 heldSemaphore），重複 stopLoading 不會再 signal。
+    /// 測試端 defer 也可能 signal 同一 semaphore，使計數 > 0 殘留；hold 為單一 stub 專用、
+    /// 每個測試各自建立，殘留計數不會影響其他等待者。
+    override func stopLoading() {
+        stateLock.lock()
+        isStopped = true
+        heldStub = nil
+        let hold = heldSemaphore
+        heldSemaphore = nil
+        stateLock.unlock()
+        hold?.signal()
+    }
 
     /// URLSession 交給 URLProtocol 時 httpBody 常轉成 stream
     private static func bodyData(of request: URLRequest) -> Data {

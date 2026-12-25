@@ -8,7 +8,7 @@ import Combine
 // 伺服器：固定內建（TeamSupabaseConfig.builtIn），不讀使用者覆寫、不提供選擇。
 //
 // 生命週期：
-// - 名單輪詢只在詳情頁顯示期間執行（由畫面 `.task` 呼叫 `pollSignups(rideId:)`，離開頁面 / App 進背景時
+// - 詳情輪詢（團資訊 + 名單）只在詳情頁顯示期間執行（由畫面 `.task` 呼叫 `pollDetail(rideId:)`，離開頁面 / App 進背景時
 //   SwiftUI 取消該 task → 迴圈結束），控制器本身不持有背景 Timer。
 // - 競態：詳情頁以 `detailRide` 標記目前顯示的團；回應抵達時若已切到別團則丟棄，不蓋掉新畫面。
 //   名單另以 `signupsGeneration` 防護：openDetail / closeDetail / 本機報名或取消寫入時遞增，
@@ -243,15 +243,28 @@ final class GroupRideController: ObservableObject {
         GroupRideRoster.rows(signups: signups, leaderDeviceId: ride.leaderDeviceId, myDeviceId: deviceId)
     }
 
-    /// 進入詳情頁：切團時清空舊名單（避免短暫顯示上一團名單）
-    func openDetail(_ ride: GroupRide) {
+    /// 進入詳情頁：切團時清空舊名單（避免短暫顯示上一團名單）。
+    /// 同一團重進（onAppear / 回前景重啟 task / deep link 同團）**保留現有 detailRide**：
+    /// 畫面傳入的 `ride` 是 push 當下的快照（例如出發前的 open），覆寫會把已出發 / 追蹤車隊碼蓋回舊值；
+    /// 同團最新狀態一律交給 refreshDetail（伺服器）或本機寫入（出發）更新。
+    /// `now`：判斷保存的出發車隊碼是否仍可沿用（測試注入固定時間）。
+    func openDetail(_ ride: GroupRide, now: Date = Date()) {
         // 進入 / 重進（含回到前景重啟 task）都遞增：先前發出的名單請求一律作廢，隨後 refreshDetail 會重新讀取
         signupsGeneration += 1
-        if detailRide?.id != ride.id {
-            signups = []
-            hasLoadedSignups = false
-            signupsError = nil
-            detailMessage = nil
+        guard detailRide?.id != ride.id else { return }
+        rideGeneration += 1
+        signups = []
+        hasLoadedSignups = false
+        signupsError = nil
+        detailMessage = nil
+        checkinConfirmation = nil
+        // inFlightCheckins 不清空：寫入仍在進行，由 writeCheckin 結束時自行移除；overlay 以 rideId 過濾，不影響別團
+        // 上次出發建隊成功、寫回失敗（App 重開後仍保留車隊碼）：直接呈現「重試出發」
+        if ride.status == .open, let p = pendingDepart(rideId: ride.id), p.isUsable(now: now) {
+            departState = .partialFailure(teamCode: p.teamCode,
+                                          message: "上次出發未完成：追蹤車隊 \(p.teamCode) 已建立，尚未寫回約騎狀態")
+        } else {
+            departState = .idle
         }
         detailRide = ride
     }
@@ -260,27 +273,46 @@ final class GroupRideController: ObservableObject {
     func closeDetail(_ rideId: String) {
         guard detailRide?.id == rideId else { return }
         signupsGeneration += 1
+        rideGeneration += 1
         detailRide = nil
         signups = []
         hasLoadedSignups = false
         signupsError = nil
         detailMessage = nil
+        checkinConfirmation = nil
+        // inFlightCheckins 不清空（同 openDetail）
+        if departState != .inProgress { departState = .idle }
     }
 
-    /// 重新讀取團資訊（狀態可能已變更）與名單
+    /// 團資訊世代：切團 / 離開 / 本機寫入團狀態（出發）時遞增。
+    /// refreshDetail 的團資訊回應世代不符即丟棄：出發前發出的輪詢晚到時不會把 departed 蓋回 open。
+    private(set) var rideGeneration = 0
+
+    /// 重新讀取團資訊（狀態可能已變更）與名單。
+    /// 失敗不清掉既有 detailRide / signups，只更新 signupsError（團資訊錯誤優先於名單成功時的清除）。
+    /// 成功、失敗、取消三條路徑都以同一組守衛（世代 + 目前詳情團）把關：
+    /// 期間切團 / 離開再進同團 / 本機出發寫入（rideGeneration 遞增）→ 整個回應作廢，
+    /// 不寫 detailRide、不讀名單、不寫 signupsError（避免晚到的失敗蓋掉新畫面的錯誤狀態）。
     func refreshDetail(rideId: String) async {
         guard let client, let current = detailRide, current.id == rideId else { return }
+        let gen = rideGeneration
+        func isStillCurrent() -> Bool { gen == rideGeneration && detailRide?.id == rideId }
+        var rideError: String? = nil
         do {
-            if let fresh = try await client.fetchRide(code: current.code) {
-                guard detailRide?.id == rideId else { return }
+            if let fresh = try await client.fetchRide(code: current.code),
+               fresh.id == rideId, isStillCurrent() {
                 detailRide = fresh
                 insertOrReplaceIfPresent(fresh)
             }
         } catch {
-            guard detailRide?.id == rideId else { return }
-            if let msg = GroupRideErrorText.message(for: error, action: "更新團資訊") { signupsError = msg }
+            // 取消（離開頁面 / 輪詢 task 結束）：靜默結束，不寫任何錯誤
+            if error is CancellationError || Task.isCancelled { return }
+            guard isStillCurrent() else { return }
+            rideError = GroupRideErrorText.message(for: error, action: "更新團資訊")
         }
+        guard !Task.isCancelled, isStillCurrent() else { return }
         await loadSignups(rideId: rideId)
+        if let rideError, !Task.isCancelled, isStillCurrent() { signupsError = rideError }
     }
 
     /// 讀名單；失敗不清空既有名單，只更新 signupsError。
@@ -291,7 +323,8 @@ final class GroupRideController: ObservableObject {
         do {
             let rows = try await client.fetchSignups(rideId: rideId)
             guard gen == signupsGeneration, detailRide?.id == rideId else { return }
-            signups = rows
+            // 進行中的點名寫入以樂觀值覆蓋（輪詢回應可能是寫入前的舊資料），見 GroupRideCheckinOverlay
+            signups = GroupRideCheckinOverlay.apply(rows, inFlight: inFlightCheckins, rideId: rideId)
             hasLoadedSignups = true
             signupsError = nil
         } catch {
@@ -301,8 +334,10 @@ final class GroupRideController: ObservableObject {
     }
 
     /// 詳情頁輪詢（每 10 秒）：由畫面 `.task` 呼叫，task 取消（離開頁面 / 進背景）即結束。
+    /// 每輪走 refreshDetail（團資訊 + 名單）：隊友停在詳情頁時，團長出發後 10 秒內即看到「已出發」與「加入隊友追蹤」。
+    /// 團資訊以 rideGeneration、名單以 signupsGeneration + 點名 overlay 防護，不與本機寫入打架。
     /// `startImmediately == false`：先等一個間隔（呼叫端剛做過 refreshDetail 時避免重複請求）。
-    func pollSignups(rideId: String, startImmediately: Bool = true) async {
+    func pollDetail(rideId: String, startImmediately: Bool = true) async {
         var first = startImmediately
         while !Task.isCancelled, detailRide?.id == rideId {
             if !first {
@@ -314,12 +349,13 @@ final class GroupRideController: ObservableObject {
                 guard !Task.isCancelled, detailRide?.id == rideId else { return }
             }
             first = false
-            await loadSignups(rideId: rideId)
+            await refreshDetail(rideId: rideId)
         }
     }
 
     func signUp(_ ride: GroupRide) async {
         guard let client, !isBusy else { return }
+        // 出發後（departed）不可報名：canSignUp 只允許 open（UI 亦不顯示報名鈕）
         guard GroupRidePolicy.canSignUp(status: ride.status, mySignup: mySignup) else {
             detailMessage = .warning("此團目前無法報名（\(ride.status.displayName)）")
             return
@@ -345,14 +381,16 @@ final class GroupRideController: ObservableObject {
 
     func cancelSignup(_ ride: GroupRide) async {
         guard let client, !isBusy else { return }
+        // 出發後（departed）不可取消報名：canCancelSignup 只允許 open（UI 亦不顯示取消鈕）
         guard GroupRidePolicy.canCancelSignup(status: ride.status, mySignup: mySignup, isLeader: isLeader(ride)) else {
             detailMessage = isLeader(ride) ? .info("團長不能取消自己的報名") : .warning("目前無法取消報名")
             return
         }
+        commitNickname()
         isBusy = true
         defer { isBusy = false }
         do {
-            let row = try await client.cancelSignup(rideId: ride.id, deviceId: deviceId)
+            let row = try await client.cancelSignup(rideId: ride.id, deviceId: deviceId, nickname: nickname)
             // 非團長取消後，此團不再屬於「我的約騎」（不論是否仍停在詳情頁）
             if !isLeader(ride) { myRides.removeAll { $0.id == ride.id } }
             guard detailRide?.id == ride.id else { return }
@@ -373,9 +411,11 @@ final class GroupRideController: ObservableObject {
     // → findRide → 設 selectedRide（GroupRideView 的 navigationDestination 綁此值 push 詳情）。
     // 消費 task 掛在 AppView（不掛約騎首頁 / 詳情頁）：route 內 push / pop 詳情、切團都不會取消；
     // 只有切離 .groupRide route 或收到新連結（token 變）才取消。
-    // 點名連結另存 pendingCheckin，由詳情頁取出：
-    // - 階段 2：showPendingCheckinNotice(for:) 只顯示「點名即將開放」提示，不寫入。
-    // - 階段 3：詳情頁改呼叫 takePendingCheckin(rideCode:) 取得 (code, deviceId)，團長身分時執行點名。
+    // 點名連結另存 pendingCheckin：只在 openPendingDeepLink **查團成功後**才取出處理（processPendingCheckin），
+    // 詳情頁不自行消費（避免查團失敗 / 離線時提示與錯誤互相覆蓋）。
+    // - 團長、對象在名單且未點名 → 設 checkinConfirmation，詳情頁顯示確認對話框，確認後才寫入
+    //   （連結可被轉傳 / 冒名，不在背景直接點名；相機現場掃碼則直接寫入）。
+    // - 非團長掃到他人點名連結 → 明確提示不可代他人點名；自己的點名連結 → 提示需由團長掃描。
 
     var deepLinkToken: Int { deepLinkInbox.token }
     var pendingDeepLink: GroupRideLink? { deepLinkInbox.pendingLink }
@@ -394,7 +434,7 @@ final class GroupRideController: ObservableObject {
         deepLinkInbox.discardLink()
     }
 
-    /// （階段 3 入口）取出屬於此團的待點名；團碼不符回 nil 且保留
+    /// 取出屬於此團的待點名；團碼不符回 nil 且保留
     func takePendingCheckin(rideCode: String) -> GroupRidePendingCheckin? {
         deepLinkInbox.takeCheckin(rideCode: rideCode)
     }
@@ -403,13 +443,413 @@ final class GroupRideController: ObservableObject {
         deepLinkInbox.discardCheckin(code: code)
     }
 
-    /// 階段 2 行為：詳情頁顯示此團時若有待點名，取出並顯示提示（不執行點名、不假裝已點名）
-    // TODO(階段3)：目前詳情頁 onChange(pendingCheckin) 會在 openPendingDeepLink 查團前搶先消費同團待點名；
-    // 離線掃同團點名 QR 時，提示先出現、隨後 findRide 失敗的錯誤（showOnDetail）再覆蓋 detailMessage。
-    // 階段 3 實作真點名時，改為只在 openPendingDeepLink 查團成功後才取出待點名並執行，詳情頁不再自行消費。
-    func showPendingCheckinNotice(for ride: GroupRide) {
-        guard detailRide?.id == ride.id, let scanned = takePendingCheckin(rideCode: ride.code) else { return }
-        detailMessage = GroupRideCheckinNotice.banner(scanned: scanned, isLeader: isLeader(ride), myDeviceId: deviceId)
+    /// 查團成功後處理同團待點名：以伺服器最新名單判斷（不依賴畫面是否已載入），決策見 GroupRideDeepLinkCheckinPlan。
+    /// 呼叫前須已 openDetail(ride)（訊息寫在詳情頁）。
+    func processPendingCheckin(for ride: GroupRide) async {
+        guard let scanned = takePendingCheckin(rideCode: ride.code) else { return }
+        guard let client, detailRide?.id == ride.id else { return }
+        let rows: [RideSignup]
+        do {
+            rows = try await client.fetchSignups(rideId: ride.id)
+        } catch {
+            guard detailRide?.id == ride.id else { return }
+            if let msg = GroupRideErrorText.message(for: error, action: "讀取名單（點名未執行）") { detailMessage = .error(msg) }
+            return
+        }
+        guard detailRide?.id == ride.id else { return }
+        signupsGeneration += 1
+        signups = GroupRideCheckinOverlay.apply(rows, inFlight: inFlightCheckins, rideId: ride.id)
+        hasLoadedSignups = true
+        signupsError = nil
+        let current = detailRide ?? ride
+        switch GroupRideDeepLinkCheckinPlan.decide(scanned: scanned, ride: current, isLeader: isLeader(current),
+                                                   myDeviceId: deviceId, signups: signups) {
+        case .confirm(let target):
+            checkinConfirmation = GroupRideCheckinConfirmation(rideId: ride.id, signup: target)
+        case .notice(let banner):
+            detailMessage = banner
+        }
+    }
+
+    // MARK: - Check-in（點名 / 取消點名）
+
+    /// Deep link 點名確認（詳情頁 confirmationDialog 綁此值）
+    @Published var checkinConfirmation: GroupRideCheckinConfirmation? = nil
+
+    /// 進行中的點名寫入（key = GroupRideCheckinOverlay.key，value = 樂觀列）。
+    /// 生命週期只由 writeCheckin 管理（開始時加入、結束時移除）；openDetail / closeDetail 不清空——
+    /// 否則離開再進入同團時，進行中的寫入失去 overlay 保護，且同一人可被重複送出。
+    @Published private(set) var inFlightCheckins: [String: RideSignup] = [:]
+    /// 每筆寫入的序號（與 inFlightCheckins 同 key）：結束時只移除自己那筆，舊請求不會移除新請求的追蹤
+    private var inFlightCheckinSerials: [String: Int] = [:]
+    private var checkinSerial = 0
+
+    func isCheckinInFlight(rideId: String, deviceId: String) -> Bool {
+        inFlightCheckins[GroupRideCheckinOverlay.key(rideId: rideId, deviceId: deviceId)] != nil
+    }
+
+    var checkinSummary: GroupRideCheckinSummary { GroupRideCheckinSummary.make(signups: signups) }
+
+    enum CheckinWriteResult: Equatable {
+        case done
+        /// 條件不成立且重讀確認伺服器已是目標狀態（已被點名 / 本來就未點名）：冪等成功
+        case alreadyDone
+        /// 條件不成立，重讀發現對象已不在 registered 名單（取消報名）：未寫入
+        case notRegistered
+        case notAllowed(String)
+        case failed(String)
+        /// 請求被取消（task 取消 / URLSession 取消）：已回復樂觀值，呼叫端不顯示錯誤
+        case cancelled
+    }
+
+    private func finishCheckinWrite(key: String, serial: Int) {
+        guard inFlightCheckinSerials[key] == serial else { return }
+        inFlightCheckinSerials.removeValue(forKey: key)
+        inFlightCheckins.removeValue(forKey: key)
+    }
+
+    /// 回復樂觀列（詳情頁仍是此團時）
+    private func revertCheckin(ride: GroupRide, target: RideSignup) {
+        guard detailRide?.id == ride.id else { return }
+        signupsGeneration += 1
+        signups = GroupRideRoster.replacing(target, in: signups)   // 回復，不假打勾
+    }
+
+    /// 點名寫入核心（樂觀更新 + 失敗回復）。權限檢查由呼叫端（toggle / 掃碼 / 確認）負責。
+    private func writeCheckin(ride: GroupRide, target: RideSignup, checkingIn: Bool, now: Date) async -> CheckinWriteResult {
+        guard let client else { return .failed("尚未設定伺服器") }
+        let key = GroupRideCheckinOverlay.key(rideId: ride.id, deviceId: target.deviceId)
+        guard inFlightCheckins[key] == nil else { return .notAllowed("點名處理中，請稍候") }
+        checkinSerial += 1
+        let serial = checkinSerial
+        var optimistic = target
+        optimistic.checkedInAt = checkingIn ? now : nil
+        optimistic.checkedInByDeviceId = checkingIn ? deviceId : nil
+        inFlightCheckins[key] = optimistic
+        inFlightCheckinSerials[key] = serial
+        if detailRide?.id == ride.id {
+            signupsGeneration += 1   // 作廢寫入前已發出的輪詢
+            signups = GroupRideRoster.replacing(optimistic, in: signups)
+        }
+        let action = checkingIn ? "點名" : "取消點名"
+        let payload = checkingIn ? RideCheckinPayload.checkIn(by: deviceId, now: now) : RideCheckinPayload.undo(now: now)
+        let row: RideSignup?
+        do {
+            // 以名單上的 device_id 原字串寫入（QR 內的大小寫可能不同，PostgREST eq 區分大小寫）
+            row = try await client.setCheckin(rideId: ride.id, deviceId: target.deviceId, payload: payload)
+        } catch {
+            finishCheckinWrite(key: key, serial: serial)
+            revertCheckin(ride: ride, target: target)
+            guard let msg = GroupRideErrorText.message(for: error, action: action) else { return .cancelled }
+            return .failed(msg)
+        }
+        finishCheckinWrite(key: key, serial: serial)
+        if let row {
+            if detailRide?.id == ride.id {
+                signupsGeneration += 1
+                signups = GroupRideRoster.replacing(row, in: signups)
+            }
+            return .done
+        }
+
+        // 空列：條件（checked_in_at is null / not null）不成立，或該列已非 registered（取消報名）。
+        // 先回復原列，再重讀伺服器名單判定實際原因；不可一律當成冪等成功。
+        revertCheckin(ride: ride, target: target)
+        let rows: [RideSignup]
+        do {
+            rows = try await client.fetchSignups(rideId: ride.id)
+        } catch {
+            guard let msg = GroupRideErrorText.message(for: error, action: "確認\(action)結果") else { return .cancelled }
+            return .failed(msg)
+        }
+        if detailRide?.id == ride.id {
+            signupsGeneration += 1
+            signups = GroupRideCheckinOverlay.apply(rows, inFlight: inFlightCheckins, rideId: ride.id)
+            hasLoadedSignups = true
+            signupsError = nil
+        }
+        guard let fresh = GroupRideScanDecision.registeredSignup(deviceId: target.deviceId, in: rows) else {
+            return .notRegistered
+        }
+        guard fresh.isCheckedIn == checkingIn else {
+            return .failed("\(action)未完成：伺服器狀態未變更，請再試一次")
+        }
+        return .alreadyDone
+    }
+
+    private static let notRegisteredAfterWrite = GroupRideBanner.warning("此人已不在報名名單（未報名或已取消報名），點名未寫入")
+
+    /// 團長手動切換已到 / 未到（隊友不可打勾別人：policy 只允許團長）
+    func toggleCheckin(_ ride: GroupRide, deviceId target: String, now: Date = Date()) async {
+        let r = (detailRide?.id == ride.id ? detailRide : nil) ?? ride
+        guard GroupRidePolicy.canCheckIn(status: r.status, isLeader: isLeader(r)) else {
+            detailMessage = isLeader(r) ? .warning("此團\(r.status.displayName)，無法點名") : .warning("只有團長可以為隊員點名")
+            return
+        }
+        guard let current = GroupRideScanDecision.registeredSignup(deviceId: target, in: signups) else {
+            detailMessage = .warning("此人已不在報名名單，無法點名")
+            return
+        }
+        let checkingIn = !current.isCheckedIn
+        let name = GroupRideScanDecision.displayName(current.nickname)
+        switch await writeCheckin(ride: r, target: current, checkingIn: checkingIn, now: now) {
+        case .done:
+            detailMessage = .success(checkingIn ? "已為「\(name)」點名" : "已取消「\(name)」的點名")
+        case .alreadyDone:
+            detailMessage = .info(checkingIn ? "「\(name)」已由他人點名（未覆寫原點名時間）" : "「\(name)」本來就未點名")
+        case .notRegistered:
+            detailMessage = Self.notRegisteredAfterWrite
+        case .notAllowed(let m):
+            detailMessage = .info(m)
+        case .failed(let m):
+            detailMessage = .error(m)
+        case .cancelled:
+            break   // 已回復樂觀值；取消不顯示錯誤
+        }
+    }
+
+    /// Deep link 點名確認後執行（團長）
+    func confirmCheckin(_ confirmation: GroupRideCheckinConfirmation, now: Date = Date()) async {
+        checkinConfirmation = nil
+        guard let r = detailRide, r.id == confirmation.rideId else { return }
+        guard GroupRidePolicy.canCheckIn(status: r.status, isLeader: isLeader(r)) else {
+            detailMessage = .warning("此團\(r.status.displayName)或你不是團長，無法點名")
+            return
+        }
+        guard let current = GroupRideScanDecision.registeredSignup(deviceId: confirmation.signup.deviceId, in: signups) else {
+            detailMessage = GroupRideScanOutcome.notRegistered.banner
+            return
+        }
+        let name = GroupRideScanDecision.displayName(current.nickname)
+        if current.isCheckedIn {
+            detailMessage = GroupRideScanOutcome.alreadyCheckedIn(nickname: current.nickname).banner
+            return
+        }
+        switch await writeCheckin(ride: r, target: current, checkingIn: true, now: now) {
+        case .done:                detailMessage = .success("已為「\(name)」點名")
+        case .alreadyDone:         detailMessage = GroupRideScanOutcome.alreadyCheckedIn(nickname: current.nickname).banner
+        case .notRegistered:       detailMessage = Self.notRegisteredAfterWrite
+        case .notAllowed(let m):   detailMessage = .info(m)
+        case .failed(let m):       detailMessage = .error(m)
+        case .cancelled:           break
+        }
+    }
+
+    /// 掃碼結果處理（團長掃個人 QR / 隊友掃團 QR）。回傳掃描畫面要顯示的回饋。
+    /// 名單判定「未報名」時先重讀一次名單再決定（剛報名者可能尚未出現在 10 秒輪詢結果）。
+    func handleScan(payload: String, ride: GroupRide, mode: GroupRideScanMode, now: Date = Date()) async -> GroupRideScanFeedback {
+        var r = (detailRide?.id == ride.id ? detailRide : nil) ?? ride
+        func decide() -> GroupRideScanOutcome {
+            GroupRideScanDecision.decide(payload: payload, mode: mode, ride: r, isLeader: isLeader(r),
+                                         myDeviceId: deviceId, signups: signups)
+        }
+        var outcome = decide()
+        if outcome == .notRegistered || outcome == .needSignUp {
+            await loadSignups(rideId: r.id)
+            if let fresh = detailRide, fresh.id == r.id { r = fresh }
+            outcome = decide()
+        }
+        switch outcome {
+        case .checkIn(let target):
+            let name = GroupRideScanDecision.displayName(target.nickname)
+            switch await writeCheckin(ride: r, target: target, checkingIn: true, now: now) {
+            case .done:
+                let t = GroupRideCheckinFormat.timeText(now).map { " \($0)" } ?? ""
+                return GroupRideScanFeedback(banner: .success("「\(name)」點名完成\(t)"))
+            case .alreadyDone:
+                return GroupRideScanFeedback(banner: GroupRideScanOutcome.alreadyCheckedIn(nickname: target.nickname).banner)
+            case .notRegistered:
+                return GroupRideScanFeedback(banner: GroupRideScanOutcome.notRegistered.banner)
+            case .notAllowed(let m):
+                return GroupRideScanFeedback(banner: .info(m))
+            case .failed(let m):
+                return GroupRideScanFeedback(banner: .error(m))
+            case .cancelled:
+                return Self.scanCancelledFeedback
+            }
+        case .selfCheckIn:
+            return await selfCheckIn(r, now: now)
+        case .alreadyCheckedIn(_) where mode == .selfCheckin:
+            // 隊友自我點名：自己已點名即為完成狀態（掃描畫面顯示「完成」，後續掃描不再洗掉此卡）
+            return GroupRideScanFeedback(banner: outcome.banner, finished: true)
+        case .otherRide(let code):
+            return GroupRideScanFeedback(banner: outcome.banner, otherRideCode: code)
+        default:
+            return GroupRideScanFeedback(banner: outcome.banner)
+        }
+    }
+
+    /// 寫入被取消：不顯示錯誤，只提示未完成（掃描畫面仍可再掃）
+    private static let scanCancelledFeedback = GroupRideScanFeedback(banner: .info("點名未完成，請再掃一次"))
+
+    /// 隊友自我點名（checked_in_by = 自己）。只由 GroupRideScanDecision 回傳 .selfCheckIn 時觸發——
+    /// 該決策已確認團狀態可點名、自己為 registered 且尚未點名，這裡只取出名單列寫入。
+    private func selfCheckIn(_ ride: GroupRide, now: Date) async -> GroupRideScanFeedback {
+        guard let me = GroupRideScanDecision.registeredSignup(deviceId: deviceId, in: signups) else {
+            return GroupRideScanFeedback(banner: GroupRideScanOutcome.needSignUp.banner)
+        }
+        switch await writeCheckin(ride: ride, target: me, checkingIn: true, now: now) {
+        case .done:
+            if detailRide?.id == ride.id { detailMessage = .success("點名完成") }
+            return GroupRideScanFeedback(banner: .success("點名完成！"), finished: true)
+        case .alreadyDone:
+            return GroupRideScanFeedback(banner: .info("你已點名（不重複寫入）"), finished: true)
+        case .notRegistered:
+            return GroupRideScanFeedback(banner: GroupRideScanOutcome.needSignUp.banner)
+        case .notAllowed(let m):
+            return GroupRideScanFeedback(banner: .info(m))
+        case .failed(let m):
+            return GroupRideScanFeedback(banner: .error(m))
+        case .cancelled:
+            return Self.scanCancelledFeedback
+        }
+    }
+
+    /// 掃到別團 QR 後「前往該團」：走既有 deep link 消費流程（AppView 的 task 以 token 觸發查團 → push）
+    func openOtherRide(code: String) {
+        guard GroupRideCode.isValid(code) else { return }
+        receiveDeepLink(.ride(code: code))
+    }
+
+    // MARK: - Depart（出發 → 建追蹤車隊 → 寫回團狀態）
+
+    @Published private(set) var departState: GroupRideDepartState = .idle
+
+    func pendingDepart(rideId: String) -> GroupRidePendingDepart? {
+        guard let data = defaults.data(forKey: GroupRidePendingDepart.defaultsKey(rideId: rideId)) else { return nil }
+        return try? JSONDecoder().decode(GroupRidePendingDepart.self, from: data)
+    }
+
+    private func savePendingDepart(_ p: GroupRidePendingDepart) {
+        guard let data = try? JSONEncoder().encode(p) else { return }
+        defaults.set(data, forKey: GroupRidePendingDepart.defaultsKey(rideId: p.rideId))
+    }
+
+    private func clearPendingDepart(rideId: String) {
+        defaults.removeObject(forKey: GroupRidePendingDepart.defaultsKey(rideId: rideId))
+    }
+
+    func departPlan(for ride: GroupRide, now: Date = Date()) -> GroupRideDepartPlan {
+        GroupRideDepartPlan.decide(ride: ride, isLeader: isLeader(ride), pending: pendingDepart(rideId: ride.id), now: now)
+    }
+
+    /// 團長出發。成功回傳追蹤車隊碼（呼叫端接著加入隊友追蹤）；失敗 / 不允許回 nil（departState / detailMessage 說明）。
+    /// - 建隊：client.createTrackingTeam（約騎 client 的 base = 固定內建專案，與約騎同一伺服器），409 換碼重試上限 5 次。
+    /// - 建隊成功即保存車隊碼（UserDefaults）；寫回失敗時保留，重試只做 PATCH，不重複建隊。
+    /// - PATCH 帶 status=eq.open：已 departed 不會被重複出發；回傳空列時重讀團確認實際狀態。
+    func depart(_ ride: GroupRide, now: Date = Date()) async -> String? {
+        guard let client else { departState = .failed("尚未設定伺服器"); return nil }
+        guard !isBusy, departState != .inProgress else { return nil }
+        let current = (detailRide?.id == ride.id ? detailRide : nil) ?? ride
+        let plan = departPlan(for: current, now: now)
+        isBusy = true
+        departState = .inProgress
+        defer {
+            isBusy = false
+            if departState == .inProgress { departState = .idle }
+        }
+
+        let teamCode: String
+        switch plan {
+        case .notAllowed(let m):
+            detailMessage = .warning(m)
+            return nil
+        case .alreadyDeparted:
+            clearPendingDepart(rideId: current.id)
+            detailMessage = .info("此團已出發，不可重複出發")
+            return nil
+        case .patchOnly(let code):
+            teamCode = code
+        case .createTeamThenPatch:
+            guard let created = await createTrackingTeam(client: client, rideId: current.id, now: now) else { return nil }
+            teamCode = created.code
+            savePendingDepart(GroupRidePendingDepart(rideId: current.id, teamCode: created.code,
+                                                     teamExpiresAt: created.expiresAt))
+        }
+        return await writeDeparture(client: client, ride: current, teamCode: teamCode)
+    }
+
+    private func createTrackingTeam(client: GroupRideSupabaseClient, rideId: String, now: Date) async -> (code: String, expiresAt: Date)? {
+        try? await client.base.cleanupExpired()   // best-effort（同 TeamTrackingController.createTeam）
+        let expires = GroupRideDepartRules.teamExpiresAt(now: now)
+        var lastError: Error?
+        for _ in 0..<GroupRideDepartRules.maxTeamCodeAttempts {
+            if Task.isCancelled { return nil }
+            do {
+                let team = try await client.createTrackingTeam(code: TeamCode.generate(), expiresAt: expires)
+                guard GroupRideDepartRules.isValidTrackingCode(team.code) else {
+                    lastError = TeamSupabaseError.decode("車隊碼格式錯誤")
+                    break
+                }
+                return (team.code, team.expiresAt ?? expires)
+            } catch let e as TeamSupabaseError where e.isConflict {
+                lastError = e
+                continue   // 代碼撞號，換一組
+            } catch is CancellationError {
+                return nil
+            } catch {
+                lastError = error
+                break
+            }
+        }
+        let reason = lastError.flatMap { GroupRideErrorText.message(for: $0, action: "建立追蹤車隊") }
+            ?? "建立追蹤車隊失敗：請再試一次"
+        // 期間已切到別團：不把本團的失敗寫到別團畫面（departState 為單一值，屬於目前詳情團）
+        if detailRide?.id == rideId { departState = .failed("\(reason)（尚未出發）") }
+        return nil
+    }
+
+    private func writeDeparture(client: GroupRideSupabaseClient, ride: GroupRide, teamCode: String) async -> String? {
+        do {
+            var fresh = try await client.updateRide(rideId: ride.id, patch: .depart(teamCode: teamCode), expectedStatus: .open)
+            if fresh == nil {
+                // 條件不成立（團已不是 open）：重讀確認——可能上次寫回其實成功、只是回應遺失
+                fresh = try await client.fetchRide(code: ride.code)
+                guard let f = fresh, f.status == .departed,
+                      GroupRideDepartRules.isValidTrackingCode(f.trackingTeamCode) else {
+                    clearPendingDepart(rideId: ride.id)
+                    if let f = fresh { applyFreshRide(f) }
+                    if detailRide?.id == ride.id {
+                        departState = .failed("此團狀態已變更（\(fresh?.status.displayName ?? "查無此團")），未出發")
+                    }
+                    return nil
+                }
+            }
+            guard var f = fresh else { return nil }
+            if f.trackingTeamCode == nil { f.trackingTeamCode = teamCode }
+            clearPendingDepart(rideId: ride.id)
+            applyFreshRide(f)
+            if detailRide?.id == ride.id { departState = .idle }   // 別團的 departState（例如重試出發）不清掉
+            let code = f.trackingTeamCode ?? teamCode
+            if detailRide?.id == ride.id { detailMessage = .success("已出發！追蹤車隊 \(code)") }
+            return code
+        } catch {
+            var reason = GroupRideErrorText.message(for: error, action: "更新約騎狀態") ?? "更新約騎狀態被中斷"
+            while reason.hasSuffix("。") { reason.removeLast() }
+            // 期間已切到別團：不寫入（車隊碼已存 UserDefaults，回到原團時 openDetail 會還原「重試出發」）
+            if detailRide?.id == ride.id {
+                departState = .partialFailure(teamCode: teamCode,
+                                              message: "追蹤車隊 \(teamCode) 已建立，但\(reason)。請按「重試出發」（不會重複建隊）")
+            }
+            return nil
+        }
+    }
+
+    /// 不動 selectedRide：它綁 navigationDestination(item:)，換成新值會重建詳情頁；詳情頁以 detailRide 顯示最新狀態
+    private func applyFreshRide(_ ride: GroupRide) {
+        if detailRide?.id == ride.id {
+            rideGeneration += 1   // 作廢寫入前已發出的團資訊輪詢
+            detailRide = ride
+        }
+        insertOrReplaceIfPresent(ride)
+    }
+
+    /// 詳情頁「加入隊友追蹤」是否可用（團長出發後也可再按；其餘須已報名，不論是否已點名）
+    func canJoinTracking(_ ride: GroupRide) -> Bool {
+        if isLeader(ride), ride.status == .departed, GroupRideDepartRules.isValidTrackingCode(ride.trackingTeamCode) {
+            return true
+        }
+        return GroupRidePolicy.canJoinTracking(ride: ride, mySignup: mySignup)
     }
 
     /// 離開 .groupRide route：清掉 push 中的詳情與開團表單旗標（畫面已卸下，避免下次進入時殘留），
@@ -455,9 +895,13 @@ final class GroupRideController: ObservableObject {
         }
         if let shown = selectedRide {
             if shown.id == ride.id {
-                // 已在此團詳情：不重 push，直接顯示點名提示（若有）並重新整理
-                showPendingCheckinNotice(for: shown)
+                // 已在此團詳情：不重 push。openDetail 同團不覆寫 detailRide，
+                // 故先以剛查到的最新團資訊 applyFreshRide（同時作廢較舊的團資訊輪詢），
+                // 再重新整理名單、處理點名（若有），避免以舊 detailRide（例如仍是 open）判斷
+                openDetail(ride)
+                applyFreshRide(ride)
                 await refreshDetail(rideId: shown.id)
+                await processPendingCheckin(for: detailRide ?? ride)
                 return
             }
             // 正在看別團：先 pop 再 push，讓舊頁 onDisappear / 新頁 onAppear 依序執行。
@@ -469,7 +913,10 @@ final class GroupRideController: ObservableObject {
                 return
             }
         }
+        // 先切到此團的詳情狀態再 push：詳情頁 onAppear 的 openDetail 為同一團，不會清掉點名確認 / 提示
+        openDetail(ride)
         selectedRide = ride
+        await processPendingCheckin(for: ride)
     }
 
     /// 等到可以開啟 deep link；task 被取消回 false（不清除 pending：若為新連結取代則保留新 pending，若為主動離開則由 leaveGroupRideRoute 清除）

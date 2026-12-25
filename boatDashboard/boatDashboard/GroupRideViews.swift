@@ -9,7 +9,9 @@ import UniformTypeIdentifiers
 // 樣式：DSColor.background 底、DSColor.surface 列背景、模式色 accent（由上層 .dsAccent 注入）。
 // 本畫面不自帶 NavigationStack，由上層路由包覆。
 // 詳情頁「邀請」區塊：分享邀請（ShareLink，單一字串 = 摘要 + 落地頁連結，理由見 GroupRideInvite.swift）+ 邀請 QR。
-// 點名 / 出發屬後續階段；掃到點名 QR 時本階段只提示「即將開放」。
+// 詳情頁「點名 / 出發」區塊（規則見 GroupRideCheckin.swift）：
+// - 團長：已到 / 未到摘要、掃碼點名、名單列手動打勾、出發（確認對話框）→ 建追蹤車隊 → 加入隊友追蹤。
+// - 隊友：個人點名 QR（出示給團長）、掃團 QR 自我點名、出發後一鍵加入隊友追蹤。
 
 private let rideRowBackground = DSColor.surface
 
@@ -67,6 +69,8 @@ enum GroupRideFormat {
 @MainActor
 struct GroupRideView: View {
     @ObservedObject var controller: GroupRideController
+    /// 加入隊友追蹤（4 碼車隊碼）：AppView 接到 TeamTrackingController.joinTeam(code:) 並切隊友追蹤頁
+    var onJoinTracking: (String) -> Void = { _ in }
     @Environment(\.dsAccent) private var accent
 
     @State private var codeInput = ""
@@ -127,7 +131,7 @@ struct GroupRideView: View {
             .environment(\.dsAccent, accent)
         }
         .navigationDestination(item: $controller.selectedRide) { ride in
-            GroupRideDetailView(controller: controller, ride: ride)
+            GroupRideDetailView(controller: controller, ride: ride, onJoinTracking: onJoinTracking)
                 .environment(\.dsAccent, accent)
         }
     }
@@ -568,10 +572,13 @@ struct GroupRideCreateView: View {
 struct GroupRideDetailView: View {
     @ObservedObject var controller: GroupRideController
     let ride: GroupRide
+    var onJoinTracking: (String) -> Void = { _ in }
 
     @Environment(\.dsAccent) private var accent
     @Environment(\.scenePhase) private var scenePhase
     @State private var showCancelConfirm = false
+    @State private var showDepartConfirm = false
+    @State private var scanMode: GroupRideScanMode? = nil
 
     /// 控制器內同一團的最新資料（狀態可能被團長更新）；切團期間退回傳入值
     private var current: GroupRide {
@@ -587,6 +594,10 @@ struct GroupRideDetailView: View {
     var body: some View {
         List {
             infoSection
+            if controller.hasLoadedSignups {
+                leaderSection
+                memberCheckinSection
+            }
             inviteSection
             signupSection
             rosterSection
@@ -597,23 +608,40 @@ struct GroupRideDetailView: View {
         .tint(accent.color)
         .navigationTitle(current.title.isEmpty ? "約騎" : current.title)
         .navigationBarTitleDisplayMode(.inline)
-        .onAppear {
-            controller.openDetail(ride)
-            // openDetail 切團時會清 detailMessage，點名提示須在其後設定
-            controller.showPendingCheckinNotice(for: ride)
-        }
+        // 點名連結（deep link）由 GroupRideController.openPendingDeepLink 查團成功後處理，本頁不自行消費 pendingCheckin
+        .onAppear { controller.openDetail(ride) }
         .onDisappear { controller.closeDetail(ride.id) }
-        // TODO(階段3)：此處在查團前就消費同團待點名（離線時提示會被隨後的查團錯誤覆蓋）；
-        // 真點名改由 openPendingDeepLink 查團成功後觸發，屆時移除此 onChange 消費。
-        .onChange(of: controller.pendingCheckin) { _, new in
-            if new != nil { controller.showPendingCheckinNotice(for: current) }
+        .sheet(item: $scanMode) { mode in
+            GroupRideScanSheet(controller: controller, ride: current, mode: mode)
+                .environment(\.dsAccent, accent)
+        }
+        .confirmationDialog("確定出發？", isPresented: $showDepartConfirm, titleVisibility: .visible) {
+            Button("出發") { depart() }
+            Button("再等等", role: .cancel) {}
+        } message: {
+            let s = controller.checkinSummary
+            Text("\(s.text)。出發後會建立 12 小時的隊友追蹤車隊，此團不再開放報名 / 取消報名（仍可補點名）。")
+        }
+        .confirmationDialog("為隊員點名？",
+                            isPresented: Binding(get: { controller.checkinConfirmation != nil },
+                                                 set: { if !$0 { controller.checkinConfirmation = nil } }),
+                            titleVisibility: .visible,
+                            presenting: controller.checkinConfirmation) { confirmation in
+            Button("點名「\(GroupRideScanDecision.displayName(confirmation.signup.nickname))」") {
+                Task { await controller.confirmCheckin(confirmation) }
+            }
+            Button("不要點名", role: .cancel) { controller.checkinConfirmation = nil }
+        } message: { _ in
+            Text("此點名連結可能被轉傳；請確認本人在現場再點名。團碼只分享給信任的人。")
         }
         // 輪詢生命週期綁定畫面：離開頁面或 App 不在前景時 task 被取消，回到前景時重新整理並恢復輪詢
+        // 先判斷前景再 openDetail：進背景（inactive / background）只結束輪詢，不動詳情狀態；
+        // openDetail 同團不覆寫 detailRide（ride 是 push 當下的快照），最新狀態交給 refreshDetail。
         .task(id: PollKey(rideId: ride.id, active: scenePhase == .active)) {
-            controller.openDetail(ride)
             guard scenePhase == .active else { return }
+            controller.openDetail(ride)
             await controller.refreshDetail(rideId: ride.id)
-            await controller.pollSignups(rideId: ride.id, startImmediately: false)
+            await controller.pollDetail(rideId: ride.id, startImmediately: false)
         }
         .refreshable { await controller.refreshDetail(rideId: ride.id) }
         .confirmationDialog("確定取消報名？", isPresented: $showCancelConfirm, titleVisibility: .visible) {
@@ -676,12 +704,224 @@ struct GroupRideDetailView: View {
         }
     }
 
+    // MARK: 團長：點名摘要 / 掃碼點名 / 出發
+
+    @ViewBuilder
+    private var leaderSection: some View {
+        let r = current
+        if controller.isLeader(r) {
+            let summary = controller.checkinSummary
+            Section {
+                // 已到 / 未到摘要（醒目）
+                HStack(spacing: DSSpacing.lg) {
+                    summaryTile("已到", value: summary.arrived, tint: DSColor.success)
+                    summaryTile("未到", value: summary.absent, tint: DSColor.secondaryText)
+                }
+                .frame(maxWidth: .infinity)
+                .padding(.vertical, DSSpacing.xs)
+                .accessibilityElement(children: .combine)
+                .accessibilityLabel(summary.text)
+                .listRowBackground(rideRowBackground)
+
+                if GroupRidePolicy.canCheckIn(status: r.status, isLeader: true) {
+                    Button {
+                        scanMode = .leaderCheckin
+                    } label: {
+                        Label("掃碼點名", systemImage: "qrcode.viewfinder")
+                    }
+                    .buttonStyle(SecondaryPillButtonStyle(tint: accent.color))
+                    .listRowBackground(rideRowBackground)
+                }
+
+                departControl(for: r)
+                    .listRowBackground(rideRowBackground)
+            } header: {
+                Text("點名與出發（團長）")
+            } footer: {
+                Text("掃隊員的個人點名 QR，或點名單中的名字切換已到 / 未到。個人 QR 可被翻拍轉傳，請確認本人在場。")
+            }
+        }
+    }
+
+    private func summaryTile(_ label: String, value: Int, tint: Color) -> some View {
+        VStack(spacing: 2) {
+            Text("\(value)")
+                .font(DSFont.display)
+                .foregroundStyle(tint)
+                .lineLimit(1)
+                .minimumScaleFactor(0.5)
+            Text(label).font(DSFont.label).foregroundStyle(DSColor.secondaryText)
+        }
+        .frame(maxWidth: .infinity)
+    }
+
+    @ViewBuilder
+    private func departControl(for r: GroupRide) -> some View {
+        switch r.status {
+        case .open:
+            VStack(alignment: .leading, spacing: DSSpacing.xs) {
+                switch controller.departState {
+                case .inProgress:
+                    HStack(spacing: DSSpacing.sm) {
+                        ProgressView()
+                        Text("出發中：建立追蹤車隊…").foregroundStyle(DSColor.secondaryText)
+                    }
+                case .partialFailure(let code, let message):
+                    Label(message, systemImage: "exclamationmark.triangle.fill")
+                        .font(DSFont.bodySmall)
+                        .foregroundStyle(DSColor.warning)
+                    Button("重試出發（沿用車隊 \(code)）") { depart() }
+                        .buttonStyle(PrimaryPillButtonStyle(tint: accent.color, onTint: accent.onColor))
+                        .disabled(controller.isBusy)
+                case .failed(let message):
+                    Label(message, systemImage: "exclamationmark.triangle.fill")
+                        .font(DSFont.bodySmall)
+                        .foregroundStyle(DSColor.danger)
+                    departButton
+                case .idle:
+                    departButton
+                }
+            }
+        case .departed:
+            if let code = r.trackingTeamCode, GroupRideDepartRules.isValidTrackingCode(code) {
+                Label("已出發・追蹤車隊 \(code)", systemImage: "flag.checkered")
+                    .font(DSFont.bodySmall)
+                    .foregroundStyle(DSColor.info)
+            } else {
+                Label("已出發（未綁定追蹤車隊）", systemImage: "flag.checkered")
+                    .font(DSFont.bodySmall)
+                    .foregroundStyle(DSColor.secondaryText)
+            }
+        default:
+            Label("此團\(r.status.displayName)", systemImage: "lock.fill")
+                .font(DSFont.bodySmall)
+                .foregroundStyle(DSColor.secondaryText)
+        }
+    }
+
+    private var departButton: some View {
+        Button {
+            showDepartConfirm = true
+        } label: {
+            Label("出發", systemImage: "flag.checkered")
+        }
+        .buttonStyle(PrimaryPillButtonStyle(tint: accent.color, onTint: accent.onColor))
+        .disabled(controller.isBusy)
+    }
+
+    private func depart() {
+        let r = current
+        Task {
+            // 團長出發後自己加入追蹤（既有 TeamTrackingController.joinTeam 流程，由 AppView 接線）。
+            // 僅在仍停留於該團詳情時自動跳轉；等待期間已離開（onDisappear → closeDetail 清掉 detailRide）
+            // 就不把使用者拉走，回到詳情頁可用「加入隊友追蹤」手動加入。
+            if let code = await controller.depart(r), controller.detailRide?.id == r.id {
+                onJoinTracking(code)
+            }
+        }
+    }
+
+    // MARK: 隊友：個人點名 QR / 掃團 QR 自我點名 / 加入隊友追蹤
+
+    @ViewBuilder
+    private var memberCheckinSection: some View {
+        let r = current
+        let leader = controller.isLeader(r)
+        let me = controller.mySignup
+        let registered = me?.isRegistered == true
+        let showCheckin = !leader && GroupRidePolicy.statusAllowsCheckIn(r.status)
+        let showJoin = r.status == .departed && GroupRideDepartRules.isValidTrackingCode(r.trackingTeamCode)
+        if showCheckin || showJoin {
+            Section {
+                if showJoin {
+                    if controller.canJoinTracking(r), let code = r.trackingTeamCode {
+                        Button {
+                            onJoinTracking(code)
+                        } label: {
+                            Label("加入隊友追蹤（車隊 \(code)）", systemImage: "person.2.wave.2.fill")
+                        }
+                        .buttonStyle(PrimaryPillButtonStyle(tint: accent.color, onTint: accent.onColor))
+                        .listRowBackground(rideRowBackground)
+                    } else {
+                        Label("此團已出發。只有已報名的隊友可以加入隊友追蹤；出發後無法再報名。",
+                              systemImage: "person.2.slash")
+                            .font(DSFont.bodySmall)
+                            .foregroundStyle(DSColor.secondaryText)
+                            .listRowBackground(rideRowBackground)
+                    }
+                }
+                if showCheckin {
+                    if registered, let me {
+                        if let t = GroupRideCheckinFormat.timeText(me.checkedInAt) {
+                            Label("你已點名（\(t)）", systemImage: "checkmark.seal.fill")
+                                .foregroundStyle(DSColor.success)
+                                .listRowBackground(rideRowBackground)
+                        } else {
+                            personalQR(for: r, signup: me)
+                            Button {
+                                scanMode = .selfCheckin
+                            } label: {
+                                Label("掃團 QR 點名", systemImage: "qrcode.viewfinder")
+                            }
+                            .buttonStyle(SecondaryPillButtonStyle(tint: accent.color))
+                            .listRowBackground(rideRowBackground)
+                        }
+                    } else if r.status == .open {
+                        Label("報名後才能點名：請先在下方按「報名」。", systemImage: "info.circle")
+                            .font(DSFont.bodySmall)
+                            .foregroundStyle(DSColor.secondaryText)
+                            .listRowBackground(rideRowBackground)
+                    }
+                }
+            } header: {
+                Text(showJoin ? "出發與點名" : "點名")
+            } footer: {
+                if showCheckin && registered && me?.isCheckedIn != true {
+                    Text("到集合點後把個人 QR 出示給團長掃描，或掃團長出示的邀請 QR 自我點名。")
+                }
+            }
+        }
+    }
+
+    @ViewBuilder
+    private func personalQR(for r: GroupRide, signup: RideSignup) -> some View {
+        if let payload = GroupRidePersonalQR.payload(ride: r, deviceId: controller.deviceId) {
+            let name = GroupRideScanDecision.displayName(signup.nickname)
+            GroupRideInviteQRView(payload: payload, headline: name, isCode: false, caption: "出示給團長掃碼點名",
+                                  accessibilityText: "\(name) 的個人點名 QR Code")
+                .frame(maxWidth: .infinity)
+                .padding(.vertical, DSSpacing.xs)
+                .listRowBackground(rideRowBackground)
+        } else {
+            Label("無法產生個人點名 QR", systemImage: "exclamationmark.triangle.fill")
+                .font(DSFont.bodySmall)
+                .foregroundStyle(DSColor.warning)
+                .listRowBackground(rideRowBackground)
+        }
+    }
+
     // MARK: Invite（分享 + QR）
 
-    /// 只在報名中顯示：已出發 / 結束 / 取消 / 未知狀態的團無法報名，不再提供邀請
+    /// 報名中：分享 + 邀請 QR。已出發：只給團長顯示同一個 QR，讓遲到隊員掃碼補點名（不提供分享、不可報名）。
+    /// 已結束 / 取消 / 未知狀態不顯示。
     @ViewBuilder
     private var inviteSection: some View {
         let r = current
+        if r.status == .departed, controller.isLeader(r), let url = GroupRideInvite.landingURL(for: r) {
+            Section {
+                GroupRideInviteQRView(payload: url.absoluteString,
+                                      headline: GroupRideLink.linkCode(r.code) ?? r.code,
+                                      isCode: true,
+                                      caption: "遲到的隊員掃此 QR 自我點名")
+                    .frame(maxWidth: .infinity)
+                    .padding(.vertical, DSSpacing.xs)
+                    .listRowBackground(rideRowBackground)
+            } header: {
+                Text("補點名 QR")
+            } footer: {
+                Text("已出發的團不可報名；已報名但未點名的隊員可掃此 QR 補點名。")
+            }
+        }
         if r.status == .open {
             Section {
                 if let url = GroupRideInvite.landingURL(for: r) {
@@ -693,7 +933,10 @@ struct GroupRideDetailView: View {
                     .listRowBackground(rideRowBackground)
 
                     GroupRideInviteQRView(payload: url.absoluteString,
-                                          code: GroupRideLink.linkCode(r.code) ?? r.code)
+                                          headline: GroupRideLink.linkCode(r.code) ?? r.code,
+                                          isCode: true,
+                                          caption: controller.isLeader(r) ? "掃碼看約騎 / 報名・已報名隊友掃此自我點名"
+                                                                          : "掃碼看約騎 / 報名")
                         .frame(maxWidth: .infinity)
                         .padding(.vertical, DSSpacing.xs)
                         .listRowBackground(rideRowBackground)
@@ -827,33 +1070,85 @@ struct GroupRideDetailView: View {
                     .listRowBackground(rideRowBackground)
             }
             ForEach(rows) { row in
-                HStack(spacing: DSSpacing.sm) {
-                    Image(systemName: "person.crop.circle.fill")
-                        .foregroundStyle(row.isLeader ? DSColor.warning : DSColor.tertiaryText)
-                    Text(row.signup.nickname.isEmpty ? "未命名" : row.signup.nickname)
-                        .foregroundStyle(DSColor.onSurface)
-                        .lineLimit(1)
-                    Spacer(minLength: 0)
-                    if row.isMe { DSTag(text: "我", tint: accent.color) }
-                    if row.isLeader { DSTag(text: "團長", systemImage: "crown.fill", tint: DSColor.warning) }
-                }
-                .listRowBackground(rideRowBackground)
+                rosterRow(row, ride: current, canToggle: canToggle)
+                    .listRowBackground(rideRowBackground)
             }
         } header: {
-            Text(controller.hasLoadedSignups ? "報名名單（\(rows.count) 人）" : "報名名單")
+            if controller.hasLoadedSignups {
+                Text("報名名單（\(rows.count) 人・\(controller.checkinSummary.text)）")
+            } else {
+                Text("報名名單")
+            }
         } footer: {
-            Text("停留在此頁時每 10 秒自動更新。")
+            Text(canToggle ? "點名字切換已到 / 未到。停留在此頁時每 10 秒自動更新。"
+                           : "停留在此頁時每 10 秒自動更新。")
+        }
+    }
+
+    /// 只有團長、團 open / departed 可手動打勾（隊友不可打勾別人；controller 端再擋一次）
+    private var canToggle: Bool {
+        GroupRidePolicy.canCheckIn(status: current.status, isLeader: controller.isLeader(current))
+    }
+
+    @ViewBuilder
+    private func rosterRow(_ row: GroupRideRosterRow, ride r: GroupRide, canToggle: Bool) -> some View {
+        let inFlight = controller.isCheckinInFlight(rideId: r.id, deviceId: row.signup.deviceId)
+        let content = HStack(spacing: DSSpacing.sm) {
+            if canToggle {
+                Image(systemName: row.signup.isCheckedIn ? "checkmark.circle.fill" : "circle")
+                    .foregroundStyle(row.signup.isCheckedIn ? DSColor.success : DSColor.tertiaryText)
+                    .font(DSFont.body)
+            } else {
+                Image(systemName: "person.crop.circle.fill")
+                    .foregroundStyle(row.isLeader ? DSColor.warning : DSColor.tertiaryText)
+            }
+            Text(row.signup.nickname.isEmpty ? "未命名" : row.signup.nickname)
+                .foregroundStyle(DSColor.onSurface)
+                .lineLimit(1)
+            Spacer(minLength: 0)
+            if inFlight {
+                ProgressView().controlSize(.small)
+            } else if let t = GroupRideCheckinFormat.timeText(row.signup.checkedInAt) {
+                DSTag(text: "已到 \(t)", systemImage: "checkmark", tint: DSColor.success)
+            }
+            if row.isMe { DSTag(text: "我", tint: accent.color) }
+            if row.isLeader { DSTag(text: "團長", systemImage: "crown.fill", tint: DSColor.warning) }
+        }
+        .contentShape(Rectangle())
+
+        if canToggle {
+            Button {
+                let deviceId = row.signup.deviceId
+                Task { await controller.toggleCheckin(r, deviceId: deviceId) }
+            } label: {
+                content
+            }
+            .buttonStyle(.plain)
+            .disabled(inFlight)
+            .accessibilityLabel("\(row.signup.nickname)，\(row.signup.isCheckedIn ? "已到" : "未到")")
+            .accessibilityHint(row.signup.isCheckedIn ? "點兩下取消點名" : "點兩下點名")
+        } else {
+            content
         }
     }
 }
 
 // MARK: - 邀請 QR 區塊
 
-/// 固定白底黑碼（深色模式也維持，確保相機可掃）+ 團碼大字 + 說明。
-/// QR 以 nearest 取樣整數倍產生，顯示時 `.interpolation(.none)` 放大不糊。
+/// 固定白底黑碼（深色模式也維持，確保相機可掃）+ 大字（團碼或暱稱）+ 說明。
+/// 邀請 QR 與個人點名 QR 共用。QR 以 nearest 取樣整數倍產生，顯示時 `.interpolation(.none)` 放大不糊。
 struct GroupRideInviteQRView: View {
     let payload: String
-    let code: String
+    /// 大字：邀請 QR 為團碼、個人點名 QR 為暱稱
+    let headline: String
+    /// headline 是否為團碼（等寬大字 + 逐字朗讀）。由呼叫端明確指定，不以內容反推
+    /// （6 碼英數暱稱如「RIDER2」也會通過團碼格式檢查）。
+    let isCode: Bool
+    var caption: String = "掃碼看約騎 / 報名"
+    /// nil = 「約騎邀請 QR Code，團碼 …」
+    var accessibilityText: String? = nil
+
+    private var qrLabel: String { accessibilityText ?? "約騎邀請 QR Code，團碼 \(headline)" }
 
     @State private var image: CGImage? = nil
     @State private var failed = false
@@ -864,7 +1159,7 @@ struct GroupRideInviteQRView: View {
         VStack(spacing: DSSpacing.xs) {
             Group {
                 if let image {
-                    Image(image, scale: 1, label: Text("約騎邀請 QR Code，團碼 \(code)"))
+                    Image(image, scale: 1, label: Text(qrLabel))
                         .interpolation(.none)
                         .resizable()
                         .scaledToFit()
@@ -879,14 +1174,15 @@ struct GroupRideInviteQRView: View {
             }
             .frame(width: Self.side, height: Self.side)
 
-            Text(code)
-                .font(.system(size: 34, weight: .bold, design: .monospaced))
-                .tracking(4)
+            Text(headline)
+                .font(isCode ? .system(size: 34, weight: .bold, design: .monospaced)
+                             : .system(size: 26, weight: .bold))
+                .tracking(isCode ? 4 : 0)
                 .foregroundStyle(Color.black)
                 .lineLimit(1)
                 .minimumScaleFactor(0.5)
-                .accessibilityLabel("團碼 \(code.map { String($0) }.joined(separator: " "))")
-            Text("掃碼看約騎 / 報名")
+                .accessibilityLabel(isCode ? "團碼 \(headline.map { String($0) }.joined(separator: " "))" : headline)
+            Text(caption)
                 .font(DSFont.bodySmall)
                 .foregroundStyle(Color.black.opacity(0.7))
         }

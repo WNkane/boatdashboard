@@ -156,19 +156,78 @@ final class GroupRideSupabaseClient {
         return rows.first
     }
 
-    /// 取消報名：PATCH status=cancelled、清點名兩欄（null）、updated_at
+    /// 取消報名：upsert on_conflict ride_id,device_id，status=cancelled、清點名兩欄（null）、updated_at。
+    /// 無既有列時也成立（與 Android 版一致）。
     @discardableResult
-    func cancelSignup(rideId: String, deviceId: String, now: Date = Date()) async throws -> RideSignup? {
-        let body = try base.encodeJSON(RideSignupCancelPayload(updatedAt: now))
+    func cancelSignup(rideId: String, deviceId: String, nickname: String, now: Date = Date()) async throws -> RideSignup? {
+        let payload = RideSignupCancelPayload(rideId: rideId, deviceId: deviceId, nickname: nickname, updatedAt: now)
+        let body = try base.encodeJSON(payload)
+        let data = try await base.send("POST", path: "ride_signups",
+                                       query: [URLQueryItem(name: "on_conflict", value: "ride_id,device_id")],
+                                       body: body,
+                                       prefer: "resolution=merge-duplicates,return=representation")
+        let rows: [RideSignup] = try base.decodeJSON(data)
+        return rows.first
+    }
+
+    // MARK: Check-in
+
+    /// 點名 PATCH 的 query（純函式，可測）：限定 ride_id / device_id / registered，並以點名欄位狀態做條件更新：
+    /// - 點名：`checked_in_at=is.null`（已被點名者不覆寫原時間 / 點名人，防兩台同時點名競態）
+    /// - 取消點名：`checked_in_at=not.is.null`
+    static func checkinQuery(rideId: String, deviceId: String, checkingIn: Bool) -> [URLQueryItem] {
+        [
+            URLQueryItem(name: "ride_id", value: "eq.\(rideId)"),
+            URLQueryItem(name: "device_id", value: "eq.\(deviceId)"),
+            URLQueryItem(name: "status", value: "eq.\(RideSignupStatus.registered.rawValue)"),
+            URLQueryItem(name: "checked_in_at", value: checkingIn ? "is.null" : "not.is.null"),
+        ]
+    }
+
+    /// 點名 / 取消點名（PATCH 只送點名兩欄 + updated_at）。
+    /// 回傳 nil = 條件不成立、沒有列被更新（點名時：已被點名；取消時：本來就未點名）——呼叫端視為冪等成功並重讀名單。
+    func setCheckin(rideId: String, deviceId: String, payload: RideCheckinPayload) async throws -> RideSignup? {
+        let checkingIn = payload.checkedInAt != nil
+        let body = try base.encodeJSON(payload)
         let data = try await base.send("PATCH", path: "ride_signups",
-                                       query: [
-                                           URLQueryItem(name: "ride_id", value: "eq.\(rideId)"),
-                                           URLQueryItem(name: "device_id", value: "eq.\(deviceId)"),
-                                       ],
+                                       query: Self.checkinQuery(rideId: rideId, deviceId: deviceId, checkingIn: checkingIn),
                                        body: body,
                                        prefer: "return=representation")
         let rows: [RideSignup] = try base.decodeJSON(data)
         return rows.first
+    }
+
+    // MARK: Depart（團狀態 / 追蹤車隊碼）
+
+    /// 團狀態 PATCH 的 query：限定 id，`expectedStatus` 有值時加條件（出發只在 open 時成立，防重複出發）；
+    /// select 限定 rideColumns（回傳不含 gpx_text）
+    static func rideUpdateQuery(rideId: String, expectedStatus: GroupRideStatus?) -> [URLQueryItem] {
+        var q = [
+            URLQueryItem(name: "id", value: "eq.\(rideId)"),
+        ]
+        if let expectedStatus { q.append(URLQueryItem(name: "status", value: "eq.\(expectedStatus.rawValue)")) }
+        q.append(URLQueryItem(name: "select", value: rideSelect))
+        return q
+    }
+
+    /// 更新團狀態 / 追蹤車隊碼（欄位限定 PATCH，不整列覆寫）。回傳 nil = 條件不成立（例如已不是 open）。
+    func updateRide(rideId: String, patch: GroupRideStatusPatch, expectedStatus: GroupRideStatus?) async throws -> GroupRide? {
+        if let code = patch.trackingTeamCode, !GroupRideDepartRules.isValidTrackingCode(code) {
+            throw TeamSupabaseError.invalidInput("追蹤車隊碼須為 4 位數字")
+        }
+        let body = try base.encodeJSON(patch)
+        let data = try await base.send("PATCH", path: "group_rides",
+                                       query: Self.rideUpdateQuery(rideId: rideId, expectedStatus: expectedStatus),
+                                       body: body,
+                                       prefer: "return=representation")
+        let rows: [GroupRide] = try base.decodeJSON(data)
+        return rows.first
+    }
+
+    /// 出發用追蹤車隊（單次）：建在約騎同一個伺服器（本 client 的 base = 固定內建專案），
+    /// purpose=ride、有效期由呼叫端給（出發起 12 小時）。撞號拋 409，由 controller 換碼重試。
+    func createTrackingTeam(code: String, expiresAt: Date) async throws -> TeamRecord {
+        try await base.createTeam(code: code, purpose: TeamPurpose.ride, expiresAt: expiresAt)
     }
 
     /// 某團報名中名單（依報名時間）

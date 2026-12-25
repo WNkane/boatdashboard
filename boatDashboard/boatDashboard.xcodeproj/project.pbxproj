@@ -96,6 +96,8 @@
 		AA0066002F670002004803AC /* GroupRideController.swift in Sources */ = {isa = PBXBuildFile; fileRef = AA0066012F670002004803AC /* GroupRideController.swift */; };
 		AA0067002F670002004803AC /* GroupRideViews.swift in Sources */ = {isa = PBXBuildFile; fileRef = AA0067012F670002004803AC /* GroupRideViews.swift */; };
 		AA0069002F670002004803AC /* GroupRideInvite.swift in Sources */ = {isa = PBXBuildFile; fileRef = AA0069012F670002004803AC /* GroupRideInvite.swift */; };
+		AA0070002F670002004803AC /* GroupRideCheckin.swift in Sources */ = {isa = PBXBuildFile; fileRef = AA0070012F670002004803AC /* GroupRideCheckin.swift */; };
+		AA0071002F670002004803AC /* GroupRideScanner.swift in Sources */ = {isa = PBXBuildFile; fileRef = AA0071012F670002004803AC /* GroupRideScanner.swift */; };
 		AA0068002F670002004803AC /* GroupRideTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = AA0068012F670002004803AC /* GroupRideTests.swift */; };
 		AA0062002F670002004803AC /* WeatherAnnouncementTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = AA0062012F670002004803AC /* WeatherAnnouncementTests.swift */; };
 		AA003E002F670002004803AC /* CyclingComputer.swift in Sources */ = {isa = PBXBuildFile; fileRef = AA003E012F670002004803AC /* CyclingComputer.swift */; };
@@ -272,6 +274,8 @@
 		AA0066012F670002004803AC /* GroupRideController.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = GroupRideController.swift; sourceTree = "<group>"; };
 		AA0067012F670002004803AC /* GroupRideViews.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = GroupRideViews.swift; sourceTree = "<group>"; };
 		AA0069012F670002004803AC /* GroupRideInvite.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = GroupRideInvite.swift; sourceTree = "<group>"; };
+		AA0070012F670002004803AC /* GroupRideCheckin.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = GroupRideCheckin.swift; sourceTree = "<group>"; };
+		AA0071012F670002004803AC /* GroupRideScanner.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = GroupRideScanner.swift; sourceTree = "<group>"; };
 		AA0068012F670002004803AC /* GroupRideTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = GroupRideTests.swift; sourceTree = "<group>"; };
 		AA0062012F670002004803AC /* WeatherAnnouncementTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = WeatherAnnouncementTests.swift; sourceTree = "<group>"; };
 		AA003E012F670002004803AC /* CyclingComputer.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = CyclingComputer.swift; sourceTree = "<group>"; };
@@ -412,6 +416,8 @@
 				AA0066012F670002004803AC /* GroupRideController.swift */,
 				AA0067012F670002004803AC /* GroupRideViews.swift */,
 				AA0069012F670002004803AC /* GroupRideInvite.swift */,
+				AA0070012F670002004803AC /* GroupRideCheckin.swift */,
+				AA0071012F670002004803AC /* GroupRideScanner.swift */,
 				AA003E012F670002004803AC /* CyclingComputer.swift */,
 				AA003F012F670002004803AC /* CyclingComputerView.swift */,
 				AA0040012F670002004803AC /* FITExport.swift */,
@@ -761,6 +767,8 @@
 				AA0066002F670002004803AC /* GroupRideController.swift in Sources */,
 				AA0067002F670002004803AC /* GroupRideViews.swift in Sources */,
 				AA0069002F670002004803AC /* GroupRideInvite.swift in Sources */,
+				AA0070002F670002004803AC /* GroupRideCheckin.swift in Sources */,
+				AA0071002F670002004803AC /* GroupRideScanner.swift in Sources */,
 				AA003E002F670002004803AC /* CyclingComputer.swift in Sources */,
 				AA003F002F670002004803AC /* CyclingComputerView.swift in Sources */,
 				AA0040002F670002004803AC /* FITExport.swift in Sources */,
@@ -1014,6 +1022,7 @@
 				INFOPLIST_FILE = boatDashboard/Info.plist;
 				INFOPLIST_KEY_CFBundleDisplayName = "零撞牆";
 				INFOPLIST_KEY_NSBluetoothAlwaysUsageDescription = "需要藍牙以連接心率/功率感測器，並在隊友追蹤時偵測附近隊友是否掉隊。";
+				INFOPLIST_KEY_NSCameraUsageDescription = "需要使用相機掃描約騎 QR Code，以便團長為隊員點名或隊友掃團 QR 自我點名。";
 				INFOPLIST_KEY_NSHealthShareUsageDescription = "零撞牆需要讀取您的心率資料，以便在訓練時顯示即時心跳與心率區間。";
 				INFOPLIST_KEY_NSHealthUpdateUsageDescription = "零撞牆不會寫入健康資料。";
 				INFOPLIST_KEY_NSLocationAlwaysAndWhenInUseUsageDescription = "需要持續定位以追蹤划槳路線與計算距離。";
@@ -1052,6 +1061,7 @@
 				INFOPLIST_FILE = boatDashboard/Info.plist;
 				INFOPLIST_KEY_CFBundleDisplayName = "零撞牆";
 				INFOPLIST_KEY_NSBluetoothAlwaysUsageDescription = "需要藍牙以連接心率/功率感測器，並在隊友追蹤時偵測附近隊友是否掉隊。";
+				INFOPLIST_KEY_NSCameraUsageDescription = "需要使用相機掃描約騎 QR Code，以便團長為隊員點名或隊友掃團 QR 自我點名。";
 				INFOPLIST_KEY_NSHealthShareUsageDescription = "零撞牆需要讀取您的心率資料，以便在訓練時顯示即時心跳與心率區間。";
 				INFOPLIST_KEY_NSHealthUpdateUsageDescription = "零撞牆不會寫入健康資料。";
 				INFOPLIST_KEY_NSLocationAlwaysAndWhenInUseUsageDescription = "需要持續定位以追蹤划槳路線與計算距離。";

@@ -323,7 +323,7 @@ struct GroupRide: Decodable, Hashable, Identifiable {
     var ascentMeters: Double?
     var leaderDeviceId: String
     var leaderNickname: String?
-    /// （階段 3 預留）出發後綁定的隊友追蹤 4 碼隊伍代碼
+    /// 出發後綁定的隊友追蹤 4 碼隊伍代碼（SQL check ^[0-9]{4}$）
     var trackingTeamCode: String?
     var status: GroupRideStatus
     var expiresAt: Date?
@@ -545,12 +545,19 @@ struct RideSignupUpsertPayload: Encodable, Equatable {
     }
 }
 
-/// 取消報名（PATCH ride_signups?ride_id=eq.&device_id=eq.）：status=cancelled 並清點名兩欄（送 null）
+/// 取消報名（upsert on_conflict ride_id,device_id；與 Android 版語意一致）：
+/// status=cancelled 並清點名兩欄（送 null）。用 upsert 而非 PATCH：無既有列時也成立（寫入一筆 cancelled 列），
+/// 有既有列時 merge-duplicates 只更新 payload 內欄位。nickname 一併送出（insert 路徑需要 NOT NULL 欄位）。
 struct RideSignupCancelPayload: Encodable, Equatable {
+    var rideId: String
+    var deviceId: String
+    var nickname: String
     var updatedAt: Date
 
     enum CodingKeys: String, CodingKey {
-        case status
+        case rideId = "ride_id"
+        case deviceId = "device_id"
+        case nickname, status
         case checkedInAt = "checked_in_at"
         case checkedInByDeviceId = "checked_in_by_device_id"
         case updatedAt = "updated_at"
@@ -558,6 +565,9 @@ struct RideSignupCancelPayload: Encodable, Equatable {
 
     func encode(to encoder: Encoder) throws {
         var c = encoder.container(keyedBy: CodingKeys.self)
+        try c.encode(rideId, forKey: .rideId)
+        try c.encode(deviceId, forKey: .deviceId)
+        try c.encode(nickname, forKey: .nickname)
         try c.encode(RideSignupStatus.cancelled.rawValue, forKey: .status)
         try c.encodeNil(forKey: .checkedInAt)
         try c.encodeNil(forKey: .checkedInByDeviceId)
@@ -608,13 +618,14 @@ enum GroupRidePolicy {
         return s.status == .registered
     }
 
-    /// （階段 3 預留）可否點名：只有團長、團為 open 或 departed（出發後仍可補點遲到者）
+    /// 團長可否為隊員點名 / 取消點名（掃碼或手動）：只有團長、團為 open 或 departed（出發後仍可補點遲到者）。
+    /// 隊友自我點名見 GroupRidePolicy.canSelfCheckIn（GroupRideCheckin.swift）。
     static func canCheckIn(status: GroupRideStatus, isLeader: Bool) -> Bool {
         guard isLeader else { return false }
         return status == .open || status == .departed
     }
 
-    /// （階段 3 預留）可否按出發：只有團長、團為 open
+    /// 可否按出發：只有團長、團為 open（已出發不可重複出發）
     static func canDepart(status: GroupRideStatus, isLeader: Bool) -> Bool {
         isLeader && status == .open
     }

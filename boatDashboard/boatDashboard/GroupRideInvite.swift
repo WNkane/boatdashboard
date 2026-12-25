@@ -232,7 +232,7 @@ enum GroupRideDeepLinkFailurePlan: Equatable {
 
 // MARK: - Deep link：pending 保存與消費（值型別，控制器包一層 @Published）
 
-/// 點名 QR 掃描結果（階段 3 由詳情頁取出後執行點名）
+/// 點名連結（bonkfree://checkin/…）待處理項；查團成功後由 GroupRideController.processPendingCheckin 取出
 struct GroupRidePendingCheckin: Equatable {
     var code: String
     var deviceId: String
@@ -288,17 +288,12 @@ struct GroupRideDeepLinkInbox: Equatable {
     }
 }
 
-// MARK: - 點名 QR（階段 2 只提示，不執行點名）
+// MARK: - 個人點名 QR
 
-enum GroupRideCheckinNotice {
-    /// 掃到點名 QR 後的詳情頁提示。本階段**不會**寫入點名，文字不可暗示已完成。
-    static func banner(scanned: GroupRidePendingCheckin, isLeader: Bool, myDeviceId: String) -> GroupRideBanner {
-        if !myDeviceId.isEmpty, scanned.deviceId.lowercased() == myDeviceId.lowercased() {
-            return .info("這是你自己的點名 QR，需由團長掃描。點名功能即將開放，目前尚未點名。")
-        }
-        if isLeader {
-            return .info("已掃描隊員的點名 QR。點名功能即將開放，本次尚未完成點名。")
-        }
-        return .warning("點名 QR 需由團長掃描。點名功能即將開放，目前尚未點名。")
+enum GroupRidePersonalQR {
+    /// 個人點名 QR 內容：`bonkfree://checkin/團碼/device_id`（GroupRideLink.checkinURL 組裝）；不合法回 nil
+    static func payload(ride: GroupRide, deviceId: String) -> String? {
+        guard let code = GroupRideLink.linkCode(ride.code) else { return nil }
+        return GroupRideLink.checkinURL(code: code, deviceId: deviceId)?.absoluteString
     }
 }

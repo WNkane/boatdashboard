@@ -241,6 +241,40 @@ struct AppView: View {
         }
     }
 
+    // MARK: - 約騎 → 隊友追蹤
+
+    /// 約騎出發後加入隊友追蹤：只接線既有 TeamTrackingController.joinTeam(code:)，不複製追蹤邏輯。
+    /// 車隊由約騎建在固定內建專案；隊友追蹤啟動時已清除自訂覆寫，正常即為內建伺服器。
+    /// 若連到其他伺服器（設定檔 / 開發者入口），不加入（該伺服器上沒有這個車隊），只切頁並提示。
+    /// 已在其他車隊時不自動離隊（可能正在共享位置），切頁並提示先離開。
+    private func joinTrackingTeam(code: String) {
+        let tc = teamTrackingController
+        let plan = MainActor.assumeIsolated {
+            GroupRideTrackingJoinPlan.decide(targetCode: code, currentTeamCode: tc.teamCode,
+                                             trackingServer: tc.config?.url,
+                                             builtInServer: TeamSupabaseConfig.builtIn?.url)
+        }
+        switch plan {
+        case .invalidCode:
+            return
+        case .alreadyInTeam:
+            currentRoute = .teamTracking
+        case .inOtherTeam(let current):
+            MainActor.assumeIsolated {
+                tc.statusMessage = "你目前在車隊 \(current)：請先離開，再輸入約騎車隊 \(code) 加入"
+            }
+            currentRoute = .teamTracking
+        case .serverMismatch:
+            MainActor.assumeIsolated {
+                tc.statusMessage = "隊友追蹤目前連到非內建伺服器，無法加入約騎車隊 \(code)；請恢復內建伺服器後再加入"
+            }
+            currentRoute = .teamTracking
+        case .join(let target):
+            currentRoute = .teamTracking
+            Task { @MainActor in await tc.joinTeam(code: target) }
+        }
+    }
+
     private var isLive: Bool { currentRoute.isLiveDashboard }
 
     private var mainContent: some View {
@@ -309,7 +343,7 @@ struct AppView: View {
             ErgDashboardView(currentRoute: $currentRoute, workoutPlan: plan)
                 .toolbar(.hidden, for: .navigationBar)
         case .groupRide:
-            GroupRideView(controller: groupRideController)
+            GroupRideView(controller: groupRideController, onJoinTracking: { code in joinTrackingTeam(code: code) })
                 .navigationTitle("約騎")
         }
     }
