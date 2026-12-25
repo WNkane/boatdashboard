@@ -90,6 +90,7 @@
 		AA003D002F670002004803AC /* FuelingPlanGeneratorTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = AA003D012F670002004803AC /* FuelingPlanGeneratorTests.swift */; };
 		AA0060002F670002004803AC /* WeatherAnnouncement.swift in Sources */ = {isa = PBXBuildFile; fileRef = AA0060012F670002004803AC /* WeatherAnnouncement.swift */; };
 		AA0061002F670002004803AC /* WeatherAnnouncementView.swift in Sources */ = {isa = PBXBuildFile; fileRef = AA0061012F670002004803AC /* WeatherAnnouncementView.swift */; };
+		AA0063002F670002004803AC /* DesignTokens.swift in Sources */ = {isa = PBXBuildFile; fileRef = AA0063012F670002004803AC /* DesignTokens.swift */; };
 		AA0062002F670002004803AC /* WeatherAnnouncementTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = AA0062012F670002004803AC /* WeatherAnnouncementTests.swift */; };
 		AA003E002F670002004803AC /* CyclingComputer.swift in Sources */ = {isa = PBXBuildFile; fileRef = AA003E012F670002004803AC /* CyclingComputer.swift */; };
 		AA003F002F670002004803AC /* CyclingComputerView.swift in Sources */ = {isa = PBXBuildFile; fileRef = AA003F012F670002004803AC /* CyclingComputerView.swift */; };
@@ -259,6 +260,7 @@
 		AA003D012F670002004803AC /* FuelingPlanGeneratorTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = FuelingPlanGeneratorTests.swift; sourceTree = "<group>"; };
 		AA0060012F670002004803AC /* WeatherAnnouncement.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = WeatherAnnouncement.swift; sourceTree = "<group>"; };
 		AA0061012F670002004803AC /* WeatherAnnouncementView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = WeatherAnnouncementView.swift; sourceTree = "<group>"; };
+		AA0063012F670002004803AC /* DesignTokens.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = DesignTokens.swift; sourceTree = "<group>"; };
 		AA0062012F670002004803AC /* WeatherAnnouncementTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = WeatherAnnouncementTests.swift; sourceTree = "<group>"; };
 		AA003E012F670002004803AC /* CyclingComputer.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = CyclingComputer.swift; sourceTree = "<group>"; };
 		AA003F012F670002004803AC /* CyclingComputerView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = CyclingComputerView.swift; sourceTree = "<group>"; };
@@ -392,6 +394,7 @@
 				AA003C012F670002004803AC /* FuelingPlanGeneratorViews.swift */,
 				AA0060012F670002004803AC /* WeatherAnnouncement.swift */,
 				AA0061012F670002004803AC /* WeatherAnnouncementView.swift */,
+				AA0063012F670002004803AC /* DesignTokens.swift */,
 				AA003E012F670002004803AC /* CyclingComputer.swift */,
 				AA003F012F670002004803AC /* CyclingComputerView.swift */,
 				AA0040012F670002004803AC /* FITExport.swift */,
@@ -734,6 +737,7 @@
 				AA003C002F670002004803AC /* FuelingPlanGeneratorViews.swift in Sources */,
 				AA0060002F670002004803AC /* WeatherAnnouncement.swift in Sources */,
 				AA0061002F670002004803AC /* WeatherAnnouncementView.swift in Sources */,
+				AA0063002F670002004803AC /* DesignTokens.swift in Sources */,
 				AA003E002F670002004803AC /* CyclingComputer.swift in Sources */,
 				AA003F002F670002004803AC /* CyclingComputerView.swift in Sources */,
 				AA0040002F670002004803AC /* FITExport.swift in Sources */,
