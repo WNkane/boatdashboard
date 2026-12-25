@@ -950,6 +950,8 @@ struct CyclingSettingsView: View {
             } footer: {
                 Text("騎乘中 GPS 速度低於 \(Int(AutoPauseConfig.defaultPauseBelowKmh)) km/h 持續 \(Int(AutoPauseConfig.defaultPauseAfterSec)) 秒自動暫停，高於 \(Int(AutoPauseConfig.defaultResumeAboveKmh)) km/h 持續 \(Int(AutoPauseConfig.defaultResumeAfterSec)) 秒自動繼續；開始後需先騎到 \(Int(AutoPauseConfig.defaultResumeAboveKmh)) km/h 以上才啟用。手動暫停不會自動繼續。GPS 速度不可用（隧道、訊號弱）時不自動暫停或繼續，畫面會顯示提示。設定從下一場開始生效。")
             }
+
+            WeatherAnnouncementSettingsSection()
         }
         .scrollContentBackground(.hidden)
         .background(Color.black.ignoresSafeArea())

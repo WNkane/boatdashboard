@@ -757,6 +757,21 @@ class LocationManager: NSObject, ObservableObject, CLLocationManagerDelegate {
     }
     #endif
 
+    // MARK: - Weather announcement coordinate (read-only)
+
+    /// 首頁天氣公告用的唯讀座標（主執行緒呼叫；不觸發任何授權請求）：
+    /// 最後處理的定位 → CLLocationManager 快取定位；模擬器皆無時退回碧潭預設座標。
+    /// 是否已授權由呼叫端以 `authorizationStatus` 判斷。
+    var currentCoordinateForWeather: CLLocationCoordinate2D? {
+        if let location = lastKnownLocation { return location.coordinate }
+        if let location = manager.location { return location.coordinate }
+        #if targetEnvironment(simulator)
+        return Self.bitanCoordinate
+        #else
+        return nil
+        #endif
+    }
+
     // MARK: - Weather (CWA — nearest station)
 
     private func fetchWeather(_ location: CLLocation) {

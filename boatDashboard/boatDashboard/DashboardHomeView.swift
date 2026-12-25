@@ -1,12 +1,16 @@
 import SwiftUI
 import SwiftData
 import Charts
+import CoreLocation
 
 // MARK: - Dashboard Home
 
 struct DashboardHomeView: View {
     @EnvironmentObject var locationManager: LocationManager
     @EnvironmentObject var sportSettings: SportSettingsStore
+    /// 首頁天氣公告（共用 shared：與設定頁同一份狀態，route 切換不遺失本次關閉狀態）
+    @ObservedObject private var weatherAnnouncement: WeatherAnnouncementController = WeatherAnnouncementController.shared
+    @Environment(\.scenePhase) private var scenePhase
     @Query(sort: \DragonBoatActivity.startTime, order: .reverse)
     private var activities: [DragonBoatActivity]
 
@@ -45,11 +49,55 @@ struct DashboardHomeView: View {
 
     private var weekTotalKm: Double { weeklyData.reduce(0) { $0 + $1.km } }
 
+    // MARK: Weather announcement
+
+    /// 只讀授權狀態，絕不主動請求授權
+    private var weatherLocationAuthorized: Bool {
+        let status = locationManager.authorizationStatus
+        return status == .authorizedAlways || status == .authorizedWhenInUse
+    }
+
+    private var weatherCoordinate: CLLocationCoordinate2D? {
+        guard weatherLocationAuthorized else { return nil }
+        return locationManager.currentCoordinateForWeather
+    }
+
+    /// 自動載入 trigger：Bool（授權且有座標），座標每秒變化不會重複觸發
+    private var weatherReady: Bool { weatherCoordinate != nil }
+
+    /// 公告卡是否顯示（以 controller.dayKey 為今天）。dayKey（跨日）/ dismissedDay /
+    /// closedThisSession / isEnabled 任一改變都會讓 body 重算，此值隨之更新。
+    private var weatherCardVisible: Bool { weatherAnnouncement.isCardVisible }
+
+    /// 進首頁 / App 回前景：重讀設定與日期（跨日恢復顯示、標題日期更新），並視快取是否過期重抓
+    /// （load 內部以快取新鮮度判定，1 小時內不會打網路）。
+    /// 若 reloadSettings 讓卡片由隱藏變顯示，交給 onChange(of: weatherCardVisible) 載入，避免雙抓。
+    private func refreshWeatherAnnouncement() {
+        let wasVisible = weatherCardVisible
+        weatherAnnouncement.reloadSettings()
+        if wasVisible { loadWeatherAnnouncement(force: false) }
+    }
+
+    private func loadWeatherAnnouncement(force: Bool) {
+        guard weatherCardVisible else { return }
+        guard let coordinate = weatherCoordinate else { return }
+        weatherAnnouncement.load(latitude: coordinate.latitude,
+                                 longitude: coordinate.longitude,
+                                 force: force)
+    }
+
     var body: some View {
         ScrollView {
             VStack(spacing: 20) {
                 WeatherStatusRow(weather: locationManager.stationWeather)
                     .padding(.horizontal, 4)
+
+                if weatherCardVisible {
+                    WeatherAnnouncementCard(controller: weatherAnnouncement,
+                                            locationAuthorized: weatherLocationAuthorized,
+                                            hasCoordinate: weatherReady,
+                                            onRefresh: { loadWeatherAnnouncement(force: true) })
+                }
 
                 // 跑步模式：待機摘要卡（龍舟模式不顯示，維持既有首頁）
                 if sportSettings.sportMode == .running {
@@ -75,6 +123,17 @@ struct DashboardHomeView: View {
             .padding()
         }
         .background(Color.black.ignoresSafeArea())
+        .onAppear { refreshWeatherAnnouncement() }
+        .onChange(of: weatherReady) { _, ready in
+            if ready { loadWeatherAnnouncement(force: false) }
+        }
+        .onChange(of: weatherCardVisible) { _, visible in
+            // 隱藏 → 顯示（跨日恢復、設定頁重新顯示等）：補載入，避免停在 idle 永久轉圈
+            if visible { loadWeatherAnnouncement(force: false) }
+        }
+        .onChange(of: scenePhase) { _, phase in
+            if phase == .active { refreshWeatherAnnouncement() }
+        }
         .navigationTitle("首頁")
         .toolbarColorScheme(.dark, for: .navigationBar)
     }

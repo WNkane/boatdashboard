@@ -200,6 +200,8 @@ struct RunningSettingsView: View {
             }
 
             routeCorrectionSection
+
+            WeatherAnnouncementSettingsSection()
         }
         .scrollContentBackground(.hidden)
         .background(Color.black.ignoresSafeArea())
