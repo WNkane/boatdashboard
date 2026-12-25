@@ -43,6 +43,11 @@ enum SportMode: String, Codable, CaseIterable, Identifiable {
         self == .roadCycling
     }
 
+    /// 是否提供約騎（開團 / 報名）。約騎為公路車團騎情境，僅公路車模式顯示入口（比照 supportsPower）。
+    var supportsGroupRide: Bool {
+        self == .roadCycling
+    }
+
     /// 是否提供賽事補給與水站（補水 / 補給提醒）。龍舟訓練與賽事無補水規劃。
     var supportsFuelingReminders: Bool {
         switch self {

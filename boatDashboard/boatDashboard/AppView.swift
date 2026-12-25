@@ -27,18 +27,22 @@ enum AppRoute: Equatable {
     /// 龍舟室內測功儀（手錶感應 / 手動點按 / FTMS）。獨立 route，不影響水上龍舟 `.live` 畫面。
     /// 帶課表時於開始時依課表執行；nil = 不依課表
     case ergLive(WorkoutPlan?)
+    /// 約騎（開團 / 報名），僅公路車模式
+    case groupRide
 
     /// 運動模式切換後應停留的 route（純邏輯，供 `AppView` 的 `onChange` 與測試共用）。
     /// - 隊友追蹤：新模式不支援隊友追蹤 → 導回首頁。
     /// - 賽事補給與水站：新模式不支援補給提醒 → 導回首頁。
     /// - 公路車設定（含 FTP / 超功率等功率項目與定時補給開關）：切到非公路車（跑步 / 龍舟）→ 導回首頁，
     ///   避免在漢堡選單切換模式後，跑步 / 龍舟仍停在含功率項目的公路車設定頁。
+    /// - 約騎：切到非公路車（跑步 / 龍舟）→ 導回首頁。
     /// - 其餘 route 維持不變。僅決定導頁，不自動離隊或停止共享（使用者可能切回原模式）。
     static func resolvedAfterModeChange(current: AppRoute, newMode: SportMode) -> AppRoute {
         switch current {
         case .teamTracking where !newMode.supportsTeamTracking,
              .fuelingPlans where !newMode.supportsFuelingReminders,
-             .cyclingSettings where !newMode.supportsPower:
+             .cyclingSettings where !newMode.supportsPower,
+             .groupRide where !newMode.supportsGroupRide:
             return .dashboard
         default:
             return current
@@ -55,6 +59,8 @@ struct AppView: View {
     /// App 層長期持有：切頁不中斷位置共享 / 教練隊狀態（控制器為 @MainActor，AppView 於主執行緒建立）
     @StateObject private var teamTrackingController = MainActor.assumeIsolated { TeamTrackingController() }
     @StateObject private var coachModeController = MainActor.assumeIsolated { CoachModeController() }
+    /// 約騎：App 層持有清單快取；名單輪詢只在詳情頁顯示期間執行（見 GroupRideController）
+    @StateObject private var groupRideController = MainActor.assumeIsolated { GroupRideController() }
     @State private var currentRoute: AppRoute = .dashboard
     @State private var menuOpen = false
     @State private var recoveryDecision: CheckpointRecoveryDecision = .none
@@ -222,6 +228,9 @@ struct AppView: View {
         case .ergLive(let plan):
             ErgDashboardView(currentRoute: $currentRoute, workoutPlan: plan)
                 .toolbar(.hidden, for: .navigationBar)
+        case .groupRide:
+            GroupRideView(controller: groupRideController)
+                .navigationTitle("約騎")
         }
     }
 }
@@ -275,6 +284,9 @@ struct SideMenuView: View {
         result.append(MenuItem(id: "records",      route: .records,      title: "訓練紀錄",     icon: "chart.bar.fill"))
         if mode.supportsTeamTracking {
             result.append(MenuItem(id: "teamTracking", route: .teamTracking, title: "隊友追蹤",     icon: "person.2.fill"))
+        }
+        if mode.supportsGroupRide {
+            result.append(MenuItem(id: "groupRide",    route: .groupRide,    title: "約騎",         icon: "person.3.fill"))
         }
         result += [
             MenuItem(id: "coachMode",    route: .coachMode,    title: "教練模式",     icon: "megaphone.fill"),
@@ -392,7 +404,8 @@ struct SideMenuView: View {
         case (.teamTracking, .teamTracking): return true
         case (.coachMode, .coachMode):       return true
         case (.ergLive, .ergLive):           return true
-        default:                       return false
+        case (.groupRide, .groupRide):       return true
+        default:                      return false
         }
     }
 }

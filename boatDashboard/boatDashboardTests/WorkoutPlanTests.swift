@@ -319,8 +319,11 @@ final class SideMenuItemsTests: XCTestCase {
         XCTAssertEqual(SideMenuView.menuItems(for: .running).map(\.id), fullOrder)
     }
 
-    func test_roadCycling_hasFullNineItemsInOrder() {
-        XCTAssertEqual(SideMenuView.menuItems(for: .roadCycling).map(\.id), fullOrder)
+    func test_roadCycling_hasFullOrderPlusGroupRideAfterTeamTracking() {
+        // 公路車多一項「約騎」，接在隊友追蹤之後；其餘順序不變
+        XCTAssertEqual(SideMenuView.menuItems(for: .roadCycling).map(\.id),
+                       ["dashboard", "workout", "fuelingPlans", "records", "teamTracking", "groupRide",
+                        "coachMode", "settings", "start", "ergLive"])
     }
 }
 
