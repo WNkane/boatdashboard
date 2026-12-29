@@ -937,8 +937,11 @@ final class GroupRideClientTests: XCTestCase {
         ((try? JSONSerialization.jsonObject(with: data)) as? [String: Any]) ?? [:]
     }
 
-    /// SQL schema 的 public.group_rides 全部欄位（逐字對照建表 SQL；無 updated_at）
-    static let sqlRideColumns: Set<String> = [
+    /// SQL schema 的 public.group_rides 全部欄位（逐字對照建表 SQL + 騎完摘要增量 SQL；無 updated_at）
+    static let sqlRideColumns: Set<String> = legacySqlRideColumns.union(["departed_at", "finished_at"])
+
+    /// 騎完摘要增量 SQL 之前的 group_rides 欄位（降級 select 只能用這些）
+    static let legacySqlRideColumns: Set<String> = [
         "id", "code", "title", "leader_device_id", "leader_nickname", "start_at", "meeting_point",
         "meeting_lat", "meeting_lng", "distance_m", "elevation_gain_m", "intensity", "notes",
         "gpx_name", "gpx_text", "tracking_team_code", "status", "created_at", "expires_at",
@@ -3242,5 +3245,1063 @@ final class GroupRideCheckinTests: XCTestCase {
         await openWithRoster(leader, ride: r, roster: [Self.signupJSON("DEV-A", checkedIn: "2026-12-27T00:02:00Z", by: "DEV-L")])
         let lfb = await leader.handleScan(payload: "bonkfree://checkin/ABC234/DEV-A", ride: r, mode: .leaderCheckin, now: now)
         XCTAssertFalse(lfb.finished)
+    }
+}
+
+// MARK: - 騎完團體摘要：統計 / 排序 / 用時 / 分享文字 / 權限 / 降級 / 結束與標記流程
+
+final class GroupRideSummaryTests: XCTestCase {
+
+    /// 2027-01-15T08:00:00Z
+    private let now = Date(timeIntervalSince1970: 1_800_000_000)
+    private let taipei = TimeZone(identifier: "Asia/Taipei")!
+    private let config = TeamSupabaseConfig.make(url: "https://stub.supabase.co",
+                                                 anonKey: "sb_publishable_unit_test_key_000000")!
+
+    override func setUp() {
+        super.setUp()
+        TeamStubURLProtocol.reset()
+    }
+
+    override func tearDown() {
+        TeamStubURLProtocol.reset()
+        super.tearDown()
+    }
+
+    // MARK: Fixtures
+
+    /// 2027-01-15T00:00:00Z（台北 08:00）
+    private var start: Date { now.addingTimeInterval(-8 * 3600) }
+    private var departed: Date { start.addingTimeInterval(600) }
+
+    private func ride(status: GroupRideStatus = .departed, leader: String = "DEV-L", startAt: Date? = nil,
+                      departedAt: Date? = nil, finishedAt: Date? = nil, distance: Double? = nil,
+                      ascent: Double? = nil, title: String = "週六碧潭") -> GroupRide {
+        GroupRide(id: "R1", code: "ABC234", title: title, startAt: startAt, distanceMeters: distance,
+                  ascentMeters: ascent, leaderDeviceId: leader, status: status,
+                  departedAt: departedAt, finishedAt: finishedAt)
+    }
+
+    private func signup(_ device: String, nickname: String? = nil, status: RideSignupStatus = .registered,
+                        checkedInAt: Date? = nil, finishedAt: Date? = nil, distance: Double? = nil,
+                        duration: Double? = nil, rideId: String = "R1") -> RideSignup {
+        RideSignup(rideId: rideId, deviceId: device, nickname: nickname ?? "N\(device)", status: status,
+                   checkedInAt: checkedInAt, finishedAt: finishedAt,
+                   personalDistanceM: distance, personalDurationS: duration)
+    }
+
+    private static func v(_ x: Any?) -> Any { x ?? NSNull() }
+
+    private static func json(_ obj: [String: Any]) -> String {
+        let data = try! JSONSerialization.data(withJSONObject: obj, options: [.sortedKeys])
+        return String(data: data, encoding: .utf8)!
+    }
+
+    /// ride_signups 列；legacy = 舊 schema（不含四個摘要欄位）
+    private static func signupJSON(_ device: String, status: String = "registered", checkedIn: Date? = nil,
+                                   finished: Date? = nil, by: String? = nil, distance: Double? = nil,
+                                   duration: Double? = nil, legacy: Bool = false) -> String {
+        var o: [String: Any] = [
+            "id": "S-\(device)", "ride_id": "R1", "device_id": device, "nickname": "N\(device)",
+            "status": status, "checked_in_at": v(checkedIn.map(TeamDateCoding.format)),
+            "checked_in_by_device_id": NSNull(), "created_at": "2026-12-25T10:00:00+00:00",
+        ]
+        if !legacy {
+            o["finished_at"] = v(finished.map(TeamDateCoding.format))
+            o["finished_by_device_id"] = v(by)
+            o["personal_distance_m"] = v(distance)
+            o["personal_duration_s"] = v(duration)
+        }
+        return json(o)
+    }
+
+    private static func rideJSON(status: String, leader: String = "DEV-ME", departed: Date? = nil,
+                                 finished: Date? = nil, tracking: String? = nil, legacy: Bool = false) -> String {
+        var o: [String: Any] = [
+            "id": "R1", "code": "ABC234", "title": "團", "start_at": "2027-01-15T00:00:00Z", "intensity": "steady",
+            "leader_device_id": leader, "leader_nickname": "阿明", "tracking_team_code": v(tracking),
+            "status": status, "expires_at": "2027-06-01T00:00:00+00:00",
+        ]
+        if !legacy {
+            o["departed_at"] = v(departed.map(TeamDateCoding.format))
+            o["finished_at"] = v(finished.map(TeamDateCoding.format))
+        }
+        return json(o)
+    }
+
+    private static let missingDepartedAt =
+        #"{"code":"PGRST204","details":null,"hint":null,"message":"Could not find the 'departed_at' column of 'group_rides' in the schema cache"}"#
+    private static let missingFinishedAtSelect =
+        #"{"code":"42703","details":null,"hint":null,"message":"column group_rides.finished_at does not exist"}"#
+    private static let missingSignupFinishedAt =
+        #"{"code":"PGRST204","details":null,"hint":null,"message":"Could not find the 'finished_at' column of 'ride_signups' in the schema cache"}"#
+
+    private func body(_ data: Data) -> [String: Any] {
+        ((try? JSONSerialization.jsonObject(with: data)) as? [String: Any]) ?? [:]
+    }
+
+    private func query(_ r: URLRequest) -> [String: String] {
+        let items = URLComponents(url: r.url!, resolvingAgainstBaseURL: false)?.queryItems ?? []
+        return Dictionary(items.map { ($0.name, $0.value ?? "") }, uniquingKeysWith: { a, _ in a })
+    }
+
+    private func selectColumns(_ r: URLRequest) -> Set<String> {
+        Set((query(r)["select"] ?? "").split(separator: ",").map(String.init))
+    }
+
+    private func makeClient() -> GroupRideSupabaseClient {
+        GroupRideSupabaseClient(config: config, session: TeamStubURLProtocol.makeSession())
+    }
+
+    private func makeDefaults(deviceId: String) -> UserDefaults {
+        let name = "GroupRideSummaryTests-\(UUID().uuidString)"
+        let d = UserDefaults(suiteName: name)!
+        d.removePersistentDomain(forName: name)
+        d.set(deviceId, forKey: TeamTrackingController.deviceIdKey)
+        d.set("阿明", forKey: TeamTrackingController.nicknameKey)
+        return d
+    }
+
+    @MainActor
+    private func makeController(deviceId: String = "DEV-ME") -> GroupRideController {
+        GroupRideController(defaults: makeDefaults(deviceId: deviceId),
+                            client: GroupRideSupabaseClient(config: config, session: TeamStubURLProtocol.makeSession()))
+    }
+
+    /// 開詳情並載入摘要名單（消耗 1 個 GET stub）
+    @MainActor
+    private func openWithSummary(_ c: GroupRideController, ride r: GroupRide, rows: [String]) async {
+        TeamStubURLProtocol.reset([.init(status: 200, body: "[\(rows.joined(separator: ","))]")])
+        c.openDetail(r)
+        await c.loadSummary(rideId: r.id)
+        XCTAssertTrue(c.hasLoadedSummary)
+        TeamStubURLProtocol.reset()
+    }
+
+    @MainActor
+    private func waitUntil(timeout: TimeInterval = 3, _ condition: () -> Bool) async throws {
+        let deadline = Date().addingTimeInterval(timeout)
+        while !condition() {
+            if Date() > deadline { XCTFail("等待逾時"); return }
+            try await Task.sleep(nanoseconds: 10_000_000)
+        }
+    }
+
+    /// 完整情境：團長完騎（推算用時 / 計畫距離）、隊友完騎（個人值）、已到未完騎、未到、已取消
+    private func fullScenario() -> (GroupRide, [RideSignup]) {
+        let r = ride(status: .finished, leader: "DEV-L", startAt: start, departedAt: departed,
+                     finishedAt: departed.addingTimeInterval(3 * 3600 + 15 * 60), distance: 62_300, ascent: 850)
+        let rows = [
+            signup("DEV-A", nickname: "小華", checkedInAt: start, finishedAt: departed.addingTimeInterval(3 * 3600 + 5 * 60),
+                   distance: 60_500, duration: 10_860),
+            signup("DEV-L", nickname: "阿明", checkedInAt: start, finishedAt: departed.addingTimeInterval(3 * 3600)),
+            signup("DEV-B", nickname: "小美", checkedInAt: start),
+            signup("DEV-C", nickname: "阿土"),
+            signup("DEV-D", nickname: "路人", status: .cancelled),
+        ]
+        return (r, rows)
+    }
+
+    // MARK: - 成員狀態 / 統計
+
+    func test_memberState_classification() {
+        XCTAssertEqual(GroupRideMemberState.of(signup("A", finishedAt: now)), .finished, "未點名也可完騎")
+        XCTAssertEqual(GroupRideMemberState.of(signup("A", checkedInAt: now, finishedAt: now)), .finished)
+        XCTAssertEqual(GroupRideMemberState.of(signup("A", checkedInAt: now)), .checkedInNotFinished)
+        XCTAssertEqual(GroupRideMemberState.of(signup("A")), .noShow)
+        XCTAssertEqual(GroupRideMemberState.of(signup("A", status: .cancelled, finishedAt: now)), .cancelled)
+        XCTAssertNil(GroupRideMemberState.of(signup("A", status: .unknown("paused"))), "未知報名狀態不列入")
+    }
+
+    func test_summary_countsAndRates() {
+        let (r, rows) = fullScenario()
+        let s = GroupRideSummary.make(ride: r, signups: rows, myDeviceId: "DEV-B", now: now)
+        XCTAssertEqual(s.registeredCount, 4)
+        XCTAssertEqual(s.checkedInCount, 3)
+        XCTAssertEqual(s.finishedCount, 2)
+        XCTAssertEqual(s.noShowCount, 1)
+        XCTAssertEqual(s.cancelledCount, 1)
+        XCTAssertEqual(s.checkedInNotFinishedCount, 1)
+        XCTAssertEqual(s.attendanceRate ?? -1, 0.75, accuracy: 1e-9)
+        XCTAssertEqual(s.completionRate ?? -1, 2.0 / 3.0, accuracy: 1e-9)
+        XCTAssertEqual(s.members.first { $0.isMe }?.signup.deviceId, "DEV-B")
+        XCTAssertEqual(s.members.first { $0.isLeader }?.signup.deviceId, "DEV-L")
+    }
+
+    func test_summary_zeroDenominatorsAreNil() {
+        let empty = GroupRideSummary.make(ride: ride(), signups: [], myDeviceId: "X", now: now)
+        XCTAssertNil(empty.attendanceRate)
+        XCTAssertNil(empty.completionRate)
+        XCTAssertEqual(empty.registeredCount, 0)
+
+        let nobodyCheckedIn = GroupRideSummary.make(ride: ride(), signups: [signup("A"), signup("B")], myDeviceId: "X", now: now)
+        XCTAssertEqual(nobodyCheckedIn.attendanceRate, 0)
+        XCTAssertNil(nobodyCheckedIn.completionRate, "到場 0 → 完騎率 nil")
+
+        let onlyCancelled = GroupRideSummary.make(ride: ride(), signups: [signup("A", status: .cancelled)], myDeviceId: "X", now: now)
+        XCTAssertNil(onlyCancelled.attendanceRate, "已取消不計入分母")
+        XCTAssertEqual(onlyCancelled.cancelledCount, 1)
+    }
+
+    /// 依公式不夾上限：未點名但完騎者使完騎率 > 100%
+    func test_summary_completionRateFollowsFormulaWithoutClamp() {
+        let rows = [signup("A", checkedInAt: now, finishedAt: now), signup("B", finishedAt: now)]
+        let s = GroupRideSummary.make(ride: ride(), signups: rows, myDeviceId: "X", now: now)
+        XCTAssertEqual(s.checkedInCount, 1)
+        XCTAssertEqual(s.finishedCount, 2)
+        XCTAssertEqual(s.completionRate, 2)
+        XCTAssertEqual(GroupRideSummaryFormat.rateText(s.completionRate), "200%")
+    }
+
+    func test_summary_dedupeRegisteredPreferred_otherRideIgnored() {
+        let rows = [
+            signup("dev-a", status: .cancelled),
+            signup("DEV-A", checkedInAt: now),
+            signup("DEV-Z", rideId: "R2"),
+        ]
+        let s = GroupRideSummary.make(ride: ride(), signups: rows, myDeviceId: "X", now: now)
+        XCTAssertEqual(s.members.count, 1, "同裝置只留一列、別團不列入")
+        XCTAssertEqual(s.members.first?.state, .checkedInNotFinished, "registered 優先於 cancelled")
+        XCTAssertEqual(s.cancelledCount, 0)
+    }
+
+    func test_summary_sortOrder() {
+        let t = now
+        let rows = [
+            signup("C1", nickname: "乙", status: .cancelled),
+            signup("N1", nickname: "B"),
+            signup("N2", nickname: "A"),
+            signup("K1", nickname: "Z", checkedInAt: t),
+            signup("F3", nickname: "B", finishedAt: t.addingTimeInterval(60)),
+            signup("F2", nickname: "A", finishedAt: t.addingTimeInterval(60)),
+            signup("F1", nickname: "Y", finishedAt: t),
+            signup("E1", nickname: ""),
+        ]
+        let s = GroupRideSummary.make(ride: ride(), signups: rows, myDeviceId: "X", now: now)
+        XCTAssertEqual(s.members.map(\.signup.deviceId),
+                       ["F1", "F2", "F3", "K1", "N2", "N1", "E1", "C1"],
+                       "完騎依時間 → 同時間依暱稱 → 已到 → 未到（暱稱）→ 已取消")
+        XCTAssertEqual(s.members.first { $0.signup.deviceId == "E1" }?.displayName, "未命名")
+    }
+
+    // MARK: - 用時 / 距離
+
+    func test_groupDuration_finishedUsesDepartedElseStart_clampedAtZero() {
+        let finishedRide = ride(status: .finished, startAt: start, departedAt: departed,
+                                finishedAt: departed.addingTimeInterval(3725))
+        XCTAssertEqual(GroupRideSummary.groupDuration(ride: finishedRide, now: now),
+                       GroupRideGroupDuration(seconds: 3725, isOngoing: false))
+
+        let noDeparted = ride(status: .finished, startAt: start, finishedAt: start.addingTimeInterval(100))
+        XCTAssertEqual(GroupRideSummary.groupDuration(ride: noDeparted, now: now)?.seconds, 100, "無出發時間 → 用開始時間")
+
+        let negative = ride(status: .finished, startAt: start, finishedAt: start.addingTimeInterval(-500))
+        XCTAssertEqual(GroupRideSummary.groupDuration(ride: negative, now: now)?.seconds, 0, "負值 clamp 0")
+    }
+
+    func test_groupDuration_ongoingUsesInjectedNow_otherwiseNil() {
+        let ongoing = ride(status: .departed, startAt: start, departedAt: now.addingTimeInterval(-3725))
+        XCTAssertEqual(GroupRideSummary.groupDuration(ride: ongoing, now: now),
+                       GroupRideGroupDuration(seconds: 3725, isOngoing: true))
+        XCTAssertEqual(GroupRideSummary.groupDuration(ride: ongoing, now: now.addingTimeInterval(10))?.seconds, 3735)
+        XCTAssertNil(GroupRideSummary.groupDuration(ride: ride(status: .open, startAt: start), now: now), "未出發")
+        XCTAssertNil(GroupRideSummary.groupDuration(ride: ride(status: .finished, startAt: start), now: now),
+                     "已結束但無結束時間（欄位未啟用）→ 不推算")
+        XCTAssertNil(GroupRideSummary.groupDuration(ride: ride(status: .departed), now: now), "無任何起點")
+    }
+
+    func test_personalDuration_personalFirstElseComputed() {
+        let r = ride(startAt: start, departedAt: departed)
+        XCTAssertEqual(GroupRideSummary.personalDuration(signup: signup("A", finishedAt: departed.addingTimeInterval(500), duration: 42), ride: r), 42)
+        XCTAssertEqual(GroupRideSummary.personalDuration(signup: signup("A", finishedAt: departed.addingTimeInterval(500)), ride: r), 500)
+        XCTAssertEqual(GroupRideSummary.personalDuration(signup: signup("A", finishedAt: departed.addingTimeInterval(-60)), ride: r), 0, "clamp 0")
+        XCTAssertNil(GroupRideSummary.personalDuration(signup: signup("A", duration: 42), ride: r), "未完騎 → nil")
+        let noBase = ride()
+        XCTAssertNil(GroupRideSummary.personalDuration(signup: signup("A", finishedAt: now), ride: noBase))
+        XCTAssertEqual(GroupRideSummary.personalDuration(signup: signup("A", finishedAt: now, duration: 30), ride: noBase), 30)
+    }
+
+    func test_personalDistance_personalFirstElsePlanned() {
+        let planned = ride(distance: 62_300)
+        XCTAssertEqual(GroupRideSummary.personalDistance(signup: signup("A", distance: 50_000), ride: planned),
+                       GroupRideMemberDistance(meters: 50_000, isPlanned: false))
+        XCTAssertEqual(GroupRideSummary.personalDistance(signup: signup("A"), ride: planned),
+                       GroupRideMemberDistance(meters: 62_300, isPlanned: true))
+        XCTAssertNil(GroupRideSummary.personalDistance(signup: signup("A"), ride: ride()))
+        XCTAssertEqual(GroupRideSummaryFormat.distanceText(GroupRideMemberDistance(meters: 62_300, isPlanned: true)), "62.3 km（計畫）")
+    }
+
+    func test_durationFormat() {
+        XCTAssertEqual(GroupRideSummaryFormat.durationText(0), "0:00")
+        XCTAssertEqual(GroupRideSummaryFormat.durationText(59.9), "0:59", "秒數捨去")
+        XCTAssertEqual(GroupRideSummaryFormat.durationText(125), "2:05")
+        XCTAssertEqual(GroupRideSummaryFormat.durationText(3599), "59:59")
+        XCTAssertEqual(GroupRideSummaryFormat.durationText(3600), "1:00:00")
+        XCTAssertEqual(GroupRideSummaryFormat.durationText(3725), "1:02:05")
+        XCTAssertEqual(GroupRideSummaryFormat.durationText(36_000), "10:00:00")
+        XCTAssertEqual(GroupRideSummaryFormat.durationText(-5), "0:00")
+        XCTAssertEqual(GroupRideSummaryFormat.durationText(.nan), "0:00")
+    }
+
+    func test_rateFormat() {
+        XCTAssertEqual(GroupRideSummaryFormat.rateText(0.75), "75%")
+        XCTAssertEqual(GroupRideSummaryFormat.rateText(2.0 / 3.0), "67%")
+        XCTAssertEqual(GroupRideSummaryFormat.rateText(0.125), "13%", "四捨五入（非銀行家捨入）")
+        XCTAssertEqual(GroupRideSummaryFormat.rateText(0), "0%")
+        XCTAssertEqual(GroupRideSummaryFormat.rateText(nil), "—")
+    }
+
+    // MARK: - 分享文字
+
+    func test_shareText_fullExactOutput() {
+        let (r, rows) = fullScenario()
+        let s = GroupRideSummary.make(ride: r, signups: rows, myDeviceId: "DEV-B", now: now)
+        let text = GroupRideSummaryShareText.make(ride: r, summary: s, timeZone: taipei, now: now)
+        XCTAssertEqual(text, """
+        【約騎摘要】週六碧潭
+        日期：1月15日（週五）
+        計畫路線：62.3 km・爬升 850 m
+        出發：08:10
+        結束：11:25
+        團體用時：3:15:00
+        人數：報名 4・到場 3・完騎 2
+        完騎（2）：
+        ・阿明 3:00:00・62.3 km（計畫）
+        ・小華 3:01:00・60.5 km
+        已到未完騎：小美
+        未到：阿土
+        """)
+        XCTAssertFalse(text.contains("路人"), "已取消者不列入分享")
+        XCTAssertEqual(GroupRideSummaryShareText.subject(for: r), "約騎摘要：週六碧潭")
+    }
+
+    func test_shareText_minimal_omitsMissingLines() {
+        let r = ride(status: .open, title: "  ")
+        let s = GroupRideSummary.make(ride: r, signups: [], myDeviceId: "X", now: now)
+        let text = GroupRideSummaryShareText.make(ride: r, summary: s, timeZone: taipei, now: now)
+        XCTAssertEqual(text, "【約騎摘要】未命名約騎\n人數：報名 0・到場 0・完騎 0")
+        XCTAssertFalse(text.contains("nil"))
+        XCTAssertFalse(text.contains("\n\n"))
+    }
+
+    func test_shareText_ongoingAndFinishedWithoutDetails() {
+        let r = ride(status: .departed, startAt: start, departedAt: now.addingTimeInterval(-3725))
+        let s = GroupRideSummary.make(ride: r, signups: [signup("A", nickname: "甲\n乙", finishedAt: now)],
+                                      myDeviceId: "X", now: now)
+        let text = GroupRideSummaryShareText.make(ride: r, summary: s, timeZone: taipei, now: now)
+        XCTAssertTrue(text.contains("出發：14:57"), text)
+        XCTAssertFalse(text.contains("結束："))
+        XCTAssertTrue(text.contains("團體用時：1:02:05（進行中）"), text)
+        XCTAssertTrue(text.contains("完騎（1）：\n・甲 乙 1:02:05"), "暱稱單行化；無距離只顯示用時：\(text)")
+        XCTAssertFalse(text.contains("未到："))
+    }
+
+    func test_shareText_crossYearShowsYear() {
+        let r = ride(status: .finished, startAt: now.addingTimeInterval(400 * 24 * 3600))
+        let s = GroupRideSummary.make(ride: r, signups: [], myDeviceId: "X", now: now)
+        let text = GroupRideSummaryShareText.make(ride: r, summary: s, timeZone: taipei, now: now)
+        XCTAssertTrue(text.contains("日期：2028年"), text)
+    }
+
+    // MARK: - 權限
+
+    func test_policy_canFinishRide() {
+        XCTAssertTrue(GroupRidePolicy.canFinishRide(status: .open, isLeader: true))
+        XCTAssertTrue(GroupRidePolicy.canFinishRide(status: .departed, isLeader: true))
+        XCTAssertFalse(GroupRidePolicy.canFinishRide(status: .finished, isLeader: true))
+        XCTAssertFalse(GroupRidePolicy.canFinishRide(status: .cancelled, isLeader: true))
+        XCTAssertFalse(GroupRidePolicy.canFinishRide(status: .unknown("x"), isLeader: true))
+        XCTAssertFalse(GroupRidePolicy.canFinishRide(status: .departed, isLeader: false))
+    }
+
+    func test_policy_canMarkFinished() {
+        let me = signup("dev-me")
+        let other = signup("DEV-A")
+        // 隊友：只能自己（device_id 不分大小寫）；未點名也可
+        XCTAssertTrue(GroupRidePolicy.canMarkFinished(status: .departed, target: me, actorDeviceId: "DEV-ME", isLeader: false))
+        XCTAssertTrue(GroupRidePolicy.canMarkFinished(status: .finished, target: me, actorDeviceId: "DEV-ME", isLeader: false))
+        XCTAssertFalse(GroupRidePolicy.canMarkFinished(status: .departed, target: other, actorDeviceId: "DEV-ME", isLeader: false))
+        // 團長：任何已報名者
+        XCTAssertTrue(GroupRidePolicy.canMarkFinished(status: .departed, target: other, actorDeviceId: "DEV-L", isLeader: true))
+        // 團狀態 / 報名狀態
+        for status in [GroupRideStatus.open, .cancelled, .unknown("x")] {
+            XCTAssertFalse(GroupRidePolicy.canMarkFinished(status: status, target: other, actorDeviceId: "DEV-L", isLeader: true), "\(status)")
+        }
+        XCTAssertFalse(GroupRidePolicy.canMarkFinished(status: .departed, target: signup("DEV-A", status: .cancelled),
+                                                       actorDeviceId: "DEV-L", isLeader: true), "已取消報名者不可標記")
+        XCTAssertFalse(GroupRidePolicy.canMarkFinished(status: .departed, target: nil, actorDeviceId: "DEV-L", isLeader: true))
+        XCTAssertFalse(GroupRidePolicy.canMarkFinished(status: .departed, target: signup(""), actorDeviceId: "", isLeader: false))
+    }
+
+    // MARK: - 標記表單
+
+    func test_finishInput_parse() {
+        XCTAssertEqual(try GroupRideFinishInput.parse(distanceText: "62.5", durationText: "185").get(),
+                       GroupRideFinishValues(distanceMeters: 62_500, durationSeconds: 11_100))
+        XCTAssertEqual(try GroupRideFinishInput.parse(distanceText: "  ", durationText: "").get(),
+                       GroupRideFinishValues(distanceMeters: nil, durationSeconds: nil), "可清空")
+        XCTAssertEqual(try GroupRideFinishInput.parse(distanceText: "42,5", durationText: " 90 ").get().distanceMeters, 42_500)
+        XCTAssertEqual(GroupRideFinishInput.parse(distanceText: "abc", durationText: ""), .failure(.invalidDistance))
+        XCTAssertEqual(GroupRideFinishInput.parse(distanceText: "0", durationText: ""), .failure(.invalidDistance))
+        XCTAssertEqual(GroupRideFinishInput.parse(distanceText: "-1", durationText: ""), .failure(.invalidDistance))
+        XCTAssertEqual(GroupRideFinishInput.parse(distanceText: "2000.1", durationText: ""), .failure(.invalidDistance))
+        XCTAssertEqual(GroupRideFinishInput.parse(distanceText: "inf", durationText: ""), .failure(.invalidDistance))
+        XCTAssertEqual(GroupRideFinishInput.parse(distanceText: "", durationText: "2881"), .failure(.invalidDuration))
+        XCTAssertEqual(GroupRideFinishInput.parse(distanceText: "", durationText: "x"), .failure(.invalidDuration))
+        XCTAssertTrue(GroupRideFinishInputIssue.invalidDistance.message.contains("公里"))
+    }
+
+    func test_finishInput_defaults() {
+        XCTAssertEqual(GroupRideFinishInput.defaultDistanceText(ride: ride(distance: 62_349)), "62.3")
+        XCTAssertEqual(GroupRideFinishInput.defaultDistanceText(ride: ride()), "")
+        let r = ride(status: .departed, startAt: start, departedAt: now.addingTimeInterval(-185 * 60 - 20))
+        XCTAssertEqual(GroupRideFinishInput.defaultDurationText(ride: r, now: now), "185")
+        let finished = ride(status: .finished, startAt: start, departedAt: departed, finishedAt: departed.addingTimeInterval(90 * 60))
+        XCTAssertEqual(GroupRideFinishInput.defaultDurationText(ride: finished, now: now), "90", "已結束：以結束時間推算")
+        XCTAssertEqual(GroupRideFinishInput.defaultDurationText(ride: ride(), now: now), "", "無起點")
+        XCTAssertEqual(GroupRideFinishInput.defaultDurationText(ride: ride(startAt: now.addingTimeInterval(60)), now: now), "")
+    }
+
+    // MARK: - Payload / 解碼
+
+    func test_finishPayload_json_markAndUndo() throws {
+        let mark = body(try JSONEncoder().encode(RideFinishPayload.mark(
+            by: "DEV-L", now: now, values: GroupRideFinishValues(distanceMeters: 62_349.6, durationSeconds: 11_100))))
+        XCTAssertEqual(Set(mark.keys), ["finished_at", "finished_by_device_id", "personal_distance_m",
+                                        "personal_duration_s", "updated_at"])
+        XCTAssertEqual(mark["finished_at"] as? String, TeamDateCoding.format(now))
+        XCTAssertEqual(mark["finished_by_device_id"] as? String, "DEV-L")
+        XCTAssertEqual(mark["personal_distance_m"] as? Int, 62_350, "整數公尺")
+        XCTAssertEqual(mark["personal_duration_s"] as? Int, 11_100)
+
+        let blank = body(try JSONEncoder().encode(RideFinishPayload.mark(by: "DEV-L", now: now, values: GroupRideFinishValues())))
+        XCTAssertTrue(blank["personal_distance_m"] is NSNull, "空值寫 null")
+        XCTAssertTrue(blank["personal_duration_s"] is NSNull)
+
+        let undo = body(try JSONEncoder().encode(RideFinishPayload.undo(now: now)))
+        XCTAssertEqual(Set(undo.keys), Set(mark.keys), "取消標記：四欄明確送 null")
+        for k in ["finished_at", "finished_by_device_id", "personal_distance_m", "personal_duration_s"] {
+            XCTAssertTrue(undo[k] is NSNull, k)
+        }
+        XCTAssertFalse(undo.keys.contains("status"), "不動報名狀態")
+    }
+
+    func test_statusPatch_json_departAndFinishWithSummaryFields() throws {
+        let depart = GroupRideStatusPatch.depart(teamCode: "0420", departedAt: now)
+        let d = body(try JSONEncoder().encode(depart))
+        XCTAssertEqual(Set(d.keys), ["status", "tracking_team_code", "departed_at"])
+        XCTAssertEqual(d["departed_at"] as? String, TeamDateCoding.format(now))
+        XCTAssertEqual(Set(body(try JSONEncoder().encode(depart.withoutSummaryFields)).keys), ["status", "tracking_team_code"])
+
+        let finish = GroupRideStatusPatch.finish(at: now)
+        let f = body(try JSONEncoder().encode(finish))
+        XCTAssertEqual(Set(f.keys), ["status", "finished_at"])
+        XCTAssertEqual(f["status"] as? String, "finished")
+        XCTAssertEqual(Set(body(try JSONEncoder().encode(finish.withoutSummaryFields)).keys), ["status"])
+        XCTAssertTrue(finish.hasSummaryFields)
+        XCTAssertFalse(finish.withoutSummaryFields.hasSummaryFields)
+    }
+
+    func test_decode_summaryFields_presentNullAndAbsent() throws {
+        let rides = try JSONDecoder().decode([GroupRide].self, from: Data("""
+        [\(Self.rideJSON(status: "finished", departed: departed, finished: now)),
+         \(Self.rideJSON(status: "departed")),
+         \(Self.rideJSON(status: "open", legacy: true))]
+        """.utf8))
+        XCTAssertEqual(rides[0].departedAt, departed)
+        XCTAssertEqual(rides[0].finishedAt, now)
+        XCTAssertNil(rides[1].departedAt, "null")
+        XCTAssertNil(rides[2].finishedAt, "舊資料列無欄位")
+
+        let signups = try JSONDecoder().decode([RideSignup].self, from: Data("""
+        [\(Self.signupJSON("A", finished: now, by: "DEV-L", distance: 60500, duration: 10860)),
+         \(Self.signupJSON("B")),
+         \(Self.signupJSON("C", legacy: true)),
+         {"ride_id":"R1","device_id":"D","personal_distance_m":"12.5","personal_duration_s":-3}]
+        """.utf8))
+        XCTAssertEqual(signups[0].finishedAt, now)
+        XCTAssertEqual(signups[0].finishedByDeviceId, "DEV-L")
+        XCTAssertEqual(signups[0].personalDistanceM, 60_500)
+        XCTAssertEqual(signups[0].personalDurationS, 10_860)
+        XCTAssertTrue(signups[0].isFinished)
+        XCTAssertNil(signups[1].finishedAt)
+        XCTAssertNil(signups[2].finishedAt)
+        XCTAssertFalse(signups[2].isFinished)
+        XCTAssertEqual(signups[3].personalDistanceM, 12.5, "寬鬆數字")
+        XCTAssertNil(signups[3].personalDurationS, "負值視為無值")
+    }
+
+    func test_finishOverlay_inFlightOverridesStaleRows() {
+        let optimistic = signup("DEV-A", finishedAt: now, distance: 1000)
+        let stale = [signup("DEV-A"), signup("DEV-B")]
+        let key = GroupRideCheckinOverlay.key(rideId: "R1", deviceId: "dev-a")
+        let out = GroupRideFinishOverlay.apply(stale, inFlight: [key: optimistic], rideId: "R1")
+        XCTAssertEqual(out[0].finishedAt, now)
+        XCTAssertEqual(out[0].personalDistanceM, 1000)
+        XCTAssertNil(out[1].finishedAt)
+        XCTAssertEqual(GroupRideFinishOverlay.apply(stale, inFlight: [:], rideId: "R1"), stale)
+
+        let undone = GroupRideFinishOverlay.optimistic(optimistic, payload: .undo(now: now))
+        XCTAssertNil(undone.finishedAt)
+        XCTAssertNil(undone.personalDistanceM)
+    }
+
+    // MARK: - Client：選填欄位降級
+
+    func test_isMissingSummaryColumn_matrix() {
+        let cols = GroupRideSupabaseClient.summaryRideColumns
+        XCTAssertTrue(GroupRideSupabaseClient.isMissingSummaryColumn(TeamSupabaseError.http(status: 400, body: Self.missingDepartedAt), columns: cols))
+        XCTAssertTrue(GroupRideSupabaseClient.isMissingSummaryColumn(TeamSupabaseError.http(status: 400, body: Self.missingFinishedAtSelect), columns: cols))
+        XCTAssertTrue(GroupRideSupabaseClient.isMissingSummaryColumn(
+            TeamSupabaseError.http(status: 400, body: #"{"code":"PGRST204","message":"Could not find a column in the schema cache"}"#), columns: cols),
+            "未點名欄位的舊版訊息")
+        XCTAssertFalse(GroupRideSupabaseClient.isMissingSummaryColumn(
+            TeamSupabaseError.http(status: 400, body: #"{"code":"PGRST204","message":"Could not find the 'gpx_name' column of 'group_rides' in the schema cache"}"#), columns: cols),
+            "點名其他欄位：降級救不了")
+        XCTAssertFalse(GroupRideSupabaseClient.isMissingSummaryColumn(TeamSupabaseError.http(status: 500, body: Self.missingDepartedAt), columns: cols))
+        XCTAssertFalse(GroupRideSupabaseClient.isMissingSummaryColumn(TeamSupabaseError.http(status: 400, body: #"{"code":"23514"}"#), columns: cols))
+        XCTAssertFalse(GroupRideSupabaseClient.isMissingSummaryColumn(TeamSupabaseError.network("x"), columns: cols))
+    }
+
+    func test_columns_summaryAreOptionalAndLegacyMatchesOldSchema() {
+        XCTAssertEqual(Set(GroupRideSupabaseClient.summaryRideColumns), ["departed_at", "finished_at"])
+        XCTAssertEqual(Set(GroupRideSupabaseClient.legacyRideColumns),
+                       GroupRideClientTests.legacySqlRideColumns.subtracting(["gpx_text"]))
+        XCTAssertEqual(Set(GroupRideSupabaseClient.summarySignupColumns),
+                       ["finished_at", "finished_by_device_id", "personal_distance_m", "personal_duration_s"])
+    }
+
+    func test_client_fetchRide_missingColumn_retriesLegacyOnceAndRemembers() async throws {
+        TeamStubURLProtocol.reset([
+            .init(status: 400, body: Self.missingFinishedAtSelect),
+            .init(status: 200, body: "[\(Self.rideJSON(status: "open", legacy: true))]"),
+            .init(status: 200, body: "[\(Self.rideJSON(status: "open", legacy: true))]"),
+        ])
+        let client = makeClient()
+        let ride = try await client.fetchRide(code: "ABC234")
+        XCTAssertEqual(ride?.id, "R1", "降級重查成功，不崩")
+        XCTAssertNil(ride?.departedAt)
+        var reqs = TeamStubURLProtocol.requests
+        XCTAssertEqual(reqs.count, 2)
+        XCTAssertTrue(selectColumns(reqs[0].request).isSuperset(of: ["departed_at", "finished_at"]))
+        XCTAssertEqual(selectColumns(reqs[1].request), GroupRideClientTests.legacySqlRideColumns.subtracting(["gpx_text"]))
+        XCTAssertEqual(client.rideSummaryColumnsAvailable, false)
+
+        // 記住降級：之後直接用舊欄位，不再多打一次失敗請求
+        _ = try await client.fetchRide(code: "ABC234")
+        reqs = TeamStubURLProtocol.requests
+        XCTAssertEqual(reqs.count, 3)
+        XCTAssertFalse(selectColumns(reqs[2].request).contains("departed_at"))
+
+        // 過了重新探測間隔才再試新欄位（團長執行 SQL 後不必重開 App）
+        XCTAssertFalse(client.shouldIncludeRideSummary(now: Date()))
+        XCTAssertTrue(client.shouldIncludeRideSummary(now: Date().addingTimeInterval(GroupRideSupabaseClient.summaryReprobeInterval + 1)))
+    }
+
+    func test_client_fetchRide_success_marksAvailable() async throws {
+        TeamStubURLProtocol.reset([.init(status: 200, body: "[\(Self.rideJSON(status: "departed", departed: departed))]")])
+        let client = makeClient()
+        XCTAssertNil(client.rideSummaryColumnsAvailable, "尚未得知")
+        let r = try await client.fetchRide(code: "ABC234")
+        XCTAssertEqual(r?.departedAt, departed)
+        XCTAssertEqual(client.rideSummaryColumnsAvailable, true)
+        XCTAssertEqual(TeamStubURLProtocol.requests.count, 1)
+    }
+
+    func test_client_otherMissingColumn_doesNotRetry() async {
+        TeamStubURLProtocol.reset([
+            .init(status: 400, body: #"{"code":"42703","message":"column \"gpx_name\" of relation \"group_rides\" does not exist"}"#),
+        ])
+        let client = makeClient()
+        do { _ = try await client.fetchRide(code: "ABC234"); XCTFail("應拋錯") }
+        catch { XCTAssertEqual(GroupRideErrorText.classify(error), .schemaOutdated) }
+        XCTAssertEqual(TeamStubURLProtocol.requests.count, 1)
+        XCTAssertNil(client.rideSummaryColumnsAvailable, "不誤判摘要欄位")
+    }
+
+    func test_client_departPatch_missingDepartedAt_resendsWithoutIt() async throws {
+        TeamStubURLProtocol.reset([
+            .init(status: 400, body: Self.missingDepartedAt),
+            .init(status: 200, body: "[\(Self.rideJSON(status: "departed", tracking: "0420", legacy: true))]"),
+        ])
+        let client = makeClient()
+        let r = try await client.updateRide(rideId: "R1", patch: .depart(teamCode: "0420", departedAt: now), expectedStatus: .open)
+        XCTAssertEqual(r?.status, .departed, "出發不因摘要欄位失敗")
+        let reqs = TeamStubURLProtocol.requests
+        XCTAssertEqual(reqs.count, 2)
+        XCTAssertEqual(body(reqs[0].body)["departed_at"] as? String, TeamDateCoding.format(now))
+        XCTAssertEqual(Set(body(reqs[1].body).keys), ["status", "tracking_team_code"])
+        XCTAssertEqual(query(reqs[1].request)["status"], "eq.open", "降級重送仍保留樂觀鎖")
+        XCTAssertFalse(selectColumns(reqs[1].request).contains("departed_at"))
+        XCTAssertEqual(client.rideSummaryColumnsAvailable, false)
+    }
+
+    func test_client_finishRide_optimisticLockQueryAndBody() async throws {
+        TeamStubURLProtocol.reset([.init(status: 200, body: "[\(Self.rideJSON(status: "finished", finished: now))]")])
+        let r = try await makeClient().finishRide(rideId: "R1", leaderDeviceId: "DEV-ME", now: now)
+        XCTAssertEqual(r?.status, .finished)
+        XCTAssertEqual(r?.finishedAt, now)
+        let req = try XCTUnwrap(TeamStubURLProtocol.requests.first)
+        XCTAssertEqual(req.request.httpMethod, "PATCH")
+        XCTAssertEqual(req.request.url?.path, "/rest/v1/group_rides")
+        let q = query(req.request)
+        XCTAssertEqual(q["id"], "eq.R1")
+        XCTAssertEqual(q["leader_device_id"], "eq.DEV-ME")
+        XCTAssertEqual(q["status"], "in.(open,departed)")
+        XCTAssertFalse(q["select"]?.contains("gpx_text") ?? true)
+        XCTAssertTrue((req.request.value(forHTTPHeaderField: "Prefer") ?? "").contains("return=representation"))
+        let b = body(req.body)
+        XCTAssertEqual(Set(b.keys), ["status", "finished_at"])
+        XCTAssertEqual(b["status"] as? String, "finished")
+        XCTAssertEqual(b["finished_at"] as? String, TeamDateCoding.format(now))
+    }
+
+    func test_client_finishRide_missingColumn_writesStatusOnly() async throws {
+        TeamStubURLProtocol.reset([
+            .init(status: 400, body: #"{"code":"PGRST204","message":"Could not find the 'finished_at' column of 'group_rides' in the schema cache"}"#),
+            .init(status: 200, body: "[\(Self.rideJSON(status: "finished", legacy: true))]"),
+        ])
+        let r = try await makeClient().finishRide(rideId: "R1", leaderDeviceId: "DEV-ME", now: now)
+        XCTAssertEqual(r?.status, .finished)
+        XCTAssertNil(r?.finishedAt)
+        let reqs = TeamStubURLProtocol.requests
+        XCTAssertEqual(reqs.count, 2)
+        XCTAssertEqual(Set(body(reqs[1].body).keys), ["status"])
+        XCTAssertEqual(query(reqs[1].request)["leader_device_id"], "eq.DEV-ME")
+        XCTAssertEqual(query(reqs[1].request)["status"], "in.(open,departed)")
+    }
+
+    func test_client_setFinish_patchFieldsAndGuard() async throws {
+        TeamStubURLProtocol.reset([.init(status: 200, body: "[\(Self.signupJSON("DEV-A", finished: now, by: "DEV-L"))]")])
+        let client = makeClient()
+        let row = try await client.setFinish(rideId: "R1", deviceId: "DEV-A",
+                                             payload: .mark(by: "DEV-L", now: now, values: GroupRideFinishValues()))
+        XCTAssertEqual(row?.finishedAt, now)
+        XCTAssertEqual(client.signupSummaryColumnsAvailable, true)
+        let req = try XCTUnwrap(TeamStubURLProtocol.requests.first)
+        XCTAssertEqual(req.request.httpMethod, "PATCH")
+        XCTAssertEqual(req.request.url?.path, "/rest/v1/ride_signups")
+        let q = query(req.request)
+        XCTAssertEqual(q["ride_id"], "eq.R1")
+        XCTAssertEqual(q["device_id"], "eq.DEV-A")
+        XCTAssertEqual(q["status"], "eq.registered", "已取消報名者不會被標記")
+        XCTAssertEqual(Set(body(req.body).keys),
+                       ["finished_at", "finished_by_device_id", "personal_distance_m", "personal_duration_s", "updated_at"])
+    }
+
+    func test_client_setFinish_missingColumn_throwsFriendlyErrorWithoutRetry() async {
+        TeamStubURLProtocol.reset([.init(status: 400, body: Self.missingSignupFinishedAt)])
+        let client = makeClient()
+        do {
+            _ = try await client.setFinish(rideId: "R1", deviceId: "DEV-A", payload: .undo(now: now))
+            XCTFail("應拋錯")
+        } catch {
+            XCTAssertTrue(error is GroupRideSummaryFieldsUnavailableError)
+        }
+        XCTAssertEqual(TeamStubURLProtocol.requests.count, 1, "無法降級：不重送、不假裝成功")
+        XCTAssertEqual(client.signupSummaryColumnsAvailable, false)
+    }
+
+    // MARK: - Client：無引號 42703 訊息（column x.y does not exist）
+
+    private static let unquotedMissingGpxName =
+        #"{"code":"42703","details":null,"hint":null,"message":"column group_rides.gpx_name does not exist"}"#
+    private static let unquotedMissingSignupStatus =
+        #"{"code":"42703","details":null,"hint":null,"message":"column ride_signups.status does not exist"}"#
+    private static let unquotedMissingSignupDistance =
+        #"{"code":"42703","details":null,"hint":null,"message":"column ride_signups.personal_distance_m does not exist"}"#
+
+    func test_isMissingSummaryColumn_unquotedNamesOtherColumn_notSummary() {
+        XCTAssertEqual(GroupRideSupabaseClient.unquotedMissingColumns(in: "column group_rides.gpx_name does not exist"), ["gpx_name"])
+        XCTAssertEqual(GroupRideSupabaseClient.unquotedMissingColumns(in: "column status does not exist"), ["status"])
+        XCTAssertEqual(GroupRideSupabaseClient.unquotedMissingColumns(in: #"column "status" does not exist"#), [], "引號格式交給 namedColumns")
+        XCTAssertFalse(GroupRideSupabaseClient.isMissingSummaryColumn(
+            TeamSupabaseError.http(status: 400, body: Self.unquotedMissingGpxName), columns: GroupRideSupabaseClient.summaryRideColumns),
+            "無引號點名其他欄位：降級救不了")
+        XCTAssertFalse(GroupRideSupabaseClient.isMissingSummaryColumn(
+            TeamSupabaseError.http(status: 400, body: Self.unquotedMissingSignupStatus), columns: GroupRideSupabaseClient.summarySignupColumns))
+        XCTAssertTrue(GroupRideSupabaseClient.isMissingSummaryColumn(
+            TeamSupabaseError.http(status: 400, body: Self.missingFinishedAtSelect), columns: GroupRideSupabaseClient.summaryRideColumns),
+            "無引號摘要欄位仍判為缺失")
+        XCTAssertTrue(GroupRideSupabaseClient.isMissingSummaryColumn(
+            TeamSupabaseError.http(status: 400, body: Self.unquotedMissingSignupDistance), columns: GroupRideSupabaseClient.summarySignupColumns))
+    }
+
+    func test_client_fetchRide_unquotedOtherColumn_throwsWithoutLegacyRetry() async {
+        TeamStubURLProtocol.reset([
+            .init(status: 400, body: Self.unquotedMissingGpxName),
+            .init(status: 200, body: "[\(Self.rideJSON(status: "open", legacy: true))]"),
+        ])
+        let client = makeClient()
+        do {
+            _ = try await client.fetchRide(code: "ABC234")
+            XCTFail("應拋錯")
+        } catch {
+            guard case .some(.http(let status, _)) = error as? TeamSupabaseError else { return XCTFail("\(error)") }
+            XCTAssertEqual(status, 400, "原錯誤上拋，不掩蓋")
+        }
+        XCTAssertEqual(TeamStubURLProtocol.requests.count, 1, "不降級重送")
+        XCTAssertNotEqual(client.rideSummaryColumnsAvailable, false, "不誤記摘要欄位不存在")
+    }
+
+    func test_client_setFinish_unquotedOtherColumn_notFieldsUnavailable() async {
+        TeamStubURLProtocol.reset([.init(status: 400, body: Self.unquotedMissingSignupStatus)])
+        let client = makeClient()
+        do {
+            _ = try await client.setFinish(rideId: "R1", deviceId: "DEV-A", payload: .undo(now: now))
+            XCTFail("應拋錯")
+        } catch {
+            XCTAssertFalse(error is GroupRideSummaryFieldsUnavailableError, "非摘要欄位：不顯示「摘要欄位尚未啟用」")
+            guard case .some(.http(let status, _)) = error as? TeamSupabaseError else { return XCTFail("\(error)") }
+            XCTAssertEqual(status, 400)
+        }
+        XCTAssertEqual(TeamStubURLProtocol.requests.count, 1)
+        XCTAssertNotEqual(client.signupSummaryColumnsAvailable, false)
+    }
+
+    func test_client_setFinish_unquotedSummaryColumn_throwsFieldsUnavailable() async {
+        TeamStubURLProtocol.reset([.init(status: 400, body: Self.unquotedMissingSignupDistance)])
+        let client = makeClient()
+        do {
+            _ = try await client.setFinish(rideId: "R1", deviceId: "DEV-A", payload: .undo(now: now))
+            XCTFail("應拋錯")
+        } catch {
+            XCTAssertTrue(error is GroupRideSummaryFieldsUnavailableError)
+        }
+        XCTAssertEqual(TeamStubURLProtocol.requests.count, 1)
+        XCTAssertEqual(client.signupSummaryColumnsAvailable, false)
+    }
+
+    func test_client_fetchAllSignups_includesCancelled_andDetectsColumns() async throws {
+        TeamStubURLProtocol.reset([
+            .init(status: 200, body: "[\(Self.signupJSON("A", legacy: true)),\(Self.signupJSON("B", status: "cancelled", legacy: true))]"),
+            .init(status: 200, body: "[]"),
+            .init(status: 200, body: "[\(Self.signupJSON("A"))]"),
+        ])
+        let client = makeClient()
+        let rows = try await client.fetchAllSignups(rideId: "R1")
+        XCTAssertEqual(rows.map(\.status), [.registered, .cancelled])
+        let q = query(try XCTUnwrap(TeamStubURLProtocol.requests.first).request)
+        XCTAssertEqual(q["ride_id"], "eq.R1")
+        XCTAssertNil(q["status"], "摘要需含已取消報名")
+        XCTAssertEqual(q["select"], "*")
+        XCTAssertEqual(client.signupSummaryColumnsAvailable, false, "舊 schema 列無摘要欄位")
+
+        _ = try await client.fetchAllSignups(rideId: "R1")
+        XCTAssertEqual(client.signupSummaryColumnsAvailable, false, "空陣列不改變判斷")
+        _ = try await client.fetchAllSignups(rideId: "R1")
+        XCTAssertEqual(client.signupSummaryColumnsAvailable, true)
+    }
+
+    // MARK: - Controller：結束約騎
+
+    @MainActor
+    func test_controller_finishRide_leaderSuccess() async {
+        let c = makeController(deviceId: "DEV-ME")
+        let r = ride(status: .departed, leader: "DEV-ME", startAt: start, departedAt: departed)
+        c.openDetail(r)
+        TeamStubURLProtocol.reset([.init(status: 200, body: "[\(Self.rideJSON(status: "finished", departed: departed, finished: now))]")])
+        await c.finishRide(r, now: now)
+        XCTAssertEqual(c.detailRide?.status, .finished)
+        XCTAssertEqual(c.detailRide?.finishedAt, now)
+        XCTAssertEqual(c.detailMessage, .success("已結束約騎"))
+        XCTAssertFalse(c.isBusy)
+        XCTAssertFalse(c.isFinishingRide)
+        XCTAssertEqual(c.summaryFieldsAvailable, true)
+        XCTAssertEqual(TeamStubURLProtocol.requests.count, 1)
+        XCTAssertFalse(c.canFinishRide(c.detailRide!), "已結束不可再按")
+    }
+
+    @MainActor
+    func test_controller_finishRide_nonLeaderOrClosedBlocked_noRequest() async {
+        let member = makeController(deviceId: "DEV-X")
+        let r = ride(status: .departed, leader: "DEV-ME")
+        member.openDetail(r)
+        await member.finishRide(r, now: now)
+        XCTAssertEqual(member.detailMessage, .warning("只有團長可以結束約騎"))
+
+        let leader = makeController(deviceId: "DEV-ME")
+        let done = ride(status: .finished, leader: "DEV-ME")
+        leader.openDetail(done)
+        await leader.finishRide(done, now: now)
+        XCTAssertEqual(leader.detailMessage, .warning("此團已結束，無法結束約騎"))
+        XCTAssertTrue(TeamStubURLProtocol.requests.isEmpty)
+    }
+
+    @MainActor
+    func test_controller_finishRide_emptyResult_refetchDecides() async {
+        let c = makeController(deviceId: "DEV-ME")
+        let r = ride(status: .open, leader: "DEV-ME")
+        c.openDetail(r)
+        TeamStubURLProtocol.reset([
+            .init(status: 200, body: "[]"),
+            .init(status: 200, body: "[\(Self.rideJSON(status: "finished", finished: now))]"),
+        ])
+        await c.finishRide(r, now: now)
+        XCTAssertEqual(c.detailRide?.status, .finished)
+        XCTAssertEqual(c.detailMessage, .info("此團已結束"), "可能另一台已結束：冪等")
+
+        let c2 = makeController(deviceId: "DEV-ME")
+        c2.openDetail(r)
+        TeamStubURLProtocol.reset([
+            .init(status: 200, body: "[]"),
+            .init(status: 200, body: "[\(Self.rideJSON(status: "cancelled"))]"),
+        ])
+        await c2.finishRide(r, now: now)
+        XCTAssertEqual(c2.detailRide?.status, .cancelled)
+        XCTAssertEqual(c2.detailMessage?.tone, .warning)
+        XCTAssertTrue(c2.detailMessage?.text.contains("未結束約騎") == true)
+    }
+
+    @MainActor
+    func test_controller_finishRide_failureKeepsStatusAndShowsError() async {
+        let c = makeController(deviceId: "DEV-ME")
+        let r = ride(status: .departed, leader: "DEV-ME")
+        c.openDetail(r)
+        TeamStubURLProtocol.reset([.init(status: 500, body: "boom")])
+        await c.finishRide(r, now: now)
+        XCTAssertEqual(c.detailRide?.status, .departed, "不假裝已結束")
+        XCTAssertEqual(c.detailMessage?.tone, .error)
+        XCTAssertTrue(c.detailMessage?.text.hasPrefix("結束約騎失敗") == true)
+        XCTAssertFalse(c.isBusy)
+    }
+
+    @MainActor
+    func test_controller_depart_writesDepartedAt_andDegradesWhenMissing() async {
+        let c = makeController(deviceId: "DEV-ME")
+        let r = ride(status: .open, leader: "DEV-ME", startAt: start)
+        c.openDetail(r)
+        TeamStubURLProtocol.reset([
+            .init(status: 200, body: ""),                                   // rpc cleanup
+            .init(status: 201, body: #"[{"id":"T1","code":"0420"}]"#),
+            .init(status: 400, body: Self.missingDepartedAt),
+            .init(status: 200, body: "[\(Self.rideJSON(status: "departed", tracking: "0420", legacy: true))]"),
+        ])
+        let code = await c.depart(r, now: now)
+        XCTAssertEqual(code, "0420", "出發不可因摘要欄位失敗")
+        XCTAssertEqual(c.detailRide?.status, .departed)
+        let reqs = TeamStubURLProtocol.requests
+        XCTAssertEqual(reqs.count, 4)
+        XCTAssertEqual(body(reqs[2].body)["departed_at"] as? String, TeamDateCoding.format(now))
+        XCTAssertNil(body(reqs[3].body)["departed_at"])
+        XCTAssertEqual(c.summaryFieldsAvailable, false, "摘要頁據此顯示提示")
+    }
+
+    // MARK: - Controller：摘要名單 / 標記完騎
+
+    @MainActor
+    func test_controller_loadSummary_includesCancelled_legacyRowsFlagUnavailable() async {
+        let c = makeController(deviceId: "DEV-ME")
+        let r = ride(status: .departed, leader: "DEV-L", startAt: start)
+        await openWithSummary(c, ride: r, rows: [
+            Self.signupJSON("DEV-ME", checkedIn: start, legacy: true),
+            Self.signupJSON("DEV-X", status: "cancelled", legacy: true),
+        ])
+        let s = c.summary(for: r, now: now)
+        XCTAssertEqual(s.registeredCount, 1)
+        XCTAssertEqual(s.cancelledCount, 1)
+        XCTAssertEqual(s.finishedCount, 0, "欄位未啟用：完騎數為 0，名單照常")
+        XCTAssertEqual(c.summaryFieldsAvailable, false)
+    }
+
+    @MainActor
+    func test_controller_markSelf_optimisticThenServerRow() async throws {
+        let c = makeController(deviceId: "DEV-ME")
+        let r = ride(status: .departed, leader: "DEV-L", startAt: start)
+        await openWithSummary(c, ride: r, rows: [Self.signupJSON("DEV-ME")])
+
+        let gate = DispatchSemaphore(value: 0)
+        TeamStubURLProtocol.reset([
+            .init(status: 200, body: "[\(Self.signupJSON("DEV-ME", finished: now, by: "DEV-ME", distance: 42_000, duration: 5400))]"),
+        ], onRequest: { i in if i == 0 { _ = gate.wait(timeout: .now() + 5) } })
+        var released = false
+        defer { if !released { gate.signal() } }
+        let genBefore = c.summaryGeneration
+        let values = GroupRideFinishValues(distanceMeters: 42_000, durationSeconds: 5400)
+        let t = Task { await c.setFinished(r, deviceId: "DEV-ME", finished: true, values: values, now: now) }
+        try await waitUntil { TeamStubURLProtocol.requests.count == 1 }
+        XCTAssertEqual(c.summary(for: r, now: now).finishedCount, 1, "按下即樂觀標記")
+        XCTAssertTrue(c.isFinishMarkInFlight(rideId: "R1", deviceId: "DEV-ME"))
+        XCTAssertGreaterThan(c.summaryGeneration, genBefore, "寫入前已發出的輪詢回應作廢")
+
+        gate.signal(); released = true
+        let result = await t.value
+        XCTAssertEqual(result, .done)
+        XCTAssertFalse(c.isFinishMarkInFlight(rideId: "R1", deviceId: "DEV-ME"))
+        let me = try XCTUnwrap(c.summary(for: r, now: now).group(.finished).first)
+        XCTAssertEqual(me.durationSeconds, 5400)
+        XCTAssertEqual(me.distance, GroupRideMemberDistance(meters: 42_000, isPlanned: false))
+        XCTAssertEqual(c.summaryMessage?.tone, .success)
+        let b = body(TeamStubURLProtocol.requests[0].body)
+        XCTAssertEqual(b["finished_by_device_id"] as? String, "DEV-ME", "操作者")
+        XCTAssertEqual(b["personal_distance_m"] as? Int, 42_000)
+        XCTAssertEqual(b["personal_duration_s"] as? Int, 5400)
+    }
+
+    @MainActor
+    func test_controller_mark_failureRevertsAndShowsError() async {
+        let c = makeController(deviceId: "DEV-ME")
+        let r = ride(status: .finished, leader: "DEV-L")
+        await openWithSummary(c, ride: r, rows: [Self.signupJSON("DEV-ME")])
+        TeamStubURLProtocol.reset([.init(status: 500, body: "boom")])
+        let result = await c.setFinished(r, deviceId: "DEV-ME", finished: true, now: now)
+        guard case .failed = result else { return XCTFail("應失敗：\(result)") }
+        XCTAssertEqual(c.summary(for: r, now: now).finishedCount, 0, "失敗回復，不假裝成功")
+        XCTAssertEqual(c.summaryMessage?.tone, .error)
+        XCTAssertTrue(c.summaryMessage?.text.hasPrefix("標記完騎失敗") == true)
+        XCTAssertFalse(c.isFinishMarkInFlight(rideId: "R1", deviceId: "DEV-ME"))
+    }
+
+    @MainActor
+    func test_controller_mark_fieldsUnavailable_revertsWithFriendlyMessage() async {
+        let c = makeController(deviceId: "DEV-ME")
+        let r = ride(status: .departed, leader: "DEV-L")
+        await openWithSummary(c, ride: r, rows: [Self.signupJSON("DEV-ME")])
+        TeamStubURLProtocol.reset([.init(status: 400, body: Self.missingSignupFinishedAt)])
+        let result = await c.setFinished(r, deviceId: "DEV-ME", finished: true, now: now)
+        XCTAssertEqual(result, .fieldsUnavailable)
+        XCTAssertEqual(c.summaryMessage, .warning("摘要欄位尚未啟用，請團長執行增量 SQL 後再試"))
+        XCTAssertEqual(c.summary(for: r, now: now).finishedCount, 0)
+        XCTAssertEqual(c.summaryFieldsAvailable, false)
+        XCTAssertEqual(TeamStubURLProtocol.requests.count, 1)
+    }
+
+    @MainActor
+    func test_controller_mark_permissions_noRequestWhenBlocked() async {
+        // 隊友不可標記別人
+        let member = makeController(deviceId: "DEV-ME")
+        let r = ride(status: .departed, leader: "DEV-L")
+        await openWithSummary(member, ride: r, rows: [Self.signupJSON("DEV-ME"), Self.signupJSON("DEV-A"),
+                                                      Self.signupJSON("DEV-X", status: "cancelled")])
+        var result = await member.setFinished(r, deviceId: "DEV-A", finished: true, now: now)
+        XCTAssertEqual(result, .notAllowed("只有團長可以為其他隊友標記完騎"))
+        // 已取消報名者不可標記
+        result = await member.setFinished(r, deviceId: "DEV-X", finished: true, now: now)
+        XCTAssertEqual(result, .notAllowed("此人不在報名名單（未報名或已取消報名），無法標記完騎"))
+        XCTAssertTrue(TeamStubURLProtocol.requests.isEmpty)
+
+        // 未出發（open）不可標記
+        let open = ride(status: .open, leader: "DEV-ME")
+        let leader = makeController(deviceId: "DEV-ME")
+        await openWithSummary(leader, ride: open, rows: [Self.signupJSON("DEV-A")])
+        result = await leader.setFinished(open, deviceId: "DEV-A", finished: true, now: now)
+        XCTAssertEqual(result, .notAllowed("尚未出發，無法標記完騎"))
+        XCTAssertTrue(TeamStubURLProtocol.requests.isEmpty)
+    }
+
+    @MainActor
+    func test_controller_leaderMarksOtherUncheckedMember_andUndoSendsNulls() async {
+        let c = makeController(deviceId: "DEV-L")
+        let r = ride(status: .departed, leader: "DEV-L")
+        await openWithSummary(c, ride: r, rows: [Self.signupJSON("DEV-A")])
+        TeamStubURLProtocol.reset([.init(status: 200, body: "[\(Self.signupJSON("DEV-A", finished: now, by: "DEV-L"))]")])
+        var result = await c.setFinished(r, deviceId: "DEV-A", finished: true, now: now)
+        XCTAssertEqual(result, .done, "團長可標記未點名者（不自動補點名）")
+        let a = c.summarySignups.first { $0.deviceId == "DEV-A" }
+        XCTAssertNil(a?.checkedInAt)
+        XCTAssertEqual(a?.finishedByDeviceId, "DEV-L")
+        XCTAssertNil(body(TeamStubURLProtocol.requests[0].body)["checked_in_at"], "不送點名欄位")
+
+        TeamStubURLProtocol.reset([.init(status: 200, body: "[\(Self.signupJSON("DEV-A"))]")])
+        result = await c.setFinished(r, deviceId: "DEV-A", finished: false, now: now)
+        XCTAssertEqual(result, .done)
+        XCTAssertEqual(c.summary(for: r, now: now).finishedCount, 0)
+        let b = body(TeamStubURLProtocol.requests[0].body)
+        for k in ["finished_at", "finished_by_device_id", "personal_distance_m", "personal_duration_s"] {
+            XCTAssertTrue(b[k] is NSNull, k)
+        }
+    }
+
+    @MainActor
+    func test_controller_mark_emptyResult_targetCancelled_reportsNotRegistered() async {
+        let c = makeController(deviceId: "DEV-L")
+        let r = ride(status: .departed, leader: "DEV-L")
+        await openWithSummary(c, ride: r, rows: [Self.signupJSON("DEV-A")])
+        TeamStubURLProtocol.reset([
+            .init(status: 200, body: "[]"),
+            .init(status: 200, body: "[\(Self.signupJSON("DEV-A", status: "cancelled"))]"),
+        ])
+        let result = await c.setFinished(r, deviceId: "DEV-A", finished: true, now: now)
+        XCTAssertEqual(result, .notRegistered)
+        XCTAssertEqual(c.summary(for: r, now: now).finishedCount, 0)
+        XCTAssertEqual(c.summary(for: r, now: now).cancelledCount, 1, "以重讀結果更新名單")
+        XCTAssertEqual(c.summaryMessage?.tone, .warning)
+    }
+
+    @MainActor
+    func test_controller_mark_emptyResult_stillRegistered_reportsFailure() async {
+        let c = makeController(deviceId: "DEV-L")
+        let r = ride(status: .departed, leader: "DEV-L")
+        await openWithSummary(c, ride: r, rows: [Self.signupJSON("DEV-A")])
+        TeamStubURLProtocol.reset([
+            .init(status: 200, body: "[]"),                                   // 規則拒絕：PostgREST 只回空列
+            .init(status: 200, body: "[\(Self.signupJSON("DEV-A"))]"),
+        ])
+        let result = await c.setFinished(r, deviceId: "DEV-A", finished: true, now: now)
+        guard case .failed(let m) = result else { return XCTFail("應失敗：\(result)") }
+        XCTAssertTrue(m.contains("未完成"), m)
+        XCTAssertEqual(c.summary(for: r, now: now).finishedCount, 0, "不假裝成功")
+    }
+
+    @MainActor
+    func test_controller_mark_emptyResult_staleRefetchDoesNotOverwriteNewerRoster() async throws {
+        let c = makeController(deviceId: "DEV-L")
+        let r = ride(status: .departed, leader: "DEV-L")
+        await openWithSummary(c, ride: r, rows: [Self.signupJSON("DEV-A"), Self.signupJSON("DEV-B")])
+        let gate = DispatchSemaphore(value: 0)
+        TeamStubURLProtocol.reset([
+            .init(status: 200, body: "[]"),                                                     // #0 A 標記：空列
+            .init(status: 200, body: "[\(Self.signupJSON("DEV-A", status: "cancelled")),\(Self.signupJSON("DEV-B"))]",
+                  hold: gate),                                                                  // #1 重讀（卡住）
+            .init(status: 200, body: "[\(Self.signupJSON("DEV-B", finished: now, by: "DEV-L"))]"),  // #2 B 標記成功
+        ])
+        var released = false
+        defer { if !released { gate.signal() } }
+        let t = Task { await c.setFinished(r, deviceId: "DEV-A", finished: true, now: now) }
+        try await waitUntil { TeamStubURLProtocol.requests.count == 2 }
+        let other = await c.setFinished(r, deviceId: "DEV-B", finished: true, now: now)
+        XCTAssertEqual(other, .done)
+
+        gate.signal(); released = true
+        let result = await t.value
+        XCTAssertEqual(result, .notRegistered, "判定仍依重讀結果")
+        XCTAssertEqual(c.summarySignups.first { $0.deviceId == "DEV-B" }?.finishedAt, now,
+                       "重讀期間已有較新寫入：較舊回應不覆寫名單")
+        XCTAssertEqual(c.summary(for: r, now: now).finishedCount, 1)
+    }
+
+    @MainActor
+    func test_controller_mark_ignoresOtherRideRows_andOtherRideEarlyReturnKeepsBanner() async {
+        let c = makeController(deviceId: "DEV-L")
+        let r = ride(status: .departed, leader: "DEV-L")
+        let otherRideRow = Self.signupJSON("DEV-A")
+            .replacingOccurrences(of: #""ride_id":"R1""#, with: #""ride_id":"R2""#)
+        await openWithSummary(c, ride: r, rows: [otherRideRow])
+        let result = await c.setFinished(r, deviceId: "DEV-A", finished: true, now: now)
+        XCTAssertEqual(result, .notAllowed("此人不在報名名單（未報名或已取消報名），無法標記完騎"), "別團的列不算本團報名")
+        XCTAssertTrue(TeamStubURLProtocol.requests.isEmpty)
+        XCTAssertEqual(c.summaryMessage?.tone, .warning)
+
+        // 非目前詳情團的早期返回：不把提示寫到目前摘要頁
+        c.summaryMessage = nil
+        let r2 = GroupRide(id: "R2", code: "XYZ789", title: "別團", startAt: nil, distanceMeters: nil,
+                           ascentMeters: nil, leaderDeviceId: "DEV-L", status: .open,
+                           departedAt: nil, finishedAt: nil)
+        let result2 = await c.setFinished(r2, deviceId: "DEV-A", finished: true, now: now)
+        XCTAssertEqual(result2, .notAllowed("尚未出發，無法標記完騎"))
+        XCTAssertNil(c.summaryMessage)
+        XCTAssertTrue(TeamStubURLProtocol.requests.isEmpty)
+    }
+
+    @MainActor
+    func test_controller_closeDetail_clearsSummaryState() async {
+        let c = makeController(deviceId: "DEV-ME")
+        let r = ride(status: .departed, leader: "DEV-L")
+        await openWithSummary(c, ride: r, rows: [Self.signupJSON("DEV-ME")])
+        let gen = c.summaryGeneration
+        c.closeDetail(r.id)
+        XCTAssertFalse(c.hasLoadedSummary)
+        XCTAssertTrue(c.summarySignups.isEmpty)
+        XCTAssertGreaterThan(c.summaryGeneration, gen, "離開後晚到的摘要回應作廢")
     }
 }

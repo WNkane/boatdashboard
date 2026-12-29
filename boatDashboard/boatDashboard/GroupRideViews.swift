@@ -12,6 +12,8 @@ import UniformTypeIdentifiers
 // 詳情頁「點名 / 出發」區塊（規則見 GroupRideCheckin.swift）：
 // - 團長：已到 / 未到摘要、掃碼點名、名單列手動打勾、出發（確認對話框）→ 建追蹤車隊 → 加入隊友追蹤。
 // - 隊友：個人點名 QR（出示給團長）、掃團 QR 自我點名、出發後一鍵加入隊友追蹤。
+// 騎完摘要：團長 open / departed 可「結束約騎」（確認對話框）；departed / finished 顯示「騎完摘要」入口
+// （sheet，見 GroupRideSummaryView.swift；規則見 GroupRideSummary.swift）。
 
 private let rideRowBackground = DSColor.surface
 
@@ -578,6 +580,8 @@ struct GroupRideDetailView: View {
     @Environment(\.scenePhase) private var scenePhase
     @State private var showCancelConfirm = false
     @State private var showDepartConfirm = false
+    @State private var showFinishConfirm = false
+    @State private var showSummary = false
     @State private var scanMode: GroupRideScanMode? = nil
 
     /// 控制器內同一團的最新資料（狀態可能被團長更新）；切團期間退回傳入值
@@ -598,6 +602,7 @@ struct GroupRideDetailView: View {
                 leaderSection
                 memberCheckinSection
             }
+            summaryEntrySection
             inviteSection
             signupSection
             rosterSection
@@ -614,6 +619,20 @@ struct GroupRideDetailView: View {
         .sheet(item: $scanMode) { mode in
             GroupRideScanSheet(controller: controller, ride: current, mode: mode)
                 .environment(\.dsAccent, accent)
+        }
+        // 騎完摘要以 sheet 呈現：詳情頁不會 onDisappear（detailRide 與輪詢維持），摘要頁自帶名單輪詢
+        .sheet(isPresented: $showSummary) {
+            GroupRideSummarySheet(controller: controller, rideId: ride.id, fallbackRide: current)
+                .environment(\.dsAccent, accent)
+        }
+        .confirmationDialog("結束約騎？", isPresented: $showFinishConfirm, titleVisibility: .visible) {
+            Button("結束約騎", role: .destructive) {
+                let r = current
+                Task { await controller.finishRide(r) }
+            }
+            Button("先不要", role: .cancel) {}
+        } message: {
+            Text("結束後此團不再開放點名，隊友仍可在「騎完摘要」標記完騎。")
         }
         .confirmationDialog("確定出發？", isPresented: $showDepartConfirm, titleVisibility: .visible) {
             Button("出發") { depart() }
@@ -679,6 +698,12 @@ struct GroupRideDetailView: View {
             .listRowBackground(rideRowBackground)
 
             infoRow("時間", value: GroupRideFormat.startText(r.startAt), icon: "calendar")
+            if let departed = r.departedAt {
+                infoRow("出發", value: GroupRideFormat.startText(departed), icon: "flag.checkered")
+            }
+            if r.status == .finished, let finished = r.finishedAt {
+                infoRow("結束", value: GroupRideFormat.startText(finished), icon: "flag.checkered.2.crossed")
+            }
             infoRow("集合點", value: r.meetingPoint ?? "未提供", icon: "mappin.and.ellipse")
             infoRow("團長", value: r.leaderNickname ?? "未知", icon: "crown.fill")
             VStack(alignment: .leading, spacing: 2) {
@@ -735,6 +760,24 @@ struct GroupRideDetailView: View {
 
                 departControl(for: r)
                     .listRowBackground(rideRowBackground)
+
+                if controller.canFinishRide(r) {
+                    Button {
+                        showFinishConfirm = true
+                    } label: {
+                        if controller.isFinishingRide {
+                            HStack(spacing: DSSpacing.sm) {
+                                ProgressView()
+                                Text("結束中…")
+                            }
+                        } else {
+                            Label("結束約騎", systemImage: "stop.circle")
+                        }
+                    }
+                    .buttonStyle(SecondaryPillButtonStyle(tint: DSColor.danger))
+                    .disabled(controller.isBusy)
+                    .listRowBackground(rideRowBackground)
+                }
             } header: {
                 Text("點名與出發（團長）")
             } footer: {
@@ -898,6 +941,46 @@ struct GroupRideDetailView: View {
                 .foregroundStyle(DSColor.warning)
                 .listRowBackground(rideRowBackground)
         }
+    }
+
+    // MARK: 騎完摘要入口（departed / finished）
+
+    @ViewBuilder
+    private var summaryEntrySection: some View {
+        let r = current
+        if r.status == .departed || r.status == .finished {
+            Section {
+                if r.status == .finished {
+                    Label(finishedText(r), systemImage: "flag.checkered.2.crossed")
+                        .font(DSFont.bodySmall)
+                        .foregroundStyle(DSColor.secondaryText)
+                        .listRowBackground(rideRowBackground)
+                }
+                if r.status == .finished {
+                    // 已結束：摘要為本頁主要動作（加入追蹤已不顯示）
+                    Button { showSummary = true } label: {
+                        Label("騎完摘要", systemImage: "list.bullet.clipboard")
+                    }
+                    .buttonStyle(PrimaryPillButtonStyle(tint: accent.color, onTint: accent.onColor))
+                    .listRowBackground(rideRowBackground)
+                } else {
+                    Button { showSummary = true } label: {
+                        Label("騎完摘要", systemImage: "list.bullet.clipboard")
+                    }
+                    .buttonStyle(SecondaryPillButtonStyle(tint: accent.color))
+                    .listRowBackground(rideRowBackground)
+                }
+            } header: {
+                Text("騎完摘要")
+            } footer: {
+                Text("查看報名 / 到場 / 完騎人數、標記完騎，並分享文字摘要。")
+            }
+        }
+    }
+
+    private func finishedText(_ r: GroupRide) -> String {
+        if let t = r.finishedAt { return "此團已結束（\(GroupRideFormat.startText(t))）" }
+        return "此團已結束"
     }
 
     // MARK: Invite（分享 + QR）

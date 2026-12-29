@@ -336,25 +336,49 @@ struct RideCheckinPayload: Encodable, Equatable {
     }
 }
 
-/// 更新團狀態（PATCH group_rides）：只送有值的欄位（status / tracking_team_code），
+/// 更新團狀態（PATCH group_rides）：只送有值的欄位（status / tracking_team_code / departed_at / finished_at），
 /// 絕不整列覆寫（gpx_text 等其他欄位不在 body 內）。
+/// departed_at / finished_at 為騎完摘要欄位：伺服器未建立時由 client 以 `withoutSummaryFields` 降級重送。
 struct GroupRideStatusPatch: Encodable, Equatable {
     var status: GroupRideStatus?
     var trackingTeamCode: String?
+    var departedAt: Date? = nil
+    var finishedAt: Date? = nil
 
     static func depart(teamCode: String) -> GroupRideStatusPatch {
         GroupRideStatusPatch(status: .departed, trackingTeamCode: teamCode)
     }
 
+    /// 出發並記錄出發時間
+    static func depart(teamCode: String, departedAt: Date) -> GroupRideStatusPatch {
+        GroupRideStatusPatch(status: .departed, trackingTeamCode: teamCode, departedAt: departedAt)
+    }
+
+    /// 團長結束約騎
+    static func finish(at date: Date) -> GroupRideStatusPatch {
+        GroupRideStatusPatch(status: .finished, trackingTeamCode: nil, finishedAt: date)
+    }
+
+    var hasSummaryFields: Bool { departedAt != nil || finishedAt != nil }
+
+    /// 降級版本：移除摘要欄位（伺服器尚未建立 departed_at / finished_at）
+    var withoutSummaryFields: GroupRideStatusPatch {
+        GroupRideStatusPatch(status: status, trackingTeamCode: trackingTeamCode)
+    }
+
     enum CodingKeys: String, CodingKey {
         case status
         case trackingTeamCode = "tracking_team_code"
+        case departedAt = "departed_at"
+        case finishedAt = "finished_at"
     }
 
     func encode(to encoder: Encoder) throws {
         var c = encoder.container(keyedBy: CodingKeys.self)
         try c.encodeIfPresent(status?.rawValue, forKey: .status)
         try c.encodeIfPresent(trackingTeamCode, forKey: .trackingTeamCode)
+        try c.encodeIfPresent(departedAt.map(TeamDateCoding.format), forKey: .departedAt)
+        try c.encodeIfPresent(finishedAt.map(TeamDateCoding.format), forKey: .finishedAt)
     }
 }
 

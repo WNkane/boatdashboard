@@ -16,6 +16,7 @@ import Foundation
 // ── 欄位名稱 ─────────────────────────────────────────────────────────────
 // 欄位名集中在 GroupRide.CodingKeys / RideSignup.CodingKeys / NewGroupRidePayload.CodingKeys，
 // GroupRideSupabaseClient.rideColumns 由 GroupRide.CodingKeys 組成（select 不可含資料表不存在的欄位，否則 400）。
+// 騎完摘要欄位（departed_at / finished_at）為選填：伺服器回欄位不存在時 client 改用 legacyRideColumns 重查。
 // group_rides 無 updated_at；距離 / 爬升欄位為 distance_m / elevation_gain_m。
 
 // MARK: - 強度分級
@@ -328,6 +329,10 @@ struct GroupRide: Decodable, Hashable, Identifiable {
     var status: GroupRideStatus
     var expiresAt: Date?
     var createdAt: Date?
+    /// 出發時間（騎完摘要欄位；伺服器未套用增量 SQL 時為 nil）
+    var departedAt: Date?
+    /// 團長結束約騎時間（騎完摘要欄位；同上）
+    var finishedAt: Date?
 
     enum CodingKeys: String, CodingKey, CaseIterable {
         case id, code, title
@@ -346,14 +351,21 @@ struct GroupRide: Decodable, Hashable, Identifiable {
         case status
         case expiresAt = "expires_at"
         case createdAt = "created_at"
+        // 騎完摘要（增量 SQL）欄位：select 時為選填，見 GroupRideSupabaseClient.summaryRideColumns
+        case departedAt = "departed_at"
+        case finishedAt = "finished_at"
     }
+
+    /// 騎完摘要的選填欄位（伺服器可能尚未建立；查詢遇欄位不存在時移除重查）
+    static let summaryCodingKeys: [CodingKeys] = [.departedAt, .finishedAt]
 
     init(id: String, code: String, title: String, startAt: Date? = nil, meetingPoint: String? = nil,
          meetingLat: Double? = nil, meetingLng: Double? = nil,
          intensity: GroupRideIntensity = .steady, notes: String? = nil, gpxName: String? = nil,
          distanceMeters: Double? = nil, ascentMeters: Double? = nil, leaderDeviceId: String,
          leaderNickname: String? = nil, trackingTeamCode: String? = nil,
-         status: GroupRideStatus = .open, expiresAt: Date? = nil, createdAt: Date? = nil) {
+         status: GroupRideStatus = .open, expiresAt: Date? = nil, createdAt: Date? = nil,
+         departedAt: Date? = nil, finishedAt: Date? = nil) {
         self.id = id; self.code = code; self.title = title; self.startAt = startAt
         self.meetingPoint = meetingPoint; self.meetingLat = meetingLat; self.meetingLng = meetingLng
         self.intensity = intensity; self.notes = notes
@@ -361,6 +373,7 @@ struct GroupRide: Decodable, Hashable, Identifiable {
         self.leaderDeviceId = leaderDeviceId; self.leaderNickname = leaderNickname
         self.trackingTeamCode = trackingTeamCode; self.status = status
         self.expiresAt = expiresAt; self.createdAt = createdAt
+        self.departedAt = departedAt; self.finishedAt = finishedAt
     }
 
     /// id / code 為必要欄位；其餘缺值、null、型別異常皆容錯，不讓整批列解碼失敗
@@ -384,6 +397,8 @@ struct GroupRide: Decodable, Hashable, Identifiable {
         status = GroupRideStatus(raw: try? c.decodeIfPresent(String.self, forKey: .status))
         expiresAt = c.decodeDateIfPresent(forKey: .expiresAt)
         createdAt = c.decodeDateIfPresent(forKey: .createdAt)
+        departedAt = c.decodeDateIfPresent(forKey: .departedAt)
+        finishedAt = c.decodeDateIfPresent(forKey: .finishedAt)
     }
 
     /// 經緯度：非有限或 |值| > limit 視為無值
@@ -416,10 +431,18 @@ struct RideSignup: Decodable, Hashable, Identifiable {
     var checkedInByDeviceId: String?
     var createdAt: Date?
     var updatedAt: Date?
+    /// 騎完摘要欄位（伺服器未套用增量 SQL 時皆為 nil）
+    var finishedAt: Date?
+    var finishedByDeviceId: String?
+    /// 個人距離（公尺，選填）
+    var personalDistanceM: Double?
+    /// 個人用時（秒，選填）
+    var personalDurationS: Double?
 
     var id: String { signupId ?? "\(rideId)|\(deviceId.lowercased())" }
     var isRegistered: Bool { status == .registered }
     var isCheckedIn: Bool { checkedInAt != nil }
+    var isFinished: Bool { finishedAt != nil }
 
     enum CodingKeys: String, CodingKey {
         case signupId = "id"
@@ -431,14 +454,22 @@ struct RideSignup: Decodable, Hashable, Identifiable {
         case checkedInByDeviceId = "checked_in_by_device_id"
         case createdAt = "created_at"
         case updatedAt = "updated_at"
+        case finishedAt = "finished_at"
+        case finishedByDeviceId = "finished_by_device_id"
+        case personalDistanceM = "personal_distance_m"
+        case personalDurationS = "personal_duration_s"
     }
 
     init(signupId: String? = nil, rideId: String, deviceId: String, nickname: String,
          status: RideSignupStatus = .registered, checkedInAt: Date? = nil,
-         checkedInByDeviceId: String? = nil, createdAt: Date? = nil, updatedAt: Date? = nil) {
+         checkedInByDeviceId: String? = nil, createdAt: Date? = nil, updatedAt: Date? = nil,
+         finishedAt: Date? = nil, finishedByDeviceId: String? = nil,
+         personalDistanceM: Double? = nil, personalDurationS: Double? = nil) {
         self.signupId = signupId; self.rideId = rideId; self.deviceId = deviceId; self.nickname = nickname
         self.status = status; self.checkedInAt = checkedInAt; self.checkedInByDeviceId = checkedInByDeviceId
         self.createdAt = createdAt; self.updatedAt = updatedAt
+        self.finishedAt = finishedAt; self.finishedByDeviceId = finishedByDeviceId
+        self.personalDistanceM = personalDistanceM; self.personalDurationS = personalDurationS
     }
 
     init(from decoder: Decoder) throws {
@@ -452,6 +483,16 @@ struct RideSignup: Decodable, Hashable, Identifiable {
         checkedInByDeviceId = try? c.decodeIfPresent(String.self, forKey: .checkedInByDeviceId)
         createdAt = c.decodeDateIfPresent(forKey: .createdAt)
         updatedAt = c.decodeDateIfPresent(forKey: .updatedAt)
+        // 摘要欄位：欄位不存在 / null / 型別異常皆為 nil；距離 / 用時非有限或負值視為無值
+        finishedAt = c.decodeDateIfPresent(forKey: .finishedAt)
+        finishedByDeviceId = try? c.decodeIfPresent(String.self, forKey: .finishedByDeviceId)
+        personalDistanceM = Self.nonNegative(try? c.decodeLenientDoubleIfPresent(forKey: .personalDistanceM))
+        personalDurationS = Self.nonNegative(try? c.decodeLenientDoubleIfPresent(forKey: .personalDurationS))
+    }
+
+    private static func nonNegative(_ d: Double?) -> Double? {
+        guard let d, d.isFinite, d >= 0 else { return nil }
+        return d
     }
 }
 

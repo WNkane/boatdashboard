@@ -258,6 +258,7 @@ final class GroupRideController: ObservableObject {
         signupsError = nil
         detailMessage = nil
         checkinConfirmation = nil
+        resetSummaryState()
         // inFlightCheckins 不清空：寫入仍在進行，由 writeCheckin 結束時自行移除；overlay 以 rideId 過濾，不影響別團
         // 上次出發建隊成功、寫回失敗（App 重開後仍保留車隊碼）：直接呈現「重試出發」
         if ride.status == .open, let p = pendingDepart(rideId: ride.id), p.isUsable(now: now) {
@@ -280,6 +281,7 @@ final class GroupRideController: ObservableObject {
         signupsError = nil
         detailMessage = nil
         checkinConfirmation = nil
+        resetSummaryState()
         // inFlightCheckins 不清空（同 openDetail）
         if departState != .inProgress { departState = .idle }
     }
@@ -310,6 +312,7 @@ final class GroupRideController: ObservableObject {
             guard isStillCurrent() else { return }
             rideError = GroupRideErrorText.message(for: error, action: "更新團資訊")
         }
+        syncSummaryAvailability()
         guard !Task.isCancelled, isStillCurrent() else { return }
         await loadSignups(rideId: rideId)
         if let rideError, !Task.isCancelled, isStillCurrent() { signupsError = rideError }
@@ -322,9 +325,12 @@ final class GroupRideController: ObservableObject {
         let gen = signupsGeneration
         do {
             let rows = try await client.fetchSignups(rideId: rideId)
+            syncSummaryAvailability()
             guard gen == signupsGeneration, detailRide?.id == rideId else { return }
-            // 進行中的點名寫入以樂觀值覆蓋（輪詢回應可能是寫入前的舊資料），見 GroupRideCheckinOverlay
-            signups = GroupRideCheckinOverlay.apply(rows, inFlight: inFlightCheckins, rideId: rideId)
+            // 進行中的點名 / 完騎寫入以樂觀值覆蓋（輪詢回應可能是寫入前的舊資料），見 GroupRideCheckinOverlay
+            signups = GroupRideFinishOverlay.apply(
+                GroupRideCheckinOverlay.apply(rows, inFlight: inFlightCheckins, rideId: rideId),
+                inFlight: inFlightFinishMarks, rideId: rideId)
             hasLoadedSignups = true
             signupsError = nil
         } catch {
@@ -766,7 +772,7 @@ final class GroupRideController: ObservableObject {
             savePendingDepart(GroupRidePendingDepart(rideId: current.id, teamCode: created.code,
                                                      teamExpiresAt: created.expiresAt))
         }
-        return await writeDeparture(client: client, ride: current, teamCode: teamCode)
+        return await writeDeparture(client: client, ride: current, teamCode: teamCode, now: now)
     }
 
     private func createTrackingTeam(client: GroupRideSupabaseClient, rideId: String, now: Date) async -> (code: String, expiresAt: Date)? {
@@ -799,9 +805,12 @@ final class GroupRideController: ObservableObject {
         return nil
     }
 
-    private func writeDeparture(client: GroupRideSupabaseClient, ride: GroupRide, teamCode: String) async -> String? {
+    /// PATCH 帶 departed_at = now（騎完摘要用）；欄位不存在時 client 降級只寫 status / 車隊碼，出發不因此失敗
+    private func writeDeparture(client: GroupRideSupabaseClient, ride: GroupRide, teamCode: String, now: Date) async -> String? {
+        defer { syncSummaryAvailability() }
         do {
-            var fresh = try await client.updateRide(rideId: ride.id, patch: .depart(teamCode: teamCode), expectedStatus: .open)
+            var fresh = try await client.updateRide(rideId: ride.id, patch: .depart(teamCode: teamCode, departedAt: now),
+                                                    expectedStatus: .open)
             if fresh == nil {
                 // 條件不成立（團已不是 open）：重讀確認——可能上次寫回其實成功、只是回應遺失
                 fresh = try await client.fetchRide(code: ride.code)
@@ -966,6 +975,268 @@ final class GroupRideController: ObservableObject {
                 if plan == .popToHome { selectedRide = nil }
             }
         }
+    }
+
+    // MARK: - 騎完摘要（結束約騎 / 完騎標記）
+    //
+    // 摘要頁以 sheet 疊在詳情頁上（詳情頁不 onDisappear，detailRide 與團資訊輪詢持續）。
+    // 摘要名單（含已取消報名）另以 summarySignups 保存，由摘要頁 `.task` 呼叫 pollSummary 每 10 秒更新；
+    // 完騎標記採樂觀更新：寫入期間輪詢回應以樂觀值覆蓋（GroupRideFinishOverlay），失敗回復原列，
+    // 並以 summaryGeneration 丟棄寫入前已發出的名單回應（規則同點名）。
+
+    /// 摘要欄位是否可用：任一資料表確認缺欄位 → false；尚未得知 → nil（畫面只在 false 時顯示提示）
+    @Published private(set) var summaryFieldsAvailable: Bool? = nil
+    @Published private(set) var summarySignups: [RideSignup] = []
+    @Published private(set) var hasLoadedSummary = false
+    @Published private(set) var summaryError: String? = nil
+    /// 摘要頁操作提示（標記完騎結果）
+    @Published var summaryMessage: GroupRideBanner? = nil
+    @Published private(set) var isFinishingRide = false
+    /// 進行中的完騎標記（key = GroupRideCheckinOverlay.key，value = 樂觀列）
+    @Published private(set) var inFlightFinishMarks: [String: RideSignup] = [:]
+    private var inFlightFinishSerials: [String: Int] = [:]
+    private var finishMarkSerial = 0
+    /// 摘要名單世代：切團 / 離開 / 本機完騎寫入時遞增；loadSummary 回應世代不符即丟棄
+    private(set) var summaryGeneration = 0
+
+    /// 由 client 的降級狀態同步（client 非 ObservableObject）
+    func syncSummaryAvailability() {
+        guard let client else { return }
+        let rides = client.rideSummaryColumnsAvailable
+        let signupsFlag = client.signupSummaryColumnsAvailable
+        let value: Bool?
+        if rides == false || signupsFlag == false {
+            value = false
+        } else if rides == true || signupsFlag == true {
+            value = true
+        } else {
+            value = nil
+        }
+        if summaryFieldsAvailable != value { summaryFieldsAvailable = value }
+    }
+
+    private func resetSummaryState() {
+        summaryGeneration += 1
+        summarySignups = []
+        hasLoadedSummary = false
+        summaryError = nil
+        summaryMessage = nil
+    }
+
+    /// 摘要名單尚未載入時以詳情名單（只含 registered）先行推算
+    private var summaryRows: [RideSignup] { hasLoadedSummary ? summarySignups : signups }
+
+    func summary(for ride: GroupRide, now: Date = Date()) -> GroupRideSummary {
+        GroupRideSummary.make(ride: ride, signups: summaryRows, myDeviceId: deviceId, now: now)
+    }
+
+    func canFinishRide(_ ride: GroupRide) -> Bool {
+        GroupRidePolicy.canFinishRide(status: ride.status, isLeader: isLeader(ride))
+    }
+
+    func canMarkFinished(_ ride: GroupRide, signup: RideSignup) -> Bool {
+        GroupRidePolicy.canMarkFinished(status: ride.status, target: signup, actorDeviceId: deviceId,
+                                        isLeader: isLeader(ride))
+    }
+
+    func isFinishMarkInFlight(rideId: String, deviceId: String) -> Bool {
+        inFlightFinishMarks[GroupRideCheckinOverlay.key(rideId: rideId, deviceId: deviceId)] != nil
+    }
+
+    /// 讀摘要名單（含已取消）；失敗保留既有名單，只更新 summaryError
+    func loadSummary(rideId: String) async {
+        guard let client, detailRide?.id == rideId else { return }
+        let gen = summaryGeneration
+        do {
+            let rows = try await client.fetchAllSignups(rideId: rideId)
+            syncSummaryAvailability()
+            guard gen == summaryGeneration, detailRide?.id == rideId else { return }
+            summarySignups = GroupRideFinishOverlay.apply(rows, inFlight: inFlightFinishMarks, rideId: rideId)
+            hasLoadedSummary = true
+            summaryError = nil
+        } catch {
+            guard gen == summaryGeneration, detailRide?.id == rideId else { return }
+            if let msg = GroupRideErrorText.message(for: error, action: "讀取摘要名單") { summaryError = msg }
+        }
+    }
+
+    /// 摘要頁輪詢（每 10 秒）：由摘要頁 `.task` 呼叫，sheet 關閉 / 進背景時 task 取消即結束
+    func pollSummary(rideId: String) async {
+        while !Task.isCancelled, detailRide?.id == rideId {
+            await loadSummary(rideId: rideId)
+            do {
+                try await Task.sleep(nanoseconds: UInt64(Self.pollInterval * 1_000_000_000))
+            } catch {
+                return
+            }
+        }
+    }
+
+    /// 團長結束約騎（確認對話框後呼叫）。PATCH 以 id + leader_device_id + status in (open, departed) 為條件；
+    /// 回傳空列時重讀團確認實際狀態（可能已由另一台結束）。結果寫入 detailMessage。
+    func finishRide(_ ride: GroupRide, now: Date = Date()) async {
+        guard let client else { detailMessage = .error("尚未設定伺服器"); return }
+        guard !isBusy else { return }
+        let r = (detailRide?.id == ride.id ? detailRide : nil) ?? ride
+        guard canFinishRide(r) else {
+            detailMessage = isLeader(r) ? .warning("此團\(r.status.displayName)，無法結束約騎")
+                                        : .warning("只有團長可以結束約騎")
+            return
+        }
+        isBusy = true
+        isFinishingRide = true
+        defer {
+            isBusy = false
+            isFinishingRide = false
+            syncSummaryAvailability()
+        }
+        do {
+            if let f = try await client.finishRide(rideId: r.id, leaderDeviceId: r.leaderDeviceId, now: now) {
+                clearPendingDepart(rideId: r.id)
+                applyFreshRide(f)
+                if detailRide?.id == r.id {
+                    departState = .idle
+                    detailMessage = .success("已結束約騎")
+                }
+                return
+            }
+            // 條件不成立：重讀確認（可能上次寫入已成功只是回應遺失，或已被取消）
+            let fresh = try await client.fetchRide(code: r.code)
+            if let f = fresh { applyFreshRide(f) }
+            guard detailRide?.id == r.id else { return }
+            if let f = fresh, f.status == .finished {
+                clearPendingDepart(rideId: r.id)
+                departState = .idle
+                detailMessage = .info("此團已結束")
+            } else {
+                detailMessage = .warning("此團狀態已變更（\(fresh?.status.displayName ?? "查無此團")），未結束約騎")
+            }
+        } catch {
+            guard detailRide?.id == r.id else { return }
+            if let msg = GroupRideErrorText.message(for: error, action: "結束約騎") { detailMessage = .error(msg) }
+        }
+    }
+
+    enum FinishMarkResult: Equatable {
+        case done
+        /// 對象已不在 registered 名單：未寫入
+        case notRegistered
+        /// 伺服器尚未建立摘要欄位：未寫入
+        case fieldsUnavailable
+        case notAllowed(String)
+        case failed(String)
+        /// 請求被取消：已回復樂觀值，不顯示錯誤
+        case cancelled
+    }
+
+    /// 名單內套用單一列（摘要名單一律套用；詳情名單只在該裝置仍在名單時套用），並作廢寫入前發出的名單請求
+    private func applyFinishRow(_ row: RideSignup, rideId: String) {
+        guard detailRide?.id == rideId else { return }
+        summaryGeneration += 1
+        summarySignups = GroupRideRoster.replacing(row, in: summarySignups)
+        if signups.contains(where: { $0.rideId == rideId && $0.deviceId.lowercased() == row.deviceId.lowercased() }) {
+            signupsGeneration += 1
+            signups = GroupRideRoster.replacing(row, in: signups)
+        }
+    }
+
+    private func endFinishMark(key: String, serial: Int) {
+        guard inFlightFinishSerials[key] == serial else { return }
+        inFlightFinishSerials.removeValue(forKey: key)
+        inFlightFinishMarks.removeValue(forKey: key)
+    }
+
+    /// 標記 / 取消完騎。隊友只能操作自己、團長可操作任何已報名者；團須為 departed / finished。
+    /// 寫入前樂觀更新，失敗（含摘要欄位未啟用）回復原列，結果寫入 summaryMessage。
+    @discardableResult
+    func setFinished(_ ride: GroupRide, deviceId target: String, finished: Bool,
+                     values: GroupRideFinishValues = GroupRideFinishValues(),
+                     now: Date = Date()) async -> FinishMarkResult {
+        let r = (detailRide?.id == ride.id ? detailRide : nil) ?? ride
+        let found = GroupRideScanDecision.registeredSignup(deviceId: target,
+                                                           in: summaryRows.filter { $0.rideId == r.id })
+        guard let current = found, canMarkFinished(r, signup: current) else {
+            let banner: GroupRideBanner
+            if !GroupRidePolicy.statusAllowsFinishMark(r.status) {
+                banner = .warning(r.status == .open ? "尚未出發，無法標記完騎" : "此團\(r.status.displayName)，無法標記完騎")
+            } else if found == nil {
+                banner = .warning("此人不在報名名單（未報名或已取消報名），無法標記完騎")
+            } else {
+                banner = .warning("只有團長可以為其他隊友標記完騎")
+            }
+            if detailRide?.id == ride.id { summaryMessage = banner }
+            return .notAllowed(banner.text)
+        }
+        guard let client else { return .failed("尚未設定伺服器") }
+        let key = GroupRideCheckinOverlay.key(rideId: r.id, deviceId: current.deviceId)
+        guard inFlightFinishMarks[key] == nil else {
+            let m = "完騎標記處理中，請稍候"
+            if detailRide?.id == ride.id { summaryMessage = .info(m) }
+            return .notAllowed(m)
+        }
+        let payload = finished ? RideFinishPayload.mark(by: deviceId, now: now, values: values)
+                               : RideFinishPayload.undo(now: now)
+        let optimistic = GroupRideFinishOverlay.optimistic(current, payload: payload)
+        finishMarkSerial += 1
+        let serial = finishMarkSerial
+        inFlightFinishMarks[key] = optimistic
+        inFlightFinishSerials[key] = serial
+        applyFinishRow(optimistic, rideId: r.id)
+
+        let action = finished ? "標記完騎" : "取消完騎"
+        let name = GroupRideScanDecision.displayName(current.nickname)
+        let row: RideSignup?
+        do {
+            // 以名單上的 device_id 原字串寫入（PostgREST eq 區分大小寫）
+            row = try await client.setFinish(rideId: r.id, deviceId: current.deviceId, payload: payload)
+        } catch is GroupRideSummaryFieldsUnavailableError {
+            endFinishMark(key: key, serial: serial)
+            applyFinishRow(current, rideId: r.id)   // 回復，不假裝成功
+            syncSummaryAvailability()
+            if detailRide?.id == r.id { summaryMessage = .warning(GroupRideSummaryMessages.fieldsUnavailable) }
+            return .fieldsUnavailable
+        } catch {
+            endFinishMark(key: key, serial: serial)
+            applyFinishRow(current, rideId: r.id)
+            guard let msg = GroupRideErrorText.message(for: error, action: action) else { return .cancelled }
+            if detailRide?.id == r.id { summaryMessage = .error(msg) }
+            return .failed(msg)
+        }
+        endFinishMark(key: key, serial: serial)
+        syncSummaryAvailability()
+        if let row {
+            applyFinishRow(row, rideId: r.id)
+            if detailRide?.id == r.id {
+                summaryMessage = .success(finished ? "已標記「\(name)」完騎" : "已取消「\(name)」的完騎標記")
+            }
+            return .done
+        }
+
+        // 空列：對象已非 registered，或伺服器規則拒絕（RLS 不回錯誤、只回空列）。先回復，再重讀判定原因。
+        applyFinishRow(current, rideId: r.id)
+        let gen = summaryGeneration
+        let rows: [RideSignup]
+        do {
+            rows = try await client.fetchAllSignups(rideId: r.id)
+        } catch {
+            guard let msg = GroupRideErrorText.message(for: error, action: "確認\(action)結果") else { return .cancelled }
+            if detailRide?.id == r.id { summaryMessage = .error(msg) }
+            return .failed(msg)
+        }
+        // 重讀期間名單已被新寫入 / 輪詢 / 換團改動 → 不以這份較舊回應覆寫
+        if gen == summaryGeneration, detailRide?.id == r.id {
+            summaryGeneration += 1
+            summarySignups = GroupRideFinishOverlay.apply(rows, inFlight: inFlightFinishMarks, rideId: r.id)
+            hasLoadedSummary = true
+            summaryError = nil
+        }
+        guard GroupRideScanDecision.registeredSignup(deviceId: current.deviceId, in: rows) != nil else {
+            if detailRide?.id == r.id { summaryMessage = .warning("「\(name)」已不在報名名單，完騎標記未寫入") }
+            return .notRegistered
+        }
+        let m = "\(action)未完成：伺服器未接受此變更（團狀態可能已變更），請重新整理後再試"
+        if detailRide?.id == r.id { summaryMessage = .error(m) }
+        return .failed(m)
     }
 
     // MARK: - Private

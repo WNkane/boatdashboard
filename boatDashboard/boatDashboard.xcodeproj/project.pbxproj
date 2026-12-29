@@ -98,6 +98,8 @@
 		AA0069002F670002004803AC /* GroupRideInvite.swift in Sources */ = {isa = PBXBuildFile; fileRef = AA0069012F670002004803AC /* GroupRideInvite.swift */; };
 		AA0070002F670002004803AC /* GroupRideCheckin.swift in Sources */ = {isa = PBXBuildFile; fileRef = AA0070012F670002004803AC /* GroupRideCheckin.swift */; };
 		AA0071002F670002004803AC /* GroupRideScanner.swift in Sources */ = {isa = PBXBuildFile; fileRef = AA0071012F670002004803AC /* GroupRideScanner.swift */; };
+		AA0072002F670002004803AC /* GroupRideSummary.swift in Sources */ = {isa = PBXBuildFile; fileRef = AA0072012F670002004803AC /* GroupRideSummary.swift */; };
+		AA0073002F670002004803AC /* GroupRideSummaryView.swift in Sources */ = {isa = PBXBuildFile; fileRef = AA0073012F670002004803AC /* GroupRideSummaryView.swift */; };
 		AA0068002F670002004803AC /* GroupRideTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = AA0068012F670002004803AC /* GroupRideTests.swift */; };
 		AA0062002F670002004803AC /* WeatherAnnouncementTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = AA0062012F670002004803AC /* WeatherAnnouncementTests.swift */; };
 		AA003E002F670002004803AC /* CyclingComputer.swift in Sources */ = {isa = PBXBuildFile; fileRef = AA003E012F670002004803AC /* CyclingComputer.swift */; };
@@ -276,6 +278,8 @@
 		AA0069012F670002004803AC /* GroupRideInvite.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = GroupRideInvite.swift; sourceTree = "<group>"; };
 		AA0070012F670002004803AC /* GroupRideCheckin.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = GroupRideCheckin.swift; sourceTree = "<group>"; };
 		AA0071012F670002004803AC /* GroupRideScanner.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = GroupRideScanner.swift; sourceTree = "<group>"; };
+		AA0072012F670002004803AC /* GroupRideSummary.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = GroupRideSummary.swift; sourceTree = "<group>"; };
+		AA0073012F670002004803AC /* GroupRideSummaryView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = GroupRideSummaryView.swift; sourceTree = "<group>"; };
 		AA0068012F670002004803AC /* GroupRideTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = GroupRideTests.swift; sourceTree = "<group>"; };
 		AA0062012F670002004803AC /* WeatherAnnouncementTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = WeatherAnnouncementTests.swift; sourceTree = "<group>"; };
 		AA003E012F670002004803AC /* CyclingComputer.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = CyclingComputer.swift; sourceTree = "<group>"; };
@@ -418,6 +422,8 @@
 				AA0069012F670002004803AC /* GroupRideInvite.swift */,
 				AA0070012F670002004803AC /* GroupRideCheckin.swift */,
 				AA0071012F670002004803AC /* GroupRideScanner.swift */,
+				AA0072012F670002004803AC /* GroupRideSummary.swift */,
+				AA0073012F670002004803AC /* GroupRideSummaryView.swift */,
 				AA003E012F670002004803AC /* CyclingComputer.swift */,
 				AA003F012F670002004803AC /* CyclingComputerView.swift */,
 				AA0040012F670002004803AC /* FITExport.swift */,
@@ -769,6 +775,8 @@
 				AA0069002F670002004803AC /* GroupRideInvite.swift in Sources */,
 				AA0070002F670002004803AC /* GroupRideCheckin.swift in Sources */,
 				AA0071002F670002004803AC /* GroupRideScanner.swift in Sources */,
+				AA0072002F670002004803AC /* GroupRideSummary.swift in Sources */,
+				AA0073002F670002004803AC /* GroupRideSummaryView.swift in Sources */,
 				AA003E002F670002004803AC /* CyclingComputer.swift in Sources */,
 				AA003F002F670002004803AC /* CyclingComputerView.swift in Sources */,
 				AA0040002F670002004803AC /* FITExport.swift in Sources */,
