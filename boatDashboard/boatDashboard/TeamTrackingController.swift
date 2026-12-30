@@ -72,8 +72,10 @@ final class TeamTrackingController: ObservableObject {
     @Published private(set) var isSharing = false
     @Published private(set) var isBusy = false
     @Published private(set) var members: [TeamMember] = []
-    /// deviceId → 最新位置（含自己，UI 以 deviceId 判斷）
-    @Published private(set) var positions: [String: TeamPosition] = [:]
+    /// deviceId → 最新位置（含自己，UI 以 deviceId 判斷）。每次變動餵入速度估算（排名用）
+    @Published private(set) var positions: [String: TeamPosition] = [:] {
+        didSet { ingestRankingSamples() }
+    }
     @Published private(set) var myCoordinate: TeamCoordinate? = nil
     @Published private(set) var bleDroppedKeys: Set<String> = []
     @Published private(set) var bleDroppedNames: [String] = []
@@ -104,6 +106,33 @@ final class TeamTrackingController: ObservableObject {
     /// 於主執行緒呼叫（控制器為 @MainActor）。
     var metricsProvider: (() -> TeamSensorReading)?
 
+    // MARK: Ranking（即時排名 / 誰在我旁邊 / 排名播報）
+
+    /// 名次變化播報（被超越 / 名次上升，冷卻 60 秒）；預設關閉，UserDefaults 持久化。與定時播報互相獨立。
+    /// 切換不重置名次基準：關閉期間 announcer 仍持續更新基準，重新開啟不會拿舊名次誤播。
+    @Published var rankingEventAnnounceEnabled: Bool {
+        didSet {
+            guard rankingEventAnnounceEnabled != oldValue else { return }
+            defaults.set(rankingEventAnnounceEnabled, forKey: Self.rankingEventAnnounceKey)
+        }
+    }
+    /// 定時播報間隔（預設關閉，存分鐘數）；改變時重新起算首次到期
+    @Published var rankingAnnounceInterval: TeamRankingAnnounceInterval {
+        didSet {
+            guard rankingAnnounceInterval != oldValue else { return }
+            defaults.set(rankingAnnounceInterval.rawValue, forKey: Self.rankingIntervalKey)
+            rankingAnnouncements.configure(interval: rankingAnnounceInterval, now: Date())
+        }
+    }
+
+    /// 目前運動模式（App 層注入）。未注入 → 排名功能停用（snapshot 為 nil），避免龍舟誤用；
+    /// 也決定速度估算的異常跳點上限（SportMode.maxReasonableSpeedMps）。
+    var sportModeProvider: (() -> SportMode)?
+    /// 排名用 GPX 路線（App 層注入；nil = 無路線，改用行進方向 / 直線距離）
+    var rankingRouteProvider: (() -> GPXRoute?)?
+    /// 排名播報出口（App 層注入：送進該場次的 TTS 佇列）。未注入時改用控制器自己的語音引擎。
+    var rankingSpeechHandler: ((String, AnnouncementPriority) -> Void)?
+
     var isConfigured: Bool { config != nil }
     /// UserDefaults 有 App 內自訂覆寫（才顯示「恢復內建設定」）
     var hasCustomConfig: Bool { configSource == .custom }
@@ -117,6 +146,8 @@ final class TeamTrackingController: ObservableObject {
     static let deviceIdKey = "team_device_id"
     static let nicknameKey = "team_nickname"
     static let shareMetricsKey = "team_share_metrics"
+    static let rankingEventAnnounceKey = "team_ranking_event_announce"
+    static let rankingIntervalKey = "team_ranking_interval_minutes"
     /// 提前送 / 隱私清除若沒有新定位（停車時 distanceFilter 不回報），沿用最後定位的最長時間
     static let maxFixAgeForEarlySend: TimeInterval = 120
     static let metricsUnsupportedMessage = "伺服器尚未支援心率／功率欄位：請在 Supabase SQL Editor 貼上 migration 段落。目前只分享位置。"
@@ -151,6 +182,21 @@ final class TeamTrackingController: ObservableObject {
     /// 關閉心率 / 功率分享後，尚待送出一筆 null 覆寫伺服器舊值（當下無定位或上傳中時延後）
     private var pendingMetricsClear = false
 
+    /// 隊友速度估算（positions 每次變動時餵入；離隊 / 換隊清空）
+    private var speedEstimator = TeamSpeedEstimator()
+    /// 同 device 已餵過的樣本（去重：同一筆位置不重複餵入；缺 updated_at 時以座標判斷）
+    private var lastIngestedSample: [String: (at: Date?, coord: TeamCoordinate)] = [:]
+    /// 名次變化 / 定時播報狀態
+    private var rankingAnnouncements = TeamRankingAnnouncementCoordinator()
+    /// 排名路線快取（GPX 最多 1 萬點，避免每秒重算累計里程）
+    private var rankingRouteCache: (key: RankingRouteKey, route: TeamRankingRoute?)?
+    private struct RankingRouteKey: Equatable {
+        var importedAt: Date
+        var pointCount: Int
+        var totalMeters: Double
+        var name: String?
+    }
+
     init(defaults: UserDefaults = .standard) {
         self.defaults = defaults
         let id: String
@@ -164,6 +210,9 @@ final class TeamTrackingController: ObservableObject {
         nickname = TeamNickname.sanitize(defaults.string(forKey: Self.nicknameKey) ?? "", deviceId: id)
         // 預設分享（未設定過 → true）；init 內賦值不觸發 didSet
         shareMetrics = (defaults.object(forKey: Self.shareMetricsKey) as? Bool) ?? true
+        // 排名播報：兩個設定皆預設關閉（init 內賦值不觸發 didSet）
+        rankingEventAnnounceEnabled = (defaults.object(forKey: Self.rankingEventAnnounceKey) as? Bool) ?? false
+        rankingAnnounceInterval = TeamRankingAnnounceInterval.fromStored(defaults.integer(forKey: Self.rankingIntervalKey))
         // 伺服器固定使用內建設定，不給使用者選擇：清掉舊版可能存下的自訂覆寫，
         // 避免移除設定 UI 後仍默默連到自訂伺服器。自訂 API 僅保留開發者 / 測試入口。
         TeamSupabaseConfig.clear(defaults: defaults)
@@ -171,6 +220,7 @@ final class TeamTrackingController: ObservableObject {
         config = resolved?.config
         configSource = resolved?.source
         client = resolved.map { TeamSupabaseClient(config: $0.config) }
+        rankingAnnouncements.configure(interval: rankingAnnounceInterval, now: Date())
 
         ble.$bluetoothState.receive(on: RunLoop.main).sink { [weak self] state in
             guard let self else { return }
@@ -359,6 +409,9 @@ final class TeamTrackingController: ObservableObject {
         lastUpload = nil
         uploadRetryAfter = nil
         resetMetricsUploadState()
+        // 排名從開始共享起算（定時播報首次到期 = 開始共享 + 間隔）
+        resetRankingState()
+        ingestRankingSamples()   // 已在 positions 的隊友重新 seed 速度樣本
         locationFeed.start()
         statusMessage = "開始共享位置"
     }
@@ -495,6 +548,109 @@ final class TeamTrackingController: ObservableObject {
         }
     }
 
+    // MARK: - Ranking（即時排名 / 誰在我旁邊）
+
+    /// 即時排名快照（UI 每秒、播報每 2 秒 tick 呼叫）。以下情況回傳 nil（UI 顯示「開始共享位置後顯示排名」）：
+    /// - 未注入運動模式，或模式不支援隊友追蹤（龍舟）。
+    /// - 非雲端車隊（BLE-only 無位置資料）或自己未在共享位置。
+    /// - 自己無合法座標（myCoordinate 優先，否則用自己最後上傳的 position）。
+    /// 我的行進方向：自己最近樣本位移（≥ 15 m）方位 → 自己上傳的 heading（speed_kmh ≥ 3 才採信）→ 無（直線距離排序）。
+    func rankingSnapshot(now: Date) -> TeamRankingSnapshot? {
+        guard let mode = sportModeProvider?(), mode.supportsTeamTracking else { return nil }
+        guard isCloudTeam, isSharing else { return nil }
+        let mine = positions[deviceId]
+        guard let myCoord = myCoordinate ?? mine?.coordinate, myCoord.isValid else { return nil }
+        // 功率僅公路車：其他模式一律不帶入排名列
+        let showsPower = mode.supportsPower
+        var participants = [TeamRankingParticipant(deviceId: deviceId, nickname: nickname, coordinate: myCoord,
+                                                   updatedAt: mine?.updatedAt, hrBpm: mine?.hrBpm,
+                                                   powerW: showsPower ? mine?.powerW : nil, isMe: true)]
+        for p in sortedPositions where p.deviceId != deviceId && p.coordinate.isValid {
+            participants.append(TeamRankingParticipant(deviceId: p.deviceId, nickname: p.nickname,
+                                                       coordinate: p.coordinate, updatedAt: p.updatedAt,
+                                                       hrBpm: p.hrBpm, powerW: showsPower ? p.powerW : nil,
+                                                       isMe: false))
+        }
+        // 方向優先用即時定位（lastFix，10 m 粒度）；上傳的 heading 每 50 m 才更新，轉彎後會滯後
+        let freshFix = lastFix.flatMap { now.timeIntervalSince($0.at) <= 30 ? $0 : nil }
+        let heading = TeamRankingHeading.resolve(recentSamples: speedEstimator.history(for: deviceId),
+                                                 reportedHeading: freshFix?.heading ?? mine?.heading,
+                                                 reportedSpeedKmh: freshFix?.speedKmh ?? mine?.speedKmh)
+        return TeamRankingEngine.snapshot(participants: participants, route: currentRankingRoute(),
+                                          headingDegrees: heading, now: now,
+                                          speeds: speedEstimator.speeds(now: now))
+    }
+
+    /// 由 tick 驅動：名次變化（medium）與定時（low）播報。只在雲端車隊時播（BLE-only 無位置資料）。
+    /// 播報進同一個優先佇列，不打斷補給 / 間歇 / 高心率等 high 播報。
+    private func evaluateRankingAnnouncements(now: Date) {
+        guard isInTeam, isCloudTeam else { return }
+        let snapshot = rankingSnapshot(now: now)
+        let items = rankingAnnouncements.tick(snapshot: snapshot, now: now, eventEnabled: rankingEventAnnounceEnabled)
+        for item in items {
+            speakRanking(item.text, priority: item.priority)
+        }
+    }
+
+    /// App 層注入的場次 TTS 佇列優先；未注入時用控制器自己的動態壓低語音引擎
+    private func speakRanking(_ text: String, priority: AnnouncementPriority) {
+        if let handler = rankingSpeechHandler {
+            handler(text, priority)
+            return
+        }
+        if audio == nil { audio = TrainingAudioManager(dynamicDucking: true) }
+        audio?.speak(text, priority: priority)
+    }
+
+    /// positions 變動時餵速度樣本：以 updated_at 為樣本時間（缺 updated_at 用現在時間）；
+    /// 同 device 同時間戳（或缺時間戳且座標未變）不重複餵入。異常跳點上限依當下運動模式。
+    private func ingestRankingSamples() {
+        // 已不在 positions 的裝置（離隊 / 停止共享 / 伺服器刪除）：清掉樣本
+        for id in Array(lastIngestedSample.keys) where positions[id] == nil {
+            lastIngestedSample[id] = nil
+            speedEstimator.forget(id)
+        }
+        guard let mode = sportModeProvider?(), mode.supportsTeamTracking else { return }
+        let now = Date()
+        for p in positions.values where p.deviceId != deviceId {
+            // 自己改由 handleLocation 即時餵入（10 m 粒度），不走上傳節奏（每 50 m）
+            let coord = p.coordinate
+            if let last = lastIngestedSample[p.deviceId] {
+                if let at = p.updatedAt, let lastAt = last.at {
+                    // Realtime 回聲的時間戳經毫秒截斷，可能與本機值差 < 1 ms：座標相同視為同一筆
+                    if lastAt == at || (last.coord == coord && abs(lastAt.timeIntervalSince(at)) < 0.05) { continue }
+                } else if p.updatedAt == nil, last.at == nil, last.coord == coord {
+                    continue
+                }
+            }
+            lastIngestedSample[p.deviceId] = (p.updatedAt, coord)
+            speedEstimator.ingest(deviceId: p.deviceId, coordinate: coord, at: p.updatedAt ?? now,
+                                  maxSpeedMps: mode.maxReasonableSpeedMps)
+        }
+    }
+
+    /// 進出車隊 / 開始共享：清空速度樣本、名次基準與冷卻；定時播報以目前間隔重新起算
+    private func resetRankingState() {
+        speedEstimator.reset()
+        lastIngestedSample = [:]
+        rankingAnnouncements.reset(now: Date())
+        rankingRouteCache = nil
+    }
+
+    /// 可用的 GPX 路線（以匯入時間 / 點數 / 總長 / 名稱判斷是否同一條，命中快取不重算累計里程）
+    private func currentRankingRoute() -> TeamRankingRoute? {
+        guard let gpx = rankingRouteProvider?(), gpx.isUsable else {
+            rankingRouteCache = nil
+            return nil
+        }
+        let key = RankingRouteKey(importedAt: gpx.importedAt, pointCount: gpx.pointCount,
+                                  totalMeters: gpx.totalDistanceMeters, name: gpx.name)
+        if let cached = rankingRouteCache, cached.key == key { return cached.route }
+        let route = TeamRankingRoute(gpxRoute: gpx)
+        rankingRouteCache = (key, route)
+        return route
+    }
+
     // MARK: - Private: team enter / exit
 
     private func enterTeam(code: String, teamId: String?) {
@@ -502,6 +658,7 @@ final class TeamTrackingController: ObservableObject {
         self.teamId = teamId
         metricsServerUnsupported = false  // 每次車隊 session 重新嘗試帶心率 / 功率（使用者可能剛貼完 migration）
         resetMetricsUploadState()
+        resetRankingState()
         dropEngine.reset()
         bleDroppedKeys = []
         bleDroppedNames = []
@@ -542,6 +699,7 @@ final class TeamTrackingController: ObservableObject {
         uploadTask = nil
         metricsServerUnsupported = false  // 下次車隊 / 伺服器重新嘗試帶心率 / 功率
         resetMetricsUploadState()
+        resetRankingState()
     }
 
     /// 清除上傳相關的心率 / 功率狀態（開始 / 停止共享、進出車隊）
@@ -647,11 +805,14 @@ final class TeamTrackingController: ObservableObject {
 
     private func tick() {
         guard isInTeam else { return }
+        let now = Date()
         // 心率 / 功率提前送與隱私清除：不必等新定位（停車時 distanceFilter 不回報）
         evaluateUpload(fromNewLocation: false)
+        // 排名播報走 Supabase 位置資料，與藍牙無關：放在藍牙判斷之前，不被藍牙狀態擋住
+        evaluateRankingAnnouncements(now: now)
         // 藍牙未運作時不判定掉隊（關閉藍牙不應讓所有隊友「掉隊」）
         guard bleState.isWorking else { return }
-        handleDropEvents(dropEngine.tick(now: Date()))
+        handleDropEvents(dropEngine.tick(now: now))
     }
 
     private func handleDropEvents(_ events: [DropDetectionEngine.Event]) {
@@ -681,6 +842,7 @@ final class TeamTrackingController: ObservableObject {
 
     private func stopLocation() {
         locationFeed.stop()
+        myCoordinate = nil   // 不留舊座標：地圖「我」標記與排名不得沿用停止共享前的位置
         lastUpload = nil
         uploadRetryAfter = nil
         resetMetricsUploadState()
@@ -702,6 +864,11 @@ final class TeamTrackingController: ObservableObject {
         lastFix = Fix(coord: coord, speedKmh: speedKmh,
                       heading: loc.course >= 0 && loc.course < 360 ? loc.course : nil,
                       at: Date())
+        // 自己即時餵入排名速度 / 方向樣本（10 m 粒度，不等 50 m 上傳節奏）
+        if let mode = sportModeProvider?(), mode.supportsTeamTracking {
+            speedEstimator.ingest(deviceId: deviceId, coordinate: coord, at: Date(),
+                                  maxSpeedMps: mode.maxReasonableSpeedMps)
+        }
         evaluateUpload(fromNewLocation: true)
     }
 

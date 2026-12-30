@@ -3,7 +3,8 @@ import MapKit
 
 // MARK: - 車隊追蹤畫面
 //
-// 區塊：狀態訊息 → 暱稱 → 車隊（建立 / 加入 / 代碼 / 共享 / 離隊）→ 地圖 → 隊友清單 → 藍牙狀態
+// 區塊：狀態訊息 → 暱稱 → 車隊（建立 / 加入 / 代碼 / 共享 / 離隊）→ 地圖 → 即時排名（誰在我旁邊 + 排名表）
+//      → 排名播報設定 → 隊友清單 → 藍牙狀態（排名兩區只在雲端車隊顯示）
 // 伺服器固定使用內建設定，不提供使用者選擇（自訂設定僅保留底層開發者入口，不出現在畫面）
 // 樣式套用設計系統：DSColor.background 底、DSColor.surface 列背景、模式色 accent（由上層 .dsAccent 注入）。
 // 本畫面不自帶 NavigationStack，由上層路由包覆。
@@ -57,7 +58,11 @@ struct TeamTrackingView: View {
             teamSection
 
             if controller.isInTeam {
-                if controller.isCloudTeam { mapSection }
+                if controller.isCloudTeam {
+                    mapSection
+                    rankingSection
+                    rankingAnnounceSection
+                }
                 matesSection
                 bleSection
             }
@@ -277,6 +282,51 @@ struct TeamTrackingView: View {
         }
     }
 
+    // MARK: - Ranking
+
+    /// 誰在我旁邊 + 即時排名表（每秒重算；排名依 Supabase 位置資料，不受藍牙狀態影響）
+    private var rankingSection: some View {
+        Section {
+            TimelineView(.periodic(from: .now, by: 1)) { context in
+                TeamRankingPanel(snapshot: controller.rankingSnapshot(now: context.date),
+                                 now: context.date,
+                                 mode: sportSettings.sportMode)
+            }
+            .listRowBackground(teamRowBackground)
+        } header: {
+            Text("即時排名")
+        }
+    }
+
+    /// 排名播報設定：名次變化與定時播報各自獨立
+    private var rankingAnnounceSection: some View {
+        Section {
+            VStack(alignment: .leading, spacing: DSSpacing.xxs) {
+                Toggle(isOn: $controller.rankingEventAnnounceEnabled) {
+                    Label("名次變化播報", systemImage: "arrow.up.arrow.down")
+                        .foregroundStyle(DSColor.onSurface)
+                }
+                Text("被超越或名次上升時語音提醒，兩次提醒至少間隔 60 秒。")
+                    .font(DSFont.caption).foregroundStyle(DSColor.secondaryText)
+            }
+            .listRowBackground(teamRowBackground)
+
+            Picker(selection: $controller.rankingAnnounceInterval) {
+                ForEach(TeamRankingAnnounceInterval.allCases) { interval in
+                    Text(interval.label).tag(interval)
+                }
+            } label: {
+                Label("定時播報", systemImage: "timer")
+                    .foregroundStyle(DSColor.onSurface)
+            }
+            .listRowBackground(teamRowBackground)
+        } header: {
+            Text("排名播報")
+        } footer: {
+            Text("定時播報內容例如「目前第 3 名，前方 120 公尺阿明，後方 80 公尺小華」。只有你一人、或方向未知（依直線距離排序）時不播；運動場次靜音時排名播報也不播。兩項設定互不影響。")
+        }
+    }
+
     // MARK: - Mates
 
     private var matesSection: some View {
@@ -334,6 +384,172 @@ struct TeamTrackingView: View {
                 .font(DSFont.caption).foregroundStyle(DSColor.secondaryText)
                 .listRowBackground(teamRowBackground)
         }
+    }
+}
+
+// MARK: - Ranking panel
+
+/// 「誰在我旁邊」大字區 + 即時排名表。snapshot 為 nil（未共享 / 無定位）時只顯示提示。
+private struct TeamRankingPanel: View {
+    let snapshot: TeamRankingSnapshot?
+    let now: Date
+    let mode: SportMode
+    @Environment(\.dsAccent) private var accent
+
+    var body: some View {
+        if let s = snapshot {
+            VStack(alignment: .leading, spacing: DSSpacing.sm) {
+                nearbyBlock(s)
+                DSDivider()
+                // 表頭：排序基準（distanceOnly 時名次是距離序，須明示不是前後）
+                Text(s.basis.label)
+                    .font(DSFont.label).foregroundStyle(DSColor.secondaryText)
+                VStack(spacing: DSSpacing.xxs) {
+                    ForEach(s.rows) { row in
+                        TeamRankingRowView(row: row, basis: s.basis, now: now, mode: mode)
+                    }
+                }
+                Text(Self.basisFootnote(s.basis, mode: mode))
+                    .font(DSFont.caption).foregroundStyle(DSColor.secondaryText)
+            }
+            .padding(.vertical, DSSpacing.xs)
+        } else {
+            Text("開始共享位置後顯示排名")
+                .font(DSFont.bodySmall).foregroundStyle(DSColor.secondaryText)
+        }
+    }
+
+    static func basisFootnote(_ basis: TeamRankingBasis, mode: SportMode) -> String {
+        switch basis {
+        case .route:
+            return "依補給計畫的 GPX 路線里程比較前後；偏離路線（超過 80 m）者排在最後。折返或交叉路線可能誤判前後。"
+        case .heading:
+            // 公路車沒有 GPX 計畫選擇入口，文案不提補給計畫
+            return mode == .roadCycling
+                ? "依你的行進方向估算前後，彎道或轉折處可能不準。"
+                : "未選擇含路線的補給計畫：依你的行進方向估算前後，彎道或轉折處可能不準。"
+        case .distanceOnly:
+            return "名次只代表與你的直線距離遠近，不代表前後；開始移動後會改依行進方向估算。"
+        }
+    }
+
+    // MARK: 誰在我旁邊
+
+    private func nearbyBlock(_ s: TeamRankingSnapshot) -> some View {
+        VStack(alignment: .leading, spacing: DSSpacing.xxs) {
+            Text("誰在我旁邊").font(DSFont.label).foregroundStyle(DSColor.secondaryText)
+            if s.isSolo {
+                Text("目前只有你一人")
+                    .font(DSFont.titleSmall).foregroundStyle(DSColor.onSurface)
+            } else if s.basis == .distanceOnly {
+                // 方向未知：不給前後，只顯示最近的（未過時）隊友直線距離
+                Text("方向未知，無法判斷前後")
+                    .font(DSFont.titleSmall).foregroundStyle(DSColor.secondaryText)
+                if let nearest = s.rows.first(where: { !$0.isMe && !$0.isStale }) {
+                    nearbyLine(lead: "最近 " + TeamDistance.formatDistance(nearest.straightDistanceMeters),
+                               name: nearest.participant.nickname)
+                }
+            } else {
+                sideLine(s.nearestAhead, emptyText: "前方無人")
+                sideLine(s.nearestBehind, emptyText: "後方無人")
+            }
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .accessibilityElement(children: .combine)
+    }
+
+    @ViewBuilder
+    private func sideLine(_ row: TeamRankingRow?, emptyText: String) -> some View {
+        if let row {
+            nearbyLine(lead: TeamRankingFormat.gapText(signedMeters: row.signedGapMeters),
+                       name: row.participant.nickname)
+        } else {
+            Text(emptyText).font(DSFont.titleSmall).foregroundStyle(DSColor.secondaryText)
+        }
+    }
+
+    /// 「前方 120 m  阿明」：距離大字模式色、暱稱高對比
+    private func nearbyLine(lead: String, name: String) -> some View {
+        HStack(alignment: .firstTextBaseline, spacing: DSSpacing.xs) {
+            Text(lead)
+                .font(DSFont.displayScaled)
+                .foregroundStyle(accent.color)
+                .layoutPriority(1)   // 長暱稱先截斷，不壓縮距離字樣
+            Text(name)
+                .font(DSFont.title)
+                .foregroundStyle(DSColor.onSurface)
+        }
+        .lineLimit(1)
+        .minimumScaleFactor(0.5)
+    }
+}
+
+/// 排名表一列：名次、暱稱（自己「我」+ 模式色容器底）、前後距離、配速（跑步）/ 速度（公路車）、心率（功率僅公路車）。
+/// 過時（> 30 秒）整列 tertiaryText 灰化並顯示「x 秒前更新」。
+private struct TeamRankingRowView: View {
+    let row: TeamRankingRow
+    let basis: TeamRankingBasis
+    let now: Date
+    let mode: SportMode
+    @Environment(\.dsAccent) private var accent
+
+    private var primary: Color {
+        if row.isStale { return DSColor.tertiaryText }
+        return row.isMe ? accent.color : DSColor.onSurface
+    }
+
+    private var gapText: String {
+        if row.isMe { return "—" }
+        if basis == .distanceOnly { return "直線 " + TeamDistance.formatDistance(row.straightDistanceMeters) }
+        return TeamRankingFormat.gapText(signedMeters: row.signedGapMeters)
+    }
+
+    private var paceOrSpeedText: String {
+        mode == .roadCycling
+            ? TeamRankingFormat.speedText(speedMps: row.speedMps)
+            : TeamRankingFormat.paceText(speedMps: row.speedMps)
+    }
+
+    var body: some View {
+        HStack(alignment: .center, spacing: DSSpacing.sm) {
+            Text("\(row.rank)")
+                .font(DSFont.numeric)
+                .foregroundStyle(primary)
+                .frame(minWidth: 24, alignment: .leading)
+            VStack(alignment: .leading, spacing: DSSpacing.xxs / 2) {
+                Text(row.isMe ? "我" : row.participant.nickname)
+                    .font(DSFont.headline)
+                    .foregroundStyle(primary)
+                    .lineLimit(1)
+                if row.offRoute {
+                    Text("偏離路線").font(DSFont.label)
+                        .foregroundStyle(row.isStale ? DSColor.tertiaryText : DSColor.warning)
+                }
+                if row.isStale {
+                    Text((TeamMetricsFreshness.ageText(updatedAt: row.participant.updatedAt, now: now) ?? "很久以前") + "更新")
+                        .font(DSFont.caption).foregroundStyle(DSColor.tertiaryText)
+                }
+            }
+            Spacer(minLength: DSSpacing.xs)
+            VStack(alignment: .trailing, spacing: DSSpacing.xxs / 2) {
+                Text(gapText)
+                    .font(DSFont.bodySmall.monospacedDigit())
+                    .foregroundStyle(primary)
+                HStack(spacing: DSSpacing.xs) {
+                    Text(paceOrSpeedText)
+                        .font(DSFont.caption.monospacedDigit())
+                        .foregroundStyle(row.isStale ? DSColor.tertiaryText : DSColor.onSurface)
+                    TeamMetricsInlineView(hrBpm: row.participant.hrBpm, powerW: row.participant.powerW,
+                                          isStale: row.isStale, showsPower: mode.supportsPower)
+                }
+            }
+        }
+        .padding(.horizontal, DSSpacing.xs)
+        .padding(.vertical, DSSpacing.xxs)
+        // 自己列：模式色 tonal 容器底（模式色文字於容器上 ≥ 4.5:1，見 DESIGN-SYSTEM §1.7）
+        .background(row.isMe ? accent.container : Color.clear,
+                    in: RoundedRectangle(cornerRadius: DSRadius.sm, style: .continuous))
+        .accessibilityElement(children: .combine)
     }
 }
 

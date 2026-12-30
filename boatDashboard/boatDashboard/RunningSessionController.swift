@@ -1079,6 +1079,13 @@ final class RunningSessionController: ObservableObject {
         onAnnouncement?(a)
     }
 
+    /// 隊友排名播報（車隊控制器經 App 層轉入）：與水站 / 課表 / 每公里報時同一個動態壓低佇列，
+    /// low / medium 不打斷 high。場次靜音時不播（不繞過靜音）。
+    func speakTeamRanking(_ text: String, priority: AnnouncementPriority) {
+        guard !isMuted, !text.isEmpty else { return }
+        audio.speak(text, priority: priority)
+    }
+
     // MARK: Workout
 
     /// 僅跑步中推進（暫停時移動時間凍結且不推進，段落剩餘量不流失）。有事件時立即落盤。

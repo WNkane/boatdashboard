@@ -181,6 +181,28 @@ struct AppView: View {
                     return reading
                 }
             }
+            // 隊友即時排名：運動模式（龍舟 → 排名停用）、排名路線、播報出口
+            let fuelingPlans = fuelingStore
+            MainActor.assumeIsolated {
+                controller.sportModeProvider = { [weak settings] in settings?.sportMode ?? .dragonBoat }
+                // 只有跑步有「選擇補給計畫」入口：取所選計畫的 GPX（可用才回）。
+                // 限制：公路車目前沒有 GPX 計畫選擇入口 → nil，排名走行進方向基準。
+                controller.rankingRouteProvider = { [weak settings, weak fuelingPlans] in
+                    guard let settings, let fuelingPlans, settings.sportMode == .running,
+                          let id = settings.running.selectedFuelingPlanID,
+                          let route = fuelingPlans.plan(id: id)?.gpxRoute, route.isUsable else { return nil }
+                    return route
+                }
+                // 送進該模式場次的 TTS 佇列（與補給 / 間歇同一優先佇列）；場次靜音時不播；龍舟不播
+                controller.rankingSpeechHandler = { [weak settings, weak lm] text, priority in
+                    guard let settings, let lm else { return }
+                    switch settings.sportMode {
+                    case .running:     lm.runningSession.speakTeamRanking(text, priority: priority)
+                    case .roadCycling: lm.cyclingSession.speakTeamRanking(text, priority: priority)
+                    case .dragonBoat:  break
+                    }
+                }
+            }
         }
         .task {
             // App 啟動後檢查未完成的跑步 checkpoint（僅一次）。用 .task 於畫面掛上後才觸發 alert；
